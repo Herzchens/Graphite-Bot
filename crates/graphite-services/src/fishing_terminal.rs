@@ -124,6 +124,10 @@ pub enum ManualFishingUnbreakingXTerminalOutcomeV1 {
     LineBroken {
         durability: FishingRodDurabilityMutationReceiptV1,
     },
+    OverCapEscaped {
+        wear: ManualFishingUnbreakingXWearPreviewV1,
+        durability: FishingRodDurabilityMutationReceiptV1,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -154,6 +158,9 @@ pub enum ManualFishingStrengthenTerminalOutcomeV1 {
         durability: FishingRodDurabilityMutationReceiptV1,
     },
     LineBroken {
+        durability: FishingRodDurabilityMutationReceiptV1,
+    },
+    OverCapEscaped {
         durability: FishingRodDurabilityMutationReceiptV1,
     },
 }
@@ -205,6 +212,9 @@ pub enum ManualFishingSharpHookTerminalOutcomeV1 {
     LineBroken {
         durability: FishingRodDurabilityMutationReceiptV1,
     },
+    OverCapEscaped {
+        durability: FishingRodDurabilityMutationReceiptV1,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -252,6 +262,9 @@ pub enum ManualFishingTreasureXTerminalOutcomeV1 {
         durability: FishingRodDurabilityMutationReceiptV1,
     },
     LineBroken {
+        durability: FishingRodDurabilityMutationReceiptV1,
+    },
+    OverCapEscaped {
         durability: FishingRodDurabilityMutationReceiptV1,
     },
 }
@@ -691,6 +704,14 @@ fn validate_strengthen_child_integrity(
         ManualFishingStrengthenTerminalOutcomeV1::LineBroken { durability } => {
             validate_durability(durability, FishingRodDurabilityResolution::LineBreak)?;
         }
+        ManualFishingStrengthenTerminalOutcomeV1::OverCapEscaped { durability } => {
+            validate_durability(
+                durability,
+                FishingRodDurabilityResolution::CompletedCastAttempt {
+                    ordinary_event_prevented_by_unbreaking: false,
+                },
+            )?;
+        }
     }
     Ok(())
 }
@@ -842,6 +863,14 @@ fn validate_sharp_hook_child_integrity(
         ManualFishingSharpHookTerminalOutcomeV1::LineBroken { durability } => {
             validate_durability(durability, FishingRodDurabilityResolution::LineBreak)?;
         }
+        ManualFishingSharpHookTerminalOutcomeV1::OverCapEscaped { durability } => {
+            validate_durability(
+                durability,
+                FishingRodDurabilityResolution::CompletedCastAttempt {
+                    ordinary_event_prevented_by_unbreaking: false,
+                },
+            )?;
+        }
     }
     Ok(())
 }
@@ -989,6 +1018,14 @@ fn validate_treasure_x_child_integrity(
         }
         ManualFishingTreasureXTerminalOutcomeV1::LineBroken { durability } => {
             validate_durability(durability, FishingRodDurabilityResolution::LineBreak)?;
+        }
+        ManualFishingTreasureXTerminalOutcomeV1::OverCapEscaped { durability } => {
+            validate_durability(
+                durability,
+                FishingRodDurabilityResolution::CompletedCastAttempt {
+                    ordinary_event_prevented_by_unbreaking: false,
+                },
+            )?;
         }
     }
     Ok(())
@@ -1637,6 +1674,9 @@ fn validate_unbreaking_x_child_integrity(
         }
         ManualFishingUnbreakingXTerminalOutcomeV1::LineBroken { durability } => {
             validate_durability(durability, None)?;
+        }
+        ManualFishingUnbreakingXTerminalOutcomeV1::OverCapEscaped { wear, durability } => {
+            validate_durability(durability, Some(*wear))?;
         }
     }
     Ok(())

@@ -51,13 +51,12 @@ use crate::{
     ManualFishingUnmodifiedLineStageV1, ManualFishingUnmodifiedOrdinaryTerminalError,
     ManualFishingUnmodifiedOrdinaryTerminalOutcomeV1,
     ManualFishingUnmodifiedOrdinaryTerminalReceiptV1, ManualMineFishCooldownPolicy,
-    OverCapCatchChancePolicy, SHARP_HOOK_MAX_LEVEL, STRENGTHEN_MAX_LEVEL,
-    apply_operation_fishing_rod_durability_v1, canonical_enchant_max_resulting_level,
-    deliver_fishing_direct_book_v1, deliver_fishing_fish_instance_v1,
-    deliver_fishing_non_fish_outcome_v1, fishing_catch_branch_pre_cap_weights_v1,
-    fishing_rod_level_x_policy, lock_manual_fishing_cast_preflight,
-    lock_or_create_manual_fishing_operation_v1, manual_mine_fish_cooldown_policy,
-    preview_manual_fishing_unmodified_fish_candidate_v1,
+    SHARP_HOOK_MAX_LEVEL, STRENGTHEN_MAX_LEVEL, apply_operation_fishing_rod_durability_v1,
+    canonical_enchant_max_resulting_level, deliver_fishing_direct_book_v1,
+    deliver_fishing_fish_instance_v1, deliver_fishing_non_fish_outcome_v1,
+    fishing_catch_branch_pre_cap_weights_v1, fishing_rod_level_x_policy,
+    lock_manual_fishing_cast_preflight, lock_or_create_manual_fishing_operation_v1,
+    manual_mine_fish_cooldown_policy, preview_manual_fishing_unmodified_fish_candidate_v1,
     preview_manual_multicatch_fish_capability_v1, preview_manual_school_bait_fish_capability_v1,
     preview_manual_strengthen_fish_capability_v1, preview_manual_sturdy_bait_fish_capability_v1,
     preview_manual_unmodified_fish_capability_v1, preview_over_cap_catch_chance,
@@ -80,24 +79,18 @@ pub enum ManualFishingCastOwnerError {
     UnmodifiedOrdinaryTerminal(#[from] ManualFishingUnmodifiedOrdinaryTerminalError),
     #[error(transparent)]
     StrengthenTerminal(#[from] ManualFishingStrengthenTerminalError),
-    #[error("survived over-cap Fish cannot commit from the Strengthen terminal path")]
-    StrengthenTerminalOverCapPending,
     #[error("resolved Strengthen terminal outcome is missing its operation-keyed Rod receipt")]
     StrengthenTerminalDurabilityMissing,
     #[error("resolved Strengthen terminal durability disagrees with its persisted receipt")]
     StrengthenTerminalDurabilityMismatch,
     #[error(transparent)]
     SharpHookTerminal(#[from] ManualFishingSharpHookTerminalError),
-    #[error("survived over-cap Fish cannot commit from the SharpHook terminal path")]
-    SharpHookTerminalOverCapPending,
     #[error("resolved SharpHook terminal outcome is missing its operation-keyed Rod receipt")]
     SharpHookTerminalDurabilityMissing,
     #[error("resolved SharpHook terminal durability disagrees with its persisted receipt")]
     SharpHookTerminalDurabilityMismatch,
     #[error(transparent)]
     TreasureXTerminal(#[from] ManualFishingTreasureXTerminalError),
-    #[error("survived over-cap Fish cannot commit from the Treasure X terminal path")]
-    TreasureXTerminalOverCapPending,
     #[error("resolved Treasure X terminal outcome is missing its operation-keyed Rod receipt")]
     TreasureXTerminalDurabilityMissing,
     #[error("resolved Treasure X terminal durability disagrees with its persisted receipt")]
@@ -116,8 +109,6 @@ pub enum ManualFishingCastOwnerError {
     SchoolBaitTerminalOverCapPending,
     #[error(transparent)]
     UnbreakingXTerminal(#[from] ManualFishingUnbreakingXTerminalError),
-    #[error("survived over-cap Fish cannot commit from the Unbreaking X terminal path")]
-    UnbreakingXTerminalOverCapPending,
     #[error("resolved Unbreaking X terminal outcome is missing its operation-keyed Rod receipt")]
     UnbreakingXTerminalDurabilityMissing,
     #[error("resolved Unbreaking X terminal durability disagrees with its persisted receipt")]
@@ -318,8 +309,8 @@ pub enum PendingManualFishingTreasureXSelectedOutcomeV1 {
     LineBroken {
         durability: AppliedFishingRodDurabilityState,
     },
-    OverCapCatchPending {
-        line_stage: ManualFishingUnmodifiedLineStageV1,
+    OverCapEscaped {
+        durability: AppliedFishingRodDurabilityState,
     },
     DirectBook {
         staged: PendingManualFishingDirectBookReceiptV1,
@@ -489,9 +480,8 @@ pub enum PendingManualFishingSharpHookSelectedOutcomeV1 {
     LineBroken {
         durability: AppliedFishingRodDurabilityState,
     },
-    OverCapCatchPending {
-        line_stage: ManualFishingUnmodifiedLineStageV1,
-        catch_chance: OverCapCatchChancePolicy,
+    OverCapEscaped {
+        durability: AppliedFishingRodDurabilityState,
     },
     DirectBook {
         staged: PendingManualFishingDirectBookReceiptV1,
@@ -513,8 +503,8 @@ pub enum PendingManualFishingStrengthenSelectedOutcomeV1 {
     LineBroken {
         durability: AppliedFishingRodDurabilityState,
     },
-    OverCapCatchPending {
-        line_stage: ManualFishingUnmodifiedLineStageV1,
+    OverCapEscaped {
+        durability: AppliedFishingRodDurabilityState,
     },
     DirectBook {
         staged: PendingManualFishingDirectBookReceiptV1,
@@ -536,8 +526,8 @@ pub enum PendingManualFishingUnbreakingXSelectedOutcomeV1 {
     LineBroken {
         durability: AppliedFishingRodDurabilityState,
     },
-    OverCapCatchPending {
-        line_stage: ManualFishingUnmodifiedLineStageV1,
+    OverCapEscaped {
+        durability: AppliedFishingRodDurabilityState,
     },
     DirectBook {
         staged: PendingManualFishingDirectBookReceiptV1,
@@ -1055,6 +1045,17 @@ impl PendingManualFishingCastV1<'_> {
             self.preflight.rng,
             self.preflight.area_access.area,
             0,
+        )?)
+    }
+
+    pub fn preview_treasure_x_fish_capability_v1(
+        &self,
+    ) -> Result<ManualFishingUnmodifiedCapabilityPreviewV1, ManualFishingCastOwnerError> {
+        let candidate = self.preview_treasure_x_fish_candidate_v1()?;
+        Ok(preview_manual_unmodified_fish_capability_v1(
+            self.preflight.area_access.area,
+            self.preflight.rod.kind,
+            candidate.numeric,
         )?)
     }
 
@@ -2146,6 +2147,18 @@ impl PendingManualFishingCastV1<'_> {
         )?)
     }
 
+    pub fn preview_unbreaking_x_fish_capability_v1(
+        &self,
+        fish_slot: u8,
+    ) -> Result<ManualFishingUnmodifiedCapabilityPreviewV1, ManualFishingCastOwnerError> {
+        let candidate = self.preview_unbreaking_x_fish_candidate_v1(fish_slot)?;
+        Ok(preview_manual_unmodified_fish_capability_v1(
+            self.preflight.area_access.area,
+            self.preflight.rod.kind,
+            candidate.numeric,
+        )?)
+    }
+
     pub fn preview_unbreaking_x_line_stage_v1(
         &self,
         fish_slot: u8,
@@ -2491,6 +2504,34 @@ impl PendingManualFishingCastV1<'_> {
         }
     }
 
+    async fn stage_treasure_x_landed_fish_v1(
+        &mut self,
+    ) -> Result<PendingManualFishingTreasureXSelectedOutcomeV1, ManualFishingCastOwnerError> {
+        let request = self.preview_treasure_x_fish_candidate_v1()?;
+        let delivery = deliver_fishing_fish_instance_v1(
+            &mut self.tx,
+            self.preflight.operation_id,
+            self.preflight.player_id,
+            request,
+        )
+        .await?;
+        let progression = settle_manual_fishing_successful_progression_v1(
+            &mut self.tx,
+            self.preflight.operation_id,
+            self.preflight.player_id,
+            &ManualFishingSuccessfulProgressionOutcomeV1::Fish {
+                landed_rarities: vec![delivery.rarity],
+            },
+        )
+        .await?;
+        let durability = self.stage_treasure_x_rod_durability_v1().await?;
+        Ok(PendingManualFishingTreasureXSelectedOutcomeV1::LandedFish {
+            delivery,
+            progression,
+            durability,
+        })
+    }
+
     /// Composes the selected branch for an exact Strengthen-only Rod loadout.
     ///
     /// Strengthen changes only the exact capability ratio. Branch/Fish identity,
@@ -2510,41 +2551,36 @@ impl PendingManualFishingCastV1<'_> {
             FishingCatchBranch::Fish => match self.preview_treasure_x_line_stage_v1()? {
                 ManualFishingUnmodifiedLineStageV1::LineBroken { .. } => {
                     let durability = self.stage_treasure_x_rod_durability_v1().await?;
-                    Ok(PendingManualFishingTreasureXSelectedOutcomeV1::LineBroken {
-                        durability,
-                    })
+                    Ok(PendingManualFishingTreasureXSelectedOutcomeV1::LineBroken { durability })
                 }
-                line_stage @ ManualFishingUnmodifiedLineStageV1::LineSurvivedOverCapCatchPending {
-                    ..
-                } => Ok(
-                    PendingManualFishingTreasureXSelectedOutcomeV1::OverCapCatchPending {
-                        line_stage,
-                    },
-                ),
+                ManualFishingUnmodifiedLineStageV1::LineSurvivedOverCapCatchPending { .. } => {
+                    let ManualFishingUnmodifiedCapabilityPreviewV1::OverCapPending {
+                        catch_chance,
+                        ..
+                    } = self.preview_treasure_x_fish_capability_v1()?
+                    else {
+                        return Err(ManualFishingCastOwnerError::OverCapStageWithoutOverCapPreview);
+                    };
+                    let draw_ppm = self
+                        .preflight
+                        .rng
+                        .sample_ppm_v1(ManualFishingPpmDrawV1::OverCapCatch)?;
+                    match resolve_over_cap_catch_roll_v1(catch_chance, draw_ppm)?.resolution {
+                        FishingOverCapCatchRollResolution::Landed => {
+                            self.stage_treasure_x_landed_fish_v1().await
+                        }
+                        FishingOverCapCatchRollResolution::Escaped => {
+                            let durability = self.stage_treasure_x_rod_durability_v1().await?;
+                            Ok(
+                                PendingManualFishingTreasureXSelectedOutcomeV1::OverCapEscaped {
+                                    durability,
+                                },
+                            )
+                        }
+                    }
+                }
                 ManualFishingUnmodifiedLineStageV1::LandedWithoutLineRisk => {
-                    let request = self.preview_treasure_x_fish_candidate_v1()?;
-                    let delivery = deliver_fishing_fish_instance_v1(
-                        &mut self.tx,
-                        self.preflight.operation_id,
-                        self.preflight.player_id,
-                        request,
-                    )
-                    .await?;
-                    let progression = settle_manual_fishing_successful_progression_v1(
-                        &mut self.tx,
-                        self.preflight.operation_id,
-                        self.preflight.player_id,
-                        &ManualFishingSuccessfulProgressionOutcomeV1::Fish {
-                            landed_rarities: vec![delivery.rarity],
-                        },
-                    )
-                    .await?;
-                    let durability = self.stage_treasure_x_rod_durability_v1().await?;
-                    Ok(PendingManualFishingTreasureXSelectedOutcomeV1::LandedFish {
-                        delivery,
-                        progression,
-                        durability,
-                    })
+                    self.stage_treasure_x_landed_fish_v1().await
                 }
             },
             FishingCatchBranch::Junk | FishingCatchBranch::Treasure => {
@@ -2560,7 +2596,9 @@ impl PendingManualFishingCastV1<'_> {
                         FishingNonFishRollError::EnchantBookRequiresDedicatedResolver,
                     )) => {
                         let candidate = self.preview_treasure_x_selected_direct_book_v1()?;
-                        let staged = self.stage_direct_book_candidates_v1(vec![candidate]).await?;
+                        let staged = self
+                            .stage_direct_book_candidates_v1(vec![candidate])
+                            .await?;
                         let durability = self.stage_treasure_x_rod_durability_v1().await?;
                         Ok(PendingManualFishingTreasureXSelectedOutcomeV1::DirectBook {
                             staged,
@@ -3111,6 +3149,34 @@ impl PendingManualFishingCastV1<'_> {
         }
     }
 
+    async fn stage_sharp_hook_landed_fish_v1(
+        &mut self,
+    ) -> Result<PendingManualFishingSharpHookSelectedOutcomeV1, ManualFishingCastOwnerError> {
+        let request = self.preview_sharp_hook_fish_candidate_v1(0)?;
+        let delivery = deliver_fishing_fish_instance_v1(
+            &mut self.tx,
+            self.preflight.operation_id,
+            self.preflight.player_id,
+            request,
+        )
+        .await?;
+        let progression = settle_manual_fishing_successful_progression_v1(
+            &mut self.tx,
+            self.preflight.operation_id,
+            self.preflight.player_id,
+            &ManualFishingSuccessfulProgressionOutcomeV1::Fish {
+                landed_rarities: vec![delivery.rarity],
+            },
+        )
+        .await?;
+        let durability = self.stage_sharp_hook_rod_durability_v1().await?;
+        Ok(PendingManualFishingSharpHookSelectedOutcomeV1::LandedFish {
+            delivery,
+            progression,
+            durability,
+        })
+    }
+
     /// Composes the selected baseline branch for an exact SharpHook-only Rod loadout.
     ///
     /// SharpHook changes only the over-cap catch chance after line survival. The exact
@@ -3130,13 +3196,24 @@ impl PendingManualFishingCastV1<'_> {
                             catch_chance,
                             ..
                         },
-                        stage @ ManualFishingUnmodifiedLineStageV1::LineSurvivedOverCapCatchPending {
+                        ManualFishingUnmodifiedLineStageV1::LineSurvivedOverCapCatchPending {
                             ..
                         },
-                    ) => Ok(PendingManualFishingSharpHookSelectedOutcomeV1::OverCapCatchPending {
-                        line_stage: stage,
-                        catch_chance,
-                    }),
+                    ) => {
+                        let draw_ppm = self
+                            .preflight
+                            .rng
+                            .sample_ppm_v1(ManualFishingPpmDrawV1::OverCapCatch)?;
+                        match resolve_over_cap_catch_roll_v1(catch_chance, draw_ppm)?.resolution {
+                            FishingOverCapCatchRollResolution::Landed => {
+                                self.stage_sharp_hook_landed_fish_v1().await
+                            }
+                            FishingOverCapCatchRollResolution::Escaped => {
+                                let durability = self.stage_sharp_hook_rod_durability_v1().await?;
+                                Ok(PendingManualFishingSharpHookSelectedOutcomeV1::OverCapEscaped { durability })
+                            }
+                        }
+                    }
                     (
                         ManualFishingUnmodifiedCapabilityPreviewV1::OverCapPending { .. },
                         ManualFishingUnmodifiedLineStageV1::LineBroken { .. },
@@ -3150,31 +3227,7 @@ impl PendingManualFishingCastV1<'_> {
                         ManualFishingUnmodifiedCapabilityPreviewV1::StarterPoolGuaranteedLanded
                         | ManualFishingUnmodifiedCapabilityPreviewV1::WithinRodCapability { .. },
                         ManualFishingUnmodifiedLineStageV1::LandedWithoutLineRisk,
-                    ) => {
-                        let request = self.preview_sharp_hook_fish_candidate_v1(0)?;
-                        let delivery = deliver_fishing_fish_instance_v1(
-                            &mut self.tx,
-                            self.preflight.operation_id,
-                            self.preflight.player_id,
-                            request,
-                        )
-                        .await?;
-                        let progression = settle_manual_fishing_successful_progression_v1(
-                            &mut self.tx,
-                            self.preflight.operation_id,
-                            self.preflight.player_id,
-                            &ManualFishingSuccessfulProgressionOutcomeV1::Fish {
-                                landed_rarities: vec![delivery.rarity],
-                            },
-                        )
-                        .await?;
-                        let durability = self.stage_sharp_hook_rod_durability_v1().await?;
-                        Ok(PendingManualFishingSharpHookSelectedOutcomeV1::LandedFish {
-                            delivery,
-                            progression,
-                            durability,
-                        })
-                    }
+                    ) => self.stage_sharp_hook_landed_fish_v1().await,
                     _ => Err(ManualFishingCastOwnerError::SharpHookCapabilityStageMismatch),
                 }
             }
@@ -3206,6 +3259,36 @@ impl PendingManualFishingCastV1<'_> {
         }
     }
 
+    async fn stage_strengthen_landed_fish_v1(
+        &mut self,
+    ) -> Result<PendingManualFishingStrengthenSelectedOutcomeV1, ManualFishingCastOwnerError> {
+        let request = self.preview_strengthen_fish_candidate_v1(0)?;
+        let delivery = deliver_fishing_fish_instance_v1(
+            &mut self.tx,
+            self.preflight.operation_id,
+            self.preflight.player_id,
+            request,
+        )
+        .await?;
+        let progression = settle_manual_fishing_successful_progression_v1(
+            &mut self.tx,
+            self.preflight.operation_id,
+            self.preflight.player_id,
+            &ManualFishingSuccessfulProgressionOutcomeV1::Fish {
+                landed_rarities: vec![delivery.rarity],
+            },
+        )
+        .await?;
+        let durability = self.stage_strengthen_rod_durability_v1().await?;
+        Ok(
+            PendingManualFishingStrengthenSelectedOutcomeV1::LandedFish {
+                delivery,
+                progression,
+                durability,
+            },
+        )
+    }
+
     pub async fn stage_strengthen_selected_outcome_v1(
         &mut self,
     ) -> Result<PendingManualFishingStrengthenSelectedOutcomeV1, ManualFishingCastOwnerError> {
@@ -3214,39 +3297,36 @@ impl PendingManualFishingCastV1<'_> {
             FishingCatchBranch::Fish => match self.preview_strengthen_line_stage_v1(0)? {
                 ManualFishingUnmodifiedLineStageV1::LineBroken { .. } => {
                     let durability = self.stage_strengthen_rod_durability_v1().await?;
-                    Ok(PendingManualFishingStrengthenSelectedOutcomeV1::LineBroken {
-                        durability,
-                    })
+                    Ok(PendingManualFishingStrengthenSelectedOutcomeV1::LineBroken { durability })
                 }
-                line_stage @ ManualFishingUnmodifiedLineStageV1::LineSurvivedOverCapCatchPending { .. } => {
-                    Ok(PendingManualFishingStrengthenSelectedOutcomeV1::OverCapCatchPending {
-                        line_stage,
-                    })
+                ManualFishingUnmodifiedLineStageV1::LineSurvivedOverCapCatchPending { .. } => {
+                    let ManualFishingUnmodifiedCapabilityPreviewV1::OverCapPending {
+                        catch_chance,
+                        ..
+                    } = self.preview_strengthen_fish_capability_v1(0)?
+                    else {
+                        return Err(ManualFishingCastOwnerError::OverCapStageWithoutOverCapPreview);
+                    };
+                    let draw_ppm = self
+                        .preflight
+                        .rng
+                        .sample_ppm_v1(ManualFishingPpmDrawV1::OverCapCatch)?;
+                    match resolve_over_cap_catch_roll_v1(catch_chance, draw_ppm)?.resolution {
+                        FishingOverCapCatchRollResolution::Landed => {
+                            self.stage_strengthen_landed_fish_v1().await
+                        }
+                        FishingOverCapCatchRollResolution::Escaped => {
+                            let durability = self.stage_strengthen_rod_durability_v1().await?;
+                            Ok(
+                                PendingManualFishingStrengthenSelectedOutcomeV1::OverCapEscaped {
+                                    durability,
+                                },
+                            )
+                        }
+                    }
                 }
                 ManualFishingUnmodifiedLineStageV1::LandedWithoutLineRisk => {
-                    let request = self.preview_strengthen_fish_candidate_v1(0)?;
-                    let delivery = deliver_fishing_fish_instance_v1(
-                        &mut self.tx,
-                        self.preflight.operation_id,
-                        self.preflight.player_id,
-                        request,
-                    )
-                    .await?;
-                    let progression = settle_manual_fishing_successful_progression_v1(
-                        &mut self.tx,
-                        self.preflight.operation_id,
-                        self.preflight.player_id,
-                        &ManualFishingSuccessfulProgressionOutcomeV1::Fish {
-                            landed_rarities: vec![delivery.rarity],
-                        },
-                    )
-                    .await?;
-                    let durability = self.stage_strengthen_rod_durability_v1().await?;
-                    Ok(PendingManualFishingStrengthenSelectedOutcomeV1::LandedFish {
-                        delivery,
-                        progression,
-                        durability,
-                    })
+                    self.stage_strengthen_landed_fish_v1().await
                 }
             },
             FishingCatchBranch::Junk | FishingCatchBranch::Treasure => {
@@ -3262,17 +3342,51 @@ impl PendingManualFishingCastV1<'_> {
                         FishingNonFishRollError::EnchantBookRequiresDedicatedResolver,
                     )) => {
                         let candidate = self.preview_strengthen_selected_direct_book_v1()?;
-                        let staged = self.stage_direct_book_candidates_v1(vec![candidate]).await?;
+                        let staged = self
+                            .stage_direct_book_candidates_v1(vec![candidate])
+                            .await?;
                         let durability = self.stage_strengthen_rod_durability_v1().await?;
-                        Ok(PendingManualFishingStrengthenSelectedOutcomeV1::DirectBook {
-                            staged,
-                            durability,
-                        })
+                        Ok(
+                            PendingManualFishingStrengthenSelectedOutcomeV1::DirectBook {
+                                staged,
+                                durability,
+                            },
+                        )
                     }
                     Err(other) => Err(other),
                 }
             }
         }
+    }
+
+    async fn stage_unbreaking_x_landed_fish_v1(
+        &mut self,
+    ) -> Result<PendingManualFishingUnbreakingXSelectedOutcomeV1, ManualFishingCastOwnerError> {
+        let request = self.preview_unbreaking_x_fish_candidate_v1(0)?;
+        let delivery = deliver_fishing_fish_instance_v1(
+            &mut self.tx,
+            self.preflight.operation_id,
+            self.preflight.player_id,
+            request,
+        )
+        .await?;
+        let progression = settle_manual_fishing_successful_progression_v1(
+            &mut self.tx,
+            self.preflight.operation_id,
+            self.preflight.player_id,
+            &ManualFishingSuccessfulProgressionOutcomeV1::Fish {
+                landed_rarities: vec![delivery.rarity],
+            },
+        )
+        .await?;
+        let durability = self.stage_unbreaking_x_rod_durability_v1().await?;
+        Ok(
+            PendingManualFishingUnbreakingXSelectedOutcomeV1::LandedFish {
+                delivery,
+                progression,
+                durability,
+            },
+        )
     }
 
     /// Composes the selected branch for the exact Unbreaking-X-only baseline path.
@@ -3288,46 +3402,41 @@ impl PendingManualFishingCastV1<'_> {
     ) -> Result<PendingManualFishingUnbreakingXSelectedOutcomeV1, ManualFishingCastOwnerError> {
         let branch = self.preview_unbreaking_x_base_branch_v1()?;
         match branch {
-            FishingCatchBranch::Fish => {
-                match self.preview_unbreaking_x_line_stage_v1(0)? {
-                    ManualFishingUnmodifiedLineStageV1::LineBroken { .. } => {
-                        let durability = self.stage_unbreaking_x_rod_durability_v1().await?;
-                        Ok(PendingManualFishingUnbreakingXSelectedOutcomeV1::LineBroken {
-                            durability,
-                        })
-                    }
-                    line_stage @ ManualFishingUnmodifiedLineStageV1::LineSurvivedOverCapCatchPending { .. } => {
-                        Ok(PendingManualFishingUnbreakingXSelectedOutcomeV1::OverCapCatchPending {
-                            line_stage,
-                        })
-                    }
-                    ManualFishingUnmodifiedLineStageV1::LandedWithoutLineRisk => {
-                        let request = self.preview_unbreaking_x_fish_candidate_v1(0)?;
-                        let delivery = deliver_fishing_fish_instance_v1(
-                            &mut self.tx,
-                            self.preflight.operation_id,
-                            self.preflight.player_id,
-                            request,
-                        )
-                        .await?;
-                        let progression = settle_manual_fishing_successful_progression_v1(
-                            &mut self.tx,
-                            self.preflight.operation_id,
-                            self.preflight.player_id,
-                            &ManualFishingSuccessfulProgressionOutcomeV1::Fish {
-                                landed_rarities: vec![delivery.rarity],
-                            },
-                        )
-                        .await?;
-                        let durability = self.stage_unbreaking_x_rod_durability_v1().await?;
-                        Ok(PendingManualFishingUnbreakingXSelectedOutcomeV1::LandedFish {
-                            delivery,
-                            progression,
-                            durability,
-                        })
+            FishingCatchBranch::Fish => match self.preview_unbreaking_x_line_stage_v1(0)? {
+                ManualFishingUnmodifiedLineStageV1::LineBroken { .. } => {
+                    let durability = self.stage_unbreaking_x_rod_durability_v1().await?;
+                    Ok(PendingManualFishingUnbreakingXSelectedOutcomeV1::LineBroken { durability })
+                }
+                ManualFishingUnmodifiedLineStageV1::LineSurvivedOverCapCatchPending { .. } => {
+                    let ManualFishingUnmodifiedCapabilityPreviewV1::OverCapPending {
+                        catch_chance,
+                        ..
+                    } = self.preview_unbreaking_x_fish_capability_v1(0)?
+                    else {
+                        return Err(ManualFishingCastOwnerError::OverCapStageWithoutOverCapPreview);
+                    };
+                    let draw_ppm = self
+                        .preflight
+                        .rng
+                        .sample_ppm_v1(ManualFishingPpmDrawV1::OverCapCatch)?;
+                    match resolve_over_cap_catch_roll_v1(catch_chance, draw_ppm)?.resolution {
+                        FishingOverCapCatchRollResolution::Landed => {
+                            self.stage_unbreaking_x_landed_fish_v1().await
+                        }
+                        FishingOverCapCatchRollResolution::Escaped => {
+                            let durability = self.stage_unbreaking_x_rod_durability_v1().await?;
+                            Ok(
+                                PendingManualFishingUnbreakingXSelectedOutcomeV1::OverCapEscaped {
+                                    durability,
+                                },
+                            )
+                        }
                     }
                 }
-            }
+                ManualFishingUnmodifiedLineStageV1::LandedWithoutLineRisk => {
+                    self.stage_unbreaking_x_landed_fish_v1().await
+                }
+            },
             FishingCatchBranch::Junk | FishingCatchBranch::Treasure => {
                 match self.stage_non_fish_candidate_v1(branch).await {
                     Ok(staged) => {
@@ -3341,12 +3450,16 @@ impl PendingManualFishingCastV1<'_> {
                         FishingNonFishRollError::EnchantBookRequiresDedicatedResolver,
                     )) => {
                         let candidate = self.preview_unbreaking_x_selected_direct_book_v1()?;
-                        let staged = self.stage_direct_book_candidates_v1(vec![candidate]).await?;
+                        let staged = self
+                            .stage_direct_book_candidates_v1(vec![candidate])
+                            .await?;
                         let durability = self.stage_unbreaking_x_rod_durability_v1().await?;
-                        Ok(PendingManualFishingUnbreakingXSelectedOutcomeV1::DirectBook {
-                            staged,
-                            durability,
-                        })
+                        Ok(
+                            PendingManualFishingUnbreakingXSelectedOutcomeV1::DirectBook {
+                                staged,
+                                durability,
+                            },
+                        )
                     }
                     Err(other) => Err(other),
                 }
@@ -3390,8 +3503,9 @@ impl PendingManualFishingCastV1<'_> {
                 let durability = self.strengthen_terminal_durability_receipt_v1(&durability)?;
                 ManualFishingStrengthenTerminalOutcomeV1::LineBroken { durability }
             }
-            PendingManualFishingStrengthenSelectedOutcomeV1::OverCapCatchPending { .. } => {
-                return Err(ManualFishingCastOwnerError::StrengthenTerminalOverCapPending);
+            PendingManualFishingStrengthenSelectedOutcomeV1::OverCapEscaped { durability } => {
+                let durability = self.strengthen_terminal_durability_receipt_v1(&durability)?;
+                ManualFishingStrengthenTerminalOutcomeV1::OverCapEscaped { durability }
             }
             PendingManualFishingStrengthenSelectedOutcomeV1::DirectBook { staged, durability } => {
                 let durability = self.strengthen_terminal_durability_receipt_v1(&durability)?;
@@ -3785,8 +3899,9 @@ impl PendingManualFishingCastV1<'_> {
                 let durability = self.treasure_x_terminal_durability_receipt_v1(&durability)?;
                 ManualFishingTreasureXTerminalOutcomeV1::LineBroken { durability }
             }
-            PendingManualFishingTreasureXSelectedOutcomeV1::OverCapCatchPending { .. } => {
-                return Err(ManualFishingCastOwnerError::TreasureXTerminalOverCapPending);
+            PendingManualFishingTreasureXSelectedOutcomeV1::OverCapEscaped { durability } => {
+                let durability = self.treasure_x_terminal_durability_receipt_v1(&durability)?;
+                ManualFishingTreasureXTerminalOutcomeV1::OverCapEscaped { durability }
             }
             PendingManualFishingTreasureXSelectedOutcomeV1::DirectBook { staged, durability } => {
                 let durability = self.treasure_x_terminal_durability_receipt_v1(&durability)?;
@@ -3861,8 +3976,9 @@ impl PendingManualFishingCastV1<'_> {
                 let durability = self.sharp_hook_terminal_durability_receipt_v1(&durability)?;
                 ManualFishingSharpHookTerminalOutcomeV1::LineBroken { durability }
             }
-            PendingManualFishingSharpHookSelectedOutcomeV1::OverCapCatchPending { .. } => {
-                return Err(ManualFishingCastOwnerError::SharpHookTerminalOverCapPending);
+            PendingManualFishingSharpHookSelectedOutcomeV1::OverCapEscaped { durability } => {
+                let durability = self.sharp_hook_terminal_durability_receipt_v1(&durability)?;
+                ManualFishingSharpHookTerminalOutcomeV1::OverCapEscaped { durability }
             }
             PendingManualFishingSharpHookSelectedOutcomeV1::DirectBook { staged, durability } => {
                 let durability = self.sharp_hook_terminal_durability_receipt_v1(&durability)?;
@@ -3943,8 +4059,10 @@ impl PendingManualFishingCastV1<'_> {
                 let durability = self.unbreaking_x_terminal_durability_receipt_v1(&durability)?;
                 ManualFishingUnbreakingXTerminalOutcomeV1::LineBroken { durability }
             }
-            PendingManualFishingUnbreakingXSelectedOutcomeV1::OverCapCatchPending { .. } => {
-                return Err(ManualFishingCastOwnerError::UnbreakingXTerminalOverCapPending);
+            PendingManualFishingUnbreakingXSelectedOutcomeV1::OverCapEscaped { durability } => {
+                let wear = self.preview_unbreaking_x_ordinary_wear_v1()?;
+                let durability = self.unbreaking_x_terminal_durability_receipt_v1(&durability)?;
+                ManualFishingUnbreakingXTerminalOutcomeV1::OverCapEscaped { wear, durability }
             }
             PendingManualFishingUnbreakingXSelectedOutcomeV1::DirectBook { staged, durability } => {
                 let wear = self.preview_unbreaking_x_ordinary_wear_v1()?;

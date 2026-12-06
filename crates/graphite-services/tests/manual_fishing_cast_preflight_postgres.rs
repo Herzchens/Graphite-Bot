@@ -4608,24 +4608,12 @@ async fn sharp_hook_only_selected_outcome_preserves_exact_pending_catch_chance()
             }
             (
                 FishingCatchBranch::Fish,
-                PendingManualFishingSharpHookSelectedOutcomeV1::OverCapCatchPending {
-                    line_stage,
-                    catch_chance,
-                },
+                PendingManualFishingSharpHookSelectedOutcomeV1::OverCapEscaped { durability },
             ) => {
                 assert!(matches!(
-                    line_stage,
-                    ManualFishingUnmodifiedLineStageV1::LineSurvivedOverCapCatchPending { .. }
+                    durability,
+                    AppliedFishingRodDurabilityState::Ordinary { .. }
                 ));
-                let ManualFishingUnmodifiedCapabilityPreviewV1::OverCapPending { ratio, .. } =
-                    capability
-                else {
-                    panic!("pending SharpHook catch requires over-cap capability");
-                };
-                assert_eq!(
-                    catch_chance,
-                    preview_over_cap_catch_chance(ratio, Some(10)).unwrap()
-                );
             }
             (
                 FishingCatchBranch::Junk | FishingCatchBranch::Treasure,
@@ -4813,11 +4801,11 @@ async fn strengthen_only_selected_outcome_uses_exact_level_and_rolls_back() {
             }
             (
                 FishingCatchBranch::Fish,
-                PendingManualFishingStrengthenSelectedOutcomeV1::OverCapCatchPending { line_stage },
+                PendingManualFishingStrengthenSelectedOutcomeV1::OverCapEscaped { durability },
             ) => {
                 assert!(matches!(
-                    line_stage,
-                    ManualFishingUnmodifiedLineStageV1::LineSurvivedOverCapCatchPending { .. }
+                    durability,
+                    AppliedFishingRodDurabilityState::Ordinary { .. }
                 ));
             }
             (
@@ -5087,13 +5075,11 @@ async fn unbreaking_x_selected_outcome_replays_and_rolls_back_all_children() {
             }
             (
                 FishingCatchBranch::Fish,
-                PendingManualFishingUnbreakingXSelectedOutcomeV1::OverCapCatchPending {
-                    line_stage,
-                },
+                PendingManualFishingUnbreakingXSelectedOutcomeV1::OverCapEscaped { durability },
             ) => {
                 assert!(matches!(
-                    line_stage,
-                    ManualFishingUnmodifiedLineStageV1::LineSurvivedOverCapCatchPending { .. }
+                    durability,
+                    AppliedFishingRodDurabilityState::Ordinary { .. }
                 ));
             }
             (
