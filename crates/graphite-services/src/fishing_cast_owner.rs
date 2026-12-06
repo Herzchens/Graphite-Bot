@@ -3,12 +3,12 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::fishing_terminal::{
-    finalize_manual_fishing_bait_rack_v1, finalize_manual_fishing_multi_treasure_v1,
-    finalize_manual_fishing_multicatch_v1, finalize_manual_fishing_school_bait_v1,
-    finalize_manual_fishing_sharp_hook_v1, finalize_manual_fishing_starter_base_v1,
-    finalize_manual_fishing_strengthen_v1, finalize_manual_fishing_sturdy_bait_v1,
-    finalize_manual_fishing_treasure_x_v1, finalize_manual_fishing_unbreaking_x_v1,
-    finalize_manual_fishing_unmodified_ordinary_v1,
+    finalize_manual_fishing_bait_rack_v1, finalize_manual_fishing_lure_x_v1,
+    finalize_manual_fishing_multi_treasure_v1, finalize_manual_fishing_multicatch_v1,
+    finalize_manual_fishing_school_bait_v1, finalize_manual_fishing_sharp_hook_v1,
+    finalize_manual_fishing_starter_base_v1, finalize_manual_fishing_strengthen_v1,
+    finalize_manual_fishing_sturdy_bait_v1, finalize_manual_fishing_treasure_x_v1,
+    finalize_manual_fishing_unbreaking_x_v1, finalize_manual_fishing_unmodified_ordinary_v1,
 };
 use crate::fishing_unmodified_line_stage::{
     resolve_manual_sturdy_bait_line_stage_v1, resolve_manual_unmodified_line_stage_v1,
@@ -31,11 +31,11 @@ use crate::{
     FishingRodDurabilityMutationReceiptV1, FishingRodDurabilityResolution, FishingRodEnchant,
     FishingRodLevelXEffect, FishingRodLevelXPolicyError, MULTI_TREASURE_MAX_LEVEL,
     MULTICATCH_MAX_LEVEL, ManualFishingBaitRackTerminalReceiptV1, ManualFishingCastPreflight,
-    ManualFishingCastPreflightError, ManualFishingModifierTerminalError,
-    ManualFishingModifierTerminalOutcomeV1, ManualFishingMultiTreasureTerminalReceiptV1,
-    ManualFishingMulticatchCountV1, ManualFishingMulticatchRollError,
-    ManualFishingMulticatchTerminalReceiptV1, ManualFishingOperationError,
-    ManualFishingOperationResolutionV1, ManualFishingPpmDrawV1,
+    ManualFishingCastPreflightError, ManualFishingLureXTerminalReceiptV1,
+    ManualFishingModifierTerminalError, ManualFishingModifierTerminalOutcomeV1,
+    ManualFishingMultiTreasureTerminalReceiptV1, ManualFishingMulticatchCountV1,
+    ManualFishingMulticatchRollError, ManualFishingMulticatchTerminalReceiptV1,
+    ManualFishingOperationError, ManualFishingOperationResolutionV1, ManualFishingPpmDrawV1,
     ManualFishingProgressionSettlementError, ManualFishingProgressionSettlementReceiptV1,
     ManualFishingRngDrawError, ManualFishingSchoolBaitError, ManualFishingSchoolBaitQuantityV1,
     ManualFishingSchoolBaitTerminalReceiptV1, ManualFishingSharpHookTerminalError,
@@ -406,12 +406,13 @@ pub enum PendingManualFishingLureXSelectedOutcomeV1 {
         durability: AppliedFishingRodDurabilityState,
         cooldown: ManualMineFishCooldownPolicy,
     },
-    OverCapCatchPending {
-        line_stage: ManualFishingUnmodifiedLineStageV1,
+    OverCapEscaped {
+        durability: AppliedFishingRodDurabilityState,
         cooldown: ManualMineFishCooldownPolicy,
     },
-    DirectBookPending {
-        candidate: FishingDirectBookCandidateV1,
+    DirectBook {
+        staged: PendingManualFishingDirectBookReceiptV1,
+        durability: AppliedFishingRodDurabilityState,
         cooldown: ManualMineFishCooldownPolicy,
     },
 }
@@ -549,6 +550,7 @@ pub enum ManualFishingCastRequestResolutionV1<'c> {
     CommittedSharpHook(Box<ManualFishingSharpHookTerminalReceiptV1>),
     CommittedTreasureX(Box<ManualFishingTreasureXTerminalReceiptV1>),
     CommittedBaitRack(Box<ManualFishingBaitRackTerminalReceiptV1>),
+    CommittedLureX(Box<ManualFishingLureXTerminalReceiptV1>),
     CommittedMulticatch(Box<ManualFishingMulticatchTerminalReceiptV1>),
     CommittedMultiTreasure(Box<ManualFishingMultiTreasureTerminalReceiptV1>),
     CommittedSturdyBait(Box<ManualFishingSturdyBaitTerminalReceiptV1>),
@@ -565,6 +567,7 @@ pub enum ManualFishingSupportedTerminalRouteV1 {
     SharpHook { level: u8 },
     TreasureX,
     BaitRack { level: u8 },
+    LureX,
     Multicatch { level: u8 },
     MultiTreasure { level: u8 },
     SturdyBait,
@@ -580,6 +583,7 @@ pub enum ManualFishingSupportedTerminalReceiptV1 {
     SharpHook(Box<ManualFishingSharpHookTerminalReceiptV1>),
     TreasureX(Box<ManualFishingTreasureXTerminalReceiptV1>),
     BaitRack(Box<ManualFishingBaitRackTerminalReceiptV1>),
+    LureX(Box<ManualFishingLureXTerminalReceiptV1>),
     Multicatch(Box<ManualFishingMulticatchTerminalReceiptV1>),
     MultiTreasure(Box<ManualFishingMultiTreasureTerminalReceiptV1>),
     SturdyBait(Box<ManualFishingSturdyBaitTerminalReceiptV1>),
@@ -605,6 +609,7 @@ impl ManualFishingSupportedTerminalReceiptV1 {
             Self::BaitRack(receipt) => ManualFishingSupportedTerminalRouteV1::BaitRack {
                 level: receipt.bait_rack_level,
             },
+            Self::LureX(_) => ManualFishingSupportedTerminalRouteV1::LureX,
             Self::Multicatch(receipt) => ManualFishingSupportedTerminalRouteV1::Multicatch {
                 level: receipt.multicatch_level,
             },
@@ -736,6 +741,9 @@ impl PendingManualFishingCastV1<'_> {
                             .bait_rack_only_level_v1()
                             .ok()
                             .map(|level| ManualFishingSupportedTerminalRouteV1::BaitRack { level }),
+                        CanonicalEnchant::Lure if self.ensure_lure_x_only_cast_v1().is_ok() => {
+                            Some(ManualFishingSupportedTerminalRouteV1::LureX)
+                        }
                         CanonicalEnchant::Multicatch => {
                             self.multicatch_only_level_v1().ok().map(|level| {
                                 ManualFishingSupportedTerminalRouteV1::Multicatch { level }
@@ -767,7 +775,10 @@ impl PendingManualFishingCastV1<'_> {
             .ok_or(ManualFishingCastOwnerError::SupportedTerminalRouteUnavailable)?;
         // Every supported route uses the unmodified 10.0 s base cooldown; the cooldown is armed in
         // the same transaction as the terminal outcome so rollback never consumes it.
-        let cooldown = manual_mine_fish_cooldown_policy(&[])?;
+        let cooldown = match route {
+            ManualFishingSupportedTerminalRouteV1::LureX => self.preview_lure_x_cooldown_v1()?,
+            _ => manual_mine_fish_cooldown_policy(&[])?,
+        };
         enforce_and_arm_manual_action_cooldown(
             &mut self.tx,
             self.preflight.operation_id,
@@ -812,6 +823,11 @@ impl PendingManualFishingCastV1<'_> {
                 .await
                 .map(Box::new)
                 .map(ManualFishingSupportedTerminalReceiptV1::BaitRack),
+            ManualFishingSupportedTerminalRouteV1::LureX => self
+                .commit_lure_x_v1()
+                .await
+                .map(Box::new)
+                .map(ManualFishingSupportedTerminalReceiptV1::LureX),
             ManualFishingSupportedTerminalRouteV1::Multicatch { .. } => self
                 .commit_multicatch_v1()
                 .await
@@ -1444,6 +1460,18 @@ impl PendingManualFishingCastV1<'_> {
             self.preflight.rng,
             self.preflight.area_access.area,
             fish_slot,
+        )?)
+    }
+
+    pub fn preview_lure_x_fish_capability_v1(
+        &self,
+        fish_slot: u8,
+    ) -> Result<ManualFishingUnmodifiedCapabilityPreviewV1, ManualFishingCastOwnerError> {
+        let candidate = self.preview_lure_x_fish_candidate_v1(fish_slot)?;
+        Ok(preview_manual_unmodified_fish_capability_v1(
+            self.preflight.area_access.area,
+            self.preflight.rod.kind,
+            candidate.numeric,
         )?)
     }
 
@@ -2861,6 +2889,36 @@ impl PendingManualFishingCastV1<'_> {
         }
     }
 
+    async fn stage_lure_x_landed_fish_v1(
+        &mut self,
+        cooldown: ManualMineFishCooldownPolicy,
+    ) -> Result<PendingManualFishingLureXSelectedOutcomeV1, ManualFishingCastOwnerError> {
+        let request = self.preview_lure_x_fish_candidate_v1(0)?;
+        let delivery = deliver_fishing_fish_instance_v1(
+            &mut self.tx,
+            self.preflight.operation_id,
+            self.preflight.player_id,
+            request,
+        )
+        .await?;
+        let progression = settle_manual_fishing_successful_progression_v1(
+            &mut self.tx,
+            self.preflight.operation_id,
+            self.preflight.player_id,
+            &ManualFishingSuccessfulProgressionOutcomeV1::Fish {
+                landed_rarities: vec![delivery.rarity],
+            },
+        )
+        .await?;
+        let durability = self.stage_lure_x_rod_durability_v1().await?;
+        Ok(PendingManualFishingLureXSelectedOutcomeV1::LandedFish {
+            delivery,
+            progression,
+            durability,
+            cooldown,
+        })
+    }
+
     /// Composes the selected baseline catch for the exact Lure-X-only loadout.
     ///
     /// Lure changes only the shared action-speed rating, so branch/Fish identity,
@@ -2880,37 +2938,33 @@ impl PendingManualFishingCastV1<'_> {
                         cooldown,
                     })
                 }
-                line_stage @ ManualFishingUnmodifiedLineStageV1::LineSurvivedOverCapCatchPending {
-                    ..
-                } => Ok(PendingManualFishingLureXSelectedOutcomeV1::OverCapCatchPending {
-                    line_stage,
-                    cooldown,
-                }),
+                ManualFishingUnmodifiedLineStageV1::LineSurvivedOverCapCatchPending { .. } => {
+                    let ManualFishingUnmodifiedCapabilityPreviewV1::OverCapPending {
+                        catch_chance,
+                        ..
+                    } = self.preview_lure_x_fish_capability_v1(0)?
+                    else {
+                        return Err(ManualFishingCastOwnerError::OverCapStageWithoutOverCapPreview);
+                    };
+                    let draw_ppm = self
+                        .preflight
+                        .rng
+                        .sample_ppm_v1(ManualFishingPpmDrawV1::OverCapCatch)?;
+                    match resolve_over_cap_catch_roll_v1(catch_chance, draw_ppm)?.resolution {
+                        FishingOverCapCatchRollResolution::Landed => {
+                            self.stage_lure_x_landed_fish_v1(cooldown).await
+                        }
+                        FishingOverCapCatchRollResolution::Escaped => {
+                            let durability = self.stage_lure_x_rod_durability_v1().await?;
+                            Ok(PendingManualFishingLureXSelectedOutcomeV1::OverCapEscaped {
+                                durability,
+                                cooldown,
+                            })
+                        }
+                    }
+                }
                 ManualFishingUnmodifiedLineStageV1::LandedWithoutLineRisk => {
-                    let request = self.preview_lure_x_fish_candidate_v1(0)?;
-                    let delivery = deliver_fishing_fish_instance_v1(
-                        &mut self.tx,
-                        self.preflight.operation_id,
-                        self.preflight.player_id,
-                        request,
-                    )
-                    .await?;
-                    let progression = settle_manual_fishing_successful_progression_v1(
-                        &mut self.tx,
-                        self.preflight.operation_id,
-                        self.preflight.player_id,
-                        &ManualFishingSuccessfulProgressionOutcomeV1::Fish {
-                            landed_rarities: vec![delivery.rarity],
-                        },
-                    )
-                    .await?;
-                    let durability = self.stage_lure_x_rod_durability_v1().await?;
-                    Ok(PendingManualFishingLureXSelectedOutcomeV1::LandedFish {
-                        delivery,
-                        progression,
-                        durability,
-                        cooldown,
-                    })
+                    self.stage_lure_x_landed_fish_v1(cooldown).await
                 }
             },
             FishingCatchBranch::Junk | FishingCatchBranch::Treasure => {
@@ -2925,10 +2979,18 @@ impl PendingManualFishingCastV1<'_> {
                     }
                     Err(ManualFishingCastOwnerError::NonFishRoll(
                         FishingNonFishRollError::EnchantBookRequiresDedicatedResolver,
-                    )) => Ok(PendingManualFishingLureXSelectedOutcomeV1::DirectBookPending {
-                        candidate: self.preview_lure_x_selected_direct_book_v1()?,
-                        cooldown,
-                    }),
+                    )) => {
+                        let candidate = self.preview_lure_x_selected_direct_book_v1()?;
+                        let staged = self
+                            .stage_direct_book_candidates_v1(vec![candidate])
+                            .await?;
+                        let durability = self.stage_lure_x_rod_durability_v1().await?;
+                        Ok(PendingManualFishingLureXSelectedOutcomeV1::DirectBook {
+                            staged,
+                            durability,
+                            cooldown,
+                        })
+                    }
                     Err(other) => Err(other),
                 }
             }
@@ -3779,6 +3841,68 @@ impl PendingManualFishingCastV1<'_> {
         Ok(receipt)
     }
 
+    /// Atomically commits the fully resolved Lure-X-only manual Fishing cast.
+    ///
+    /// Lure X changes only action speed, so branch/Fish identity, capability, over-cap and wear
+    /// semantics match the baseline; the receipt records the exact shared-bucket cooldown that the
+    /// router armed in the same transaction.
+    pub async fn commit_lure_x_v1(
+        mut self,
+    ) -> Result<ManualFishingLureXTerminalReceiptV1, ManualFishingCastOwnerError> {
+        let cooldown = self.preview_lure_x_cooldown_v1()?;
+        let staged = self.stage_lure_x_selected_outcome_v1().await?;
+        let outcome = match staged {
+            PendingManualFishingLureXSelectedOutcomeV1::LandedFish {
+                delivery,
+                progression,
+                durability,
+                ..
+            } => ManualFishingModifierTerminalOutcomeV1::Fish {
+                deliveries: vec![delivery],
+                progression,
+                durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
+            },
+            PendingManualFishingLureXSelectedOutcomeV1::NonFish {
+                staged, durability, ..
+            } => ManualFishingModifierTerminalOutcomeV1::NonFish {
+                delivery: staged.delivery,
+                progression: staged.progression,
+                durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
+            },
+            PendingManualFishingLureXSelectedOutcomeV1::LineBroken { durability, .. } => {
+                ManualFishingModifierTerminalOutcomeV1::LineBroken {
+                    durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
+                }
+            }
+            PendingManualFishingLureXSelectedOutcomeV1::OverCapEscaped { durability, .. } => {
+                ManualFishingModifierTerminalOutcomeV1::OverCapEscaped {
+                    durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
+                }
+            }
+            PendingManualFishingLureXSelectedOutcomeV1::DirectBook {
+                staged, durability, ..
+            } => ManualFishingModifierTerminalOutcomeV1::Book {
+                deliveries: staged.deliveries,
+                progression: staged.progression,
+                durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
+            },
+        };
+        let receipt = ManualFishingLureXTerminalReceiptV1 {
+            receipt_kind: ManualFishingTerminalReceiptKindV1::LureX,
+            operation_id: self.preflight.operation_id,
+            player_id: self.preflight.player_id,
+            area: self.preflight.area_access.area,
+            cooldown_millis: cooldown.cooldown_millis,
+            outcome,
+        };
+        finalize_manual_fishing_lure_x_v1(&mut self.tx, &receipt).await?;
+        self.tx
+            .commit()
+            .await
+            .map_err(ManualFishingModifierTerminalError::from)?;
+        Ok(receipt)
+    }
+
     /// Atomically commits fully resolved Multi-Treasure-I-X-only outcomes.
     pub async fn commit_multi_treasure_v1(
         mut self,
@@ -4458,6 +4582,14 @@ pub async fn resolve_manual_fishing_cast_request_v1<'c>(
                 receipt,
             ))
         }
+        ManualFishingOperationResolutionV1::CommittedLureX(receipt) => {
+            tx.commit()
+                .await
+                .map_err(ManualFishingOperationError::from)?;
+            Ok(ManualFishingCastRequestResolutionV1::CommittedLureX(
+                receipt,
+            ))
+        }
         ManualFishingOperationResolutionV1::CommittedMulticatch(receipt) => {
             tx.commit()
                 .await
@@ -4534,6 +4666,9 @@ pub async fn commit_supported_manual_fishing_cast_request_v1<'c>(
         }
         ManualFishingCastRequestResolutionV1::CommittedBaitRack(receipt) => {
             Ok(ManualFishingSupportedTerminalReceiptV1::BaitRack(receipt))
+        }
+        ManualFishingCastRequestResolutionV1::CommittedLureX(receipt) => {
+            Ok(ManualFishingSupportedTerminalReceiptV1::LureX(receipt))
         }
         ManualFishingCastRequestResolutionV1::CommittedMulticatch(receipt) => {
             Ok(ManualFishingSupportedTerminalReceiptV1::Multicatch(receipt))
