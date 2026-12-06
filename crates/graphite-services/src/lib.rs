@@ -60,6 +60,7 @@ mod fishing_variant;
 mod fishing_weight_bridge;
 mod forge;
 mod grinding;
+mod manual_action_cooldown;
 mod master_enchant;
 mod mending;
 mod mining_aexp;
@@ -429,6 +430,9 @@ pub use grinding::{
     GRINDING_MAX_LEVEL, GRINDING_MAX_REDUCTION_BPS, GRINDING_REDUCTION_BPS_PER_LEVEL,
     GrindingPolicyError, GrindingRepairModifier, REPAIR_TIME_REDUCTION_BUCKET_CAP_BPS,
     grinding_repair_modifier,
+};
+pub use manual_action_cooldown::{
+    ManualActionCooldownError, ManualActionKind, enforce_and_arm_manual_action_cooldown,
 };
 pub use master_enchant::{
     MASTER_I_PURCHASE_AEXP, MASTER_II_UPGRADE_AEXP, MasterAcquisitionSource,

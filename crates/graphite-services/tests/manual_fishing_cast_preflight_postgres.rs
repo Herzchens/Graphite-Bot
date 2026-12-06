@@ -132,6 +132,95 @@ async fn supported_terminal_router_commits_and_replays_unmodified_ordinary_witho
 }
 
 #[tokio::test]
+async fn supported_terminal_router_enforces_persisted_manual_cooldown_across_requests() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let nonce = Uuid::now_v7();
+    let actor = positive_snowflake(nonce);
+    let player_id = seed_player(&store, actor).await;
+    set_account_level(&store, player_id, 10).await;
+    seed_ordinary_rod(
+        &store,
+        player_id,
+        nonce,
+        "router-cooldown",
+        "WOOD",
+        200,
+        600,
+        false,
+        4,
+        3,
+    )
+    .await;
+    let first_key = format!("test:manual-fishing-request:{nonce}:router-cooldown-1");
+    let second_key = format!("test:manual-fishing-request:{nonce}:router-cooldown-2");
+    let mut operations = Vec::new();
+    for key in [&first_key, &second_key] {
+        let mut tx = store.pool().begin().await.unwrap();
+        operations.push(
+            graphite_services::lock_or_create_manual_fishing_operation_v1(
+                &mut tx,
+                u64::try_from(actor).unwrap(),
+                key,
+                FishingArea::River,
+            )
+            .await
+            .unwrap(),
+        );
+        tx.commit().await.unwrap();
+    }
+
+    commit_supported_manual_fishing_cast_request_v1(
+        store.pool().begin().await.unwrap(),
+        u64::try_from(actor).unwrap(),
+        &first_key,
+        FishingArea::River,
+    )
+    .await
+    .unwrap();
+
+    let error = commit_supported_manual_fishing_cast_request_v1(
+        store.pool().begin().await.unwrap(),
+        u64::try_from(actor).unwrap(),
+        &second_key,
+        FishingArea::River,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        ManualFishingCastOwnerError::ManualActionCooldown(
+            graphite_services::ManualActionCooldownError::Active { .. }
+        )
+    ));
+    assert_eq!(
+        operation_state(&store, operations[1].operation_id).await,
+        "PENDING"
+    );
+
+    sqlx::query(
+        "UPDATE player_manual_action_cooldowns SET ready_at = now() - interval '1 second' WHERE player_id = $1 AND action = 'FISH'",
+    )
+    .bind(player_id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    commit_supported_manual_fishing_cast_request_v1(
+        store.pool().begin().await.unwrap(),
+        u64::try_from(actor).unwrap(),
+        &second_key,
+        FishingArea::River,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        operation_state(&store, operations[1].operation_id).await,
+        "COMMITTED"
+    );
+}
+
+#[tokio::test]
 async fn supported_terminal_router_derives_strengthen_level_from_locked_rod() {
     let Some(store) = test_store().await else {
         return;
