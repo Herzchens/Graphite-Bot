@@ -3524,3 +3524,21 @@ change); COMMITTED replay returns the stored receipt without rerolling or rewear
 The eleven modifier routes still treat `OverCapCatchPending` as unsupported, and `/fish` stays
 unavailable until Lure cooldown, Mending and shared modifier composition are authoritative.
 Verification: local unit/policy tests and clippy; the PostgreSQL staging/replay test runs in CI.
+
+## Mending consumes only newly earned AEXP (owner decision 2026-12-06)
+
+**Decision — owner-approved**
+
+Mending automatically spends only the Activity EXP earned by the current action, before the remainder
+is credited to the pool (5 AEXP per durability manually, 8 for automation). It never consumes
+previously accumulated AEXP and never restores destroyed equipment.
+
+**Implementation**
+
+`resolve_mending_from_new_aexp` is a pure checked-integer function:
+`restored = min(missing_durability, floor(new_aexp / rate))`, `consumed = restored × rate`,
+`credited = new_aexp − consumed`. Only whole durability points are bought; the sub-rate remainder is
+credited, never discarded. Fail-closed on negative inputs, Pickaxe `NUKE_BURNOUT` and unsupported
+automation slots. No persistence or live wiring is added: the stateful Fishing Mending trigger
+(item lookup, durability writer, AEXP settlement ordering) remains a separate slice, so `/fish`
+stays unavailable.

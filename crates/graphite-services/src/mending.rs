@@ -22,8 +22,22 @@ pub struct MendingPreview {
     pub resolves_before_machine_experience_pool: bool,
 }
 
+/// Result of spending newly earned Activity EXP on Mending before it reaches the spendable pool.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct MendingNewAexpSettlement {
+    pub preview: MendingPreview,
+    /// Newly earned AEXP consumed by restoration (`durability_to_restore × rate`).
+    pub aexp_consumed: i64,
+    /// Remainder that is credited to the spendable pool (or machine pool for automation).
+    pub aexp_credited: i64,
+}
+
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
 pub enum MendingPolicyError {
+    #[error("newly earned Activity EXP cannot be negative")]
+    NegativeNewAexp,
+    #[error("missing durability cannot be negative")]
+    NegativeMissingDurability,
     #[error("Mending durability to restore cannot be negative")]
     NegativeDurabilityToRestore,
     #[error("automation Mending is defined only for Pickaxe and Fishing Rod; got {0:?}")]
@@ -87,9 +101,132 @@ pub fn preview_mending(
     })
 }
 
+/// Owner-approved ordering: Mending automatically consumes only the Activity EXP earned by the
+/// current action, before the remainder is credited to the pool. Previously accumulated AEXP is
+/// never touched and destroyed equipment is never restored (callers pass `missing_durability = 0`
+/// or skip Mending for destroyed items).
+///
+/// Restoration is `min(missing_durability, floor(new_aexp / rate))`; only whole durability points
+/// are bought, and the sub-rate remainder is credited rather than discarded.
+pub fn resolve_mending_from_new_aexp(
+    slot: EquipmentSlot,
+    context: MendingContext,
+    missing_durability: i64,
+    newly_earned_aexp: i64,
+    pickaxe_nuke_burnout_active: bool,
+) -> Result<MendingNewAexpSettlement, MendingPolicyError> {
+    if missing_durability < 0 {
+        return Err(MendingPolicyError::NegativeMissingDurability);
+    }
+    if newly_earned_aexp < 0 {
+        return Err(MendingPolicyError::NegativeNewAexp);
+    }
+    let rate =
+        preview_mending(slot, context, 0, pickaxe_nuke_burnout_active)?.activity_xp_per_durability;
+    let restored = missing_durability.min(newly_earned_aexp / rate);
+    let preview = preview_mending(slot, context, restored, pickaxe_nuke_burnout_active)?;
+    Ok(MendingNewAexpSettlement {
+        preview,
+        aexp_consumed: preview.activity_xp_cost,
+        aexp_credited: newly_earned_aexp - preview.activity_xp_cost,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_aexp_buys_whole_durability_and_credits_the_remainder() {
+        let s = resolve_mending_from_new_aexp(
+            EquipmentSlot::FishingRod,
+            MendingContext::Manual,
+            100,
+            23,
+            false,
+        )
+        .unwrap();
+        assert_eq!(s.preview.durability_to_restore, 4);
+        assert_eq!((s.aexp_consumed, s.aexp_credited), (20, 3));
+    }
+
+    #[test]
+    fn restoration_is_capped_by_missing_durability_and_never_overspends() {
+        let s = resolve_mending_from_new_aexp(
+            EquipmentSlot::Pickaxe,
+            MendingContext::Automation,
+            2,
+            100,
+            false,
+        )
+        .unwrap();
+        assert_eq!(s.preview.durability_to_restore, 2);
+        assert_eq!((s.aexp_consumed, s.aexp_credited), (16, 84));
+        assert_eq!(s.aexp_consumed + s.aexp_credited, 100);
+    }
+
+    #[test]
+    fn nothing_is_restored_without_missing_durability_or_enough_aexp() {
+        let none_missing = resolve_mending_from_new_aexp(
+            EquipmentSlot::Sword,
+            MendingContext::Manual,
+            0,
+            50,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            (none_missing.aexp_consumed, none_missing.aexp_credited),
+            (0, 50)
+        );
+        let too_little = resolve_mending_from_new_aexp(
+            EquipmentSlot::Sword,
+            MendingContext::Manual,
+            9,
+            4,
+            false,
+        )
+        .unwrap();
+        assert_eq!((too_little.aexp_consumed, too_little.aexp_credited), (0, 4));
+    }
+
+    #[test]
+    fn invalid_inputs_fail_closed() {
+        let manual = |missing, aexp, burnout| {
+            resolve_mending_from_new_aexp(
+                EquipmentSlot::Pickaxe,
+                MendingContext::Manual,
+                missing,
+                aexp,
+                burnout,
+            )
+        };
+        assert_eq!(
+            manual(-1, 5, false),
+            Err(MendingPolicyError::NegativeMissingDurability)
+        );
+        assert_eq!(
+            manual(1, -5, false),
+            Err(MendingPolicyError::NegativeNewAexp)
+        );
+        assert_eq!(
+            manual(1, 5, true),
+            Err(MendingPolicyError::NukeBurnoutBlocksRestoration)
+        );
+        assert_eq!(
+            resolve_mending_from_new_aexp(
+                EquipmentSlot::Sword,
+                MendingContext::Automation,
+                1,
+                50,
+                false
+            ),
+            Err(MendingPolicyError::AutomationUnsupportedForSlot(
+                EquipmentSlot::Sword
+            ))
+        );
+        assert!(manual(i64::MAX, i64::MAX, false).is_ok());
+    }
 
     #[test]
     fn manual_mending_costs_five_aexp_per_durability_for_every_supported_slot() {
