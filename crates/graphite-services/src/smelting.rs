@@ -70,6 +70,39 @@ pub enum SmeltingMathError {
     CompletionWentBackwards,
     #[error("smelting arithmetic exceeded the supported BIGINT range")]
     ArithmeticOverflow,
+    #[error("the fuel priority list must contain at least one fuel kind")]
+    EmptyFuelPriority,
+    #[error("fuel kind {0:?} appears more than once in the fuel priority list")]
+    DuplicateFuelKind(SmeltFuelKind),
+}
+
+/// One player-ranked fuel source and the whole items currently available of that kind.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct SmeltFuelPriorityEntry {
+    pub fuel_kind: SmeltFuelKind,
+    pub available_fuel_items: i64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct SmeltFuelReservation {
+    pub fuel_kind: SmeltFuelKind,
+    pub fuel_items_to_reserve: i64,
+}
+
+/// Read-only reservation plan for a player-selected fuel priority.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct SmeltFuelPriorityPlan {
+    pub requested_units: i64,
+    pub processable_units: i64,
+    pub unprocessed_units: i64,
+    pub reservations: Vec<SmeltFuelReservation>,
+    pub required_heat_half_units: i64,
+    pub reserved_heat_half_units: i64,
+    pub shortfall_heat_half_units: i64,
+    pub base_duration_seconds: i64,
+    pub projected_activity_xp: i64,
+    pub partial_for_fuel: bool,
+    pub confirmable: bool,
 }
 
 /// Read-only ordinary-Smelting preview for one explicitly selected fuel kind.
@@ -113,6 +146,82 @@ pub fn preview_single_fuel_smelting(
         base_duration_seconds: checked_mul(processable, ORDINARY_SMELT_SECONDS_PER_UNIT)?,
         projected_activity_xp: processable / SMELT_UNITS_PER_AEXP,
         residual_heat_half_units_after_completion: completion.lost_residual_heat_half_units,
+        partial_for_fuel: processable < requested_units,
+        confirmable: processable > 0,
+    })
+}
+
+/// Plans ordinary Smelting fuel reservation in the player-selected priority order.
+///
+/// Fuel kinds are consumed strictly in the supplied order: each whole item contributes its fixed
+/// heat, and a kind is used only while heat is still missing, never exceeding what is available.
+/// With a single entry the reservation equals [`preview_single_fuel_smelting`]. Duplicate kinds and
+/// an empty list are rejected so the order is unambiguous. Mixed-fuel stop/return settlement is
+/// intentionally not defined here: it needs its own owner-approved residual-heat rule, so only the
+/// read-only reservation exists. Confirmation must revalidate inventory under locks.
+pub fn plan_priority_fuel_smelting(
+    requested_units: i64,
+    available_input_units: i64,
+    priority: &[SmeltFuelPriorityEntry],
+) -> Result<SmeltFuelPriorityPlan, SmeltingMathError> {
+    if requested_units <= 0 {
+        return Err(SmeltingMathError::InvalidRequestedUnits);
+    }
+    if priority.is_empty() {
+        return Err(SmeltingMathError::EmptyFuelPriority);
+    }
+    if available_input_units < 0 || priority.iter().any(|entry| entry.available_fuel_items < 0) {
+        return Err(SmeltingMathError::NegativeAvailability);
+    }
+    if available_input_units < requested_units {
+        return Err(SmeltingMathError::InsufficientInput {
+            available: available_input_units,
+            requested: requested_units,
+        });
+    }
+    for (index, entry) in priority.iter().enumerate() {
+        if priority[..index]
+            .iter()
+            .any(|earlier| earlier.fuel_kind == entry.fuel_kind)
+        {
+            return Err(SmeltingMathError::DuplicateFuelKind(entry.fuel_kind));
+        }
+    }
+
+    let required_heat = checked_mul(requested_units, HEAT_HALF_UNITS_PER_SMELT)?;
+    let mut missing_heat = required_heat;
+    let mut reserved_heat = 0_i64;
+    let mut reservations = Vec::with_capacity(priority.len());
+    for entry in priority {
+        let fuel_heat = entry.fuel_kind.heat_half_units();
+        let needed = if missing_heat > 0 {
+            ceil_div_positive(missing_heat, fuel_heat)
+        } else {
+            0
+        };
+        let reserve = entry.available_fuel_items.min(needed);
+        let heat = checked_mul(reserve, fuel_heat)?;
+        reserved_heat = reserved_heat
+            .checked_add(heat)
+            .ok_or(SmeltingMathError::ArithmeticOverflow)?;
+        missing_heat = (missing_heat - heat).max(0);
+        reservations.push(SmeltFuelReservation {
+            fuel_kind: entry.fuel_kind,
+            fuel_items_to_reserve: reserve,
+        });
+    }
+
+    let processable = (reserved_heat / HEAT_HALF_UNITS_PER_SMELT).min(requested_units);
+    Ok(SmeltFuelPriorityPlan {
+        requested_units,
+        processable_units: processable,
+        unprocessed_units: checked_sub(requested_units, processable)?,
+        reservations,
+        required_heat_half_units: required_heat,
+        reserved_heat_half_units: reserved_heat,
+        shortfall_heat_half_units: missing_heat,
+        base_duration_seconds: checked_mul(processable, ORDINARY_SMELT_SECONDS_PER_UNIT)?,
+        projected_activity_xp: processable / SMELT_UNITS_PER_AEXP,
         partial_for_fuel: processable < requested_units,
         confirmable: processable > 0,
     })
@@ -223,6 +332,121 @@ fn checked_sub(left: i64, right: i64) -> Result<i64, SmeltingMathError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entry(fuel_kind: SmeltFuelKind, available_fuel_items: i64) -> SmeltFuelPriorityEntry {
+        SmeltFuelPriorityEntry {
+            fuel_kind,
+            available_fuel_items,
+        }
+    }
+
+    fn reserved(plan: &SmeltFuelPriorityPlan) -> Vec<(SmeltFuelKind, i64)> {
+        plan.reservations
+            .iter()
+            .map(|r| (r.fuel_kind, r.fuel_items_to_reserve))
+            .collect()
+    }
+
+    #[test]
+    fn single_entry_priority_plan_matches_the_single_fuel_preview() {
+        for (kind, available) in [(SmeltFuelKind::Coal, 3), (SmeltFuelKind::WoodLog, 7)] {
+            for requested in [1, 8, 20, 64] {
+                let single =
+                    preview_single_fuel_smelting(requested, requested, kind, available).unwrap();
+                let plan =
+                    plan_priority_fuel_smelting(requested, requested, &[entry(kind, available)])
+                        .unwrap();
+                assert_eq!(
+                    plan.reservations[0].fuel_items_to_reserve,
+                    single.fuel_items_to_reserve
+                );
+                assert_eq!(plan.processable_units, single.processable_units);
+                assert_eq!(plan.partial_for_fuel, single.partial_for_fuel);
+                assert_eq!(plan.confirmable, single.confirmable);
+            }
+        }
+    }
+
+    #[test]
+    fn priority_order_decides_which_fuel_is_consumed_first() {
+        // 10 units need 20 heat half-units: Coal=16, WoodLog=3.
+        let coal_first = plan_priority_fuel_smelting(
+            10,
+            10,
+            &[
+                entry(SmeltFuelKind::Coal, 1),
+                entry(SmeltFuelKind::WoodLog, 10),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            reserved(&coal_first),
+            vec![(SmeltFuelKind::Coal, 1), (SmeltFuelKind::WoodLog, 2)]
+        );
+        assert_eq!(coal_first.reserved_heat_half_units, 22);
+        assert!(!coal_first.partial_for_fuel);
+
+        let wood_first = plan_priority_fuel_smelting(
+            10,
+            10,
+            &[
+                entry(SmeltFuelKind::WoodLog, 10),
+                entry(SmeltFuelKind::Coal, 1),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            reserved(&wood_first),
+            vec![(SmeltFuelKind::WoodLog, 7), (SmeltFuelKind::Coal, 0)]
+        );
+    }
+
+    #[test]
+    fn insufficient_total_fuel_reports_exact_shortfall_and_partial_units() {
+        let plan = plan_priority_fuel_smelting(
+            10,
+            10,
+            &[
+                entry(SmeltFuelKind::WoodLog, 2),
+                entry(SmeltFuelKind::Coal, 0),
+            ],
+        )
+        .unwrap();
+        assert_eq!(plan.reserved_heat_half_units, 6);
+        assert_eq!(plan.processable_units, 3);
+        assert_eq!(plan.shortfall_heat_half_units, 14);
+        assert!(plan.partial_for_fuel && plan.confirmable);
+        let none = plan_priority_fuel_smelting(1, 1, &[entry(SmeltFuelKind::Coal, 0)]).unwrap();
+        assert!(!none.confirmable);
+    }
+
+    #[test]
+    fn invalid_priority_lists_fail_closed() {
+        let coal = entry(SmeltFuelKind::Coal, 1);
+        assert_eq!(
+            plan_priority_fuel_smelting(1, 1, &[]),
+            Err(SmeltingMathError::EmptyFuelPriority)
+        );
+        assert_eq!(
+            plan_priority_fuel_smelting(1, 1, &[coal, entry(SmeltFuelKind::WoodLog, 1), coal]),
+            Err(SmeltingMathError::DuplicateFuelKind(SmeltFuelKind::Coal))
+        );
+        assert_eq!(
+            plan_priority_fuel_smelting(0, 1, &[coal]),
+            Err(SmeltingMathError::InvalidRequestedUnits)
+        );
+        assert_eq!(
+            plan_priority_fuel_smelting(1, 1, &[entry(SmeltFuelKind::Coal, -1)]),
+            Err(SmeltingMathError::NegativeAvailability)
+        );
+        assert_eq!(
+            plan_priority_fuel_smelting(5, 4, &[coal]),
+            Err(SmeltingMathError::InsufficientInput {
+                available: 4,
+                requested: 5
+            })
+        );
+    }
 
     #[test]
     fn canonical_fuel_time_and_partial_examples_are_exact() {

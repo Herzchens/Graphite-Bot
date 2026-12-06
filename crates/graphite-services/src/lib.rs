@@ -509,9 +509,10 @@ pub use slot_orb_resolver::{
     write_successful_slot_orb_unlock_to_owned_ordinary_equipment,
 };
 pub use smelting::{
-    ORDINARY_SMELT_SECONDS_PER_UNIT, SmeltFuelKind, SmeltPreview, SmeltStopSettlement,
-    SmeltingAexpProgress, SmeltingMathError, preview_single_fuel_smelting, smelting_aexp_progress,
-    stop_smelting,
+    ORDINARY_SMELT_SECONDS_PER_UNIT, SmeltFuelKind, SmeltFuelPriorityEntry, SmeltFuelPriorityPlan,
+    SmeltFuelReservation, SmeltPreview, SmeltStopSettlement, SmeltingAexpProgress,
+    SmeltingMathError, plan_priority_fuel_smelting, preview_single_fuel_smelting,
+    smelting_aexp_progress, stop_smelting,
 };
 pub use smelting_context::{
     ReservedStackIdentity, SmeltingSettlementContext, SmeltingSettlementContextError,
