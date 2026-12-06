@@ -401,6 +401,10 @@ pub struct ManualFishingComposedTerminalReceiptV1 {
     pub cooldown_millis: u32,
     pub multicatch_count: Option<ManualFishingMulticatchCountV1>,
     pub school_quantity: Option<ManualFishingSchoolBaitQuantityV1>,
+    /// The pinned 20% Unbreaking X draw; present exactly when Unbreaking X was equipped and the
+    /// cast ended in an ordinary (non line-break) durability event.
+    #[serde(default)]
+    pub unbreaking_wear: Option<ManualFishingUnbreakingXWearPreviewV1>,
     pub outcome: ManualFishingModifierTerminalOutcomeV1,
 }
 
@@ -1087,7 +1091,7 @@ pub(crate) async fn finalize_manual_fishing_composed_v1(
     receipt: &ManualFishingComposedTerminalReceiptV1,
 ) -> Result<(), ManualFishingModifierTerminalError> {
     let loadout = receipt.loadout;
-    if loadout.validate().is_err() || loadout.modifier_count() < 2 {
+    if loadout.validate().is_err() || loadout.modifier_count() < 1 {
         return Err(ManualFishingModifierTerminalError::InvalidModifierProvenance);
     }
     let cooldown_valid = if loadout.lure_x {
@@ -1135,6 +1139,35 @@ pub(crate) async fn finalize_manual_fishing_composed_v1(
         }
         None
     };
+    let ordinary_resolution = match &receipt.outcome {
+        ManualFishingModifierTerminalOutcomeV1::Fish { durability, .. }
+        | ManualFishingModifierTerminalOutcomeV1::NonFish { durability, .. }
+        | ManualFishingModifierTerminalOutcomeV1::Book { durability, .. }
+        | ManualFishingModifierTerminalOutcomeV1::OverCapEscaped { durability } => {
+            Some(durability.resolution)
+        }
+        ManualFishingModifierTerminalOutcomeV1::LineBroken { .. } => None,
+    };
+    match (
+        loadout.unbreaking_x,
+        ordinary_resolution,
+        receipt.unbreaking_wear,
+    ) {
+        (true, Some(resolution), Some(wear)) => {
+            if wear.chance_ppm != 200_000
+                || wear.draw_ppm >= MANUAL_FISHING_RNG_PPM_SCALE
+                || wear.prevented != (wear.draw_ppm < wear.chance_ppm)
+                || resolution
+                    != (FishingRodDurabilityResolution::CompletedCastAttempt {
+                        ordinary_event_prevented_by_unbreaking: wear.prevented,
+                    })
+            {
+                return Err(ManualFishingModifierTerminalError::DurabilityIntegrityMismatch);
+            }
+        }
+        (_, None, None) | (false, Some(_), None) => {}
+        _ => return Err(ManualFishingModifierTerminalError::DurabilityIntegrityMismatch),
+    }
     validate_modifier_outcome_v1(
         receipt.operation_id,
         receipt.player_id,

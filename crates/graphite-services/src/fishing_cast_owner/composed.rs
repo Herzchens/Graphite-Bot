@@ -325,7 +325,7 @@ impl PendingManualFishingCastV1<'_> {
         mut self,
     ) -> Result<ManualFishingComposedTerminalReceiptV1, ManualFishingCastOwnerError> {
         let loadout = self.composed_loadout_v1()?;
-        if loadout.modifier_count() < 2 {
+        if loadout.modifier_count() < 1 {
             return Err(ManualFishingCastOwnerError::ComposedRequiresMultipleModifiers);
         }
         let cooldown = self.composed_cooldown_v1(loadout)?;
@@ -388,6 +388,17 @@ impl PendingManualFishingCastV1<'_> {
                 },
             ),
         };
+        let unbreaking_wear = if loadout.unbreaking_x
+            && !matches!(
+                outcome,
+                ManualFishingModifierTerminalOutcomeV1::LineBroken { .. }
+            ) {
+            Some(resolve_manual_fishing_unbreaking_x_wear_v1(
+                self.preflight.rng,
+            )?)
+        } else {
+            None
+        };
         let receipt = ManualFishingComposedTerminalReceiptV1 {
             receipt_kind: ManualFishingTerminalReceiptKindV1::Composed,
             operation_id: self.preflight.operation_id,
@@ -398,6 +409,7 @@ impl PendingManualFishingCastV1<'_> {
             cooldown_millis: cooldown.cooldown_millis,
             multicatch_count,
             school_quantity,
+            unbreaking_wear,
             outcome,
         };
         finalize_manual_fishing_composed_v1(&mut self.tx, &receipt).await?;
