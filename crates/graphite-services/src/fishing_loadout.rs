@@ -1,0 +1,323 @@
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::{
+    BAIT_RACK_MAX_LEVEL, CanonicalEnchant, EquipmentTier, EquippedFishingRodKind, FishingBait,
+    MULTI_TREASURE_MAX_LEVEL, MULTICATCH_MAX_LEVEL, SHARP_HOOK_MAX_LEVEL, STRENGTHEN_MAX_LEVEL,
+    canonical_enchant_max_resulting_level,
+};
+
+/// Typed, validated modifier loadout of one ordinary manual Fishing cast.
+///
+/// The loadout is derived only from the locked Rod/enchant snapshot and the consumed-bait
+/// settlement owned by the cast transaction; callers never choose it. Every supported modifier
+/// acts on a different, independently pinned stage (branch, quantity, capability, over-cap, wear,
+/// cooldown, capacity), so any combination of the fields below composes without a new
+/// gameplay rule. Unsupported content (Gold Rod, Luck, Luck of the Sea, Mending, Quality/Rare/
+/// Treasure bait, lower Treasure/Unbreaking/Lure levels) is rejected rather than approximated.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ManualFishingLoadoutV1 {
+    pub strengthen: Option<u8>,
+    pub sharp_hook: Option<u8>,
+    pub treasure_x: bool,
+    pub unbreaking_x: bool,
+    pub lure_x: bool,
+    pub multicatch: Option<u8>,
+    pub multi_treasure: Option<u8>,
+    pub bait_rack: Option<u8>,
+    pub sturdy_bait: bool,
+    pub school_bait: bool,
+}
+
+#[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
+pub enum ManualFishingLoadoutError {
+    #[error("composed Fishing supports only ordinary non-Gold Rods")]
+    UnsupportedRod,
+    #[error("Rod enchant {0:?} has no composed Fishing semantics")]
+    UnsupportedEnchant(CanonicalEnchant),
+    #[error("Rod enchant {0:?} appears more than once")]
+    DuplicateEnchant(CanonicalEnchant),
+    #[error("Rod enchant {0:?} level {1} is outside the supported composed range")]
+    LevelOutOfRange(CanonicalEnchant, u8),
+    #[error("consumed bait {0:?} has no composed Fishing semantics")]
+    UnsupportedBait(FishingBait),
+    #[error("consumed bait {0:?} appears more than once")]
+    DuplicateBait(FishingBait),
+}
+
+impl ManualFishingLoadoutV1 {
+    /// Derives and validates the loadout from locked state.
+    pub fn from_locked_state(
+        rod: EquippedFishingRodKind,
+        embedded_enchants: impl IntoIterator<Item = (CanonicalEnchant, u8)>,
+        consumed_baits: impl IntoIterator<Item = FishingBait>,
+    ) -> Result<Self, ManualFishingLoadoutError> {
+        match rod {
+            EquippedFishingRodKind::Ordinary { tier } if tier != EquipmentTier::Gold => {}
+            _ => return Err(ManualFishingLoadoutError::UnsupportedRod),
+        }
+
+        let mut loadout = Self::default();
+        let mut seen: Vec<CanonicalEnchant> = Vec::new();
+        for (enchant, level) in embedded_enchants {
+            if seen.contains(&enchant) {
+                return Err(ManualFishingLoadoutError::DuplicateEnchant(enchant));
+            }
+            seen.push(enchant);
+            let ranged = |max: u8| {
+                if (1..=max).contains(&level) {
+                    Ok(level)
+                } else {
+                    Err(ManualFishingLoadoutError::LevelOutOfRange(enchant, level))
+                }
+            };
+            let level_x = || {
+                if level == canonical_enchant_max_resulting_level(enchant) {
+                    Ok(())
+                } else {
+                    Err(ManualFishingLoadoutError::LevelOutOfRange(enchant, level))
+                }
+            };
+            match enchant {
+                CanonicalEnchant::Strengthen => {
+                    loadout.strengthen = Some(ranged(STRENGTHEN_MAX_LEVEL)?);
+                }
+                CanonicalEnchant::SharpHook => {
+                    loadout.sharp_hook = Some(ranged(SHARP_HOOK_MAX_LEVEL)?);
+                }
+                CanonicalEnchant::Multicatch => {
+                    loadout.multicatch = Some(ranged(MULTICATCH_MAX_LEVEL)?);
+                }
+                CanonicalEnchant::MultiTreasure => {
+                    loadout.multi_treasure = Some(ranged(MULTI_TREASURE_MAX_LEVEL)?);
+                }
+                CanonicalEnchant::BaitRack => {
+                    loadout.bait_rack = Some(ranged(BAIT_RACK_MAX_LEVEL)?);
+                }
+                CanonicalEnchant::FishingRodTreasure => {
+                    level_x()?;
+                    loadout.treasure_x = true;
+                }
+                CanonicalEnchant::Unbreaking => {
+                    level_x()?;
+                    loadout.unbreaking_x = true;
+                }
+                CanonicalEnchant::Lure => {
+                    level_x()?;
+                    loadout.lure_x = true;
+                }
+                other => return Err(ManualFishingLoadoutError::UnsupportedEnchant(other)),
+            }
+        }
+
+        for bait in consumed_baits {
+            let flag = match bait {
+                FishingBait::Sturdy => &mut loadout.sturdy_bait,
+                FishingBait::School => &mut loadout.school_bait,
+                other => return Err(ManualFishingLoadoutError::UnsupportedBait(other)),
+            };
+            if *flag {
+                return Err(ManualFishingLoadoutError::DuplicateBait(bait));
+            }
+            *flag = true;
+        }
+        Ok(loadout)
+    }
+
+    /// Number of active gameplay modifiers, counting Bait Rack and consumed baits.
+    #[must_use]
+    pub fn modifier_count(self) -> u8 {
+        u8::from(self.strengthen.is_some())
+            + u8::from(self.sharp_hook.is_some())
+            + u8::from(self.treasure_x)
+            + u8::from(self.unbreaking_x)
+            + u8::from(self.lure_x)
+            + u8::from(self.multicatch.is_some())
+            + u8::from(self.multi_treasure.is_some())
+            + u8::from(self.bait_rack.is_some())
+            + u8::from(self.sturdy_bait)
+            + u8::from(self.school_bait)
+    }
+
+    /// Whether the cast consumed this bait category.
+    #[must_use]
+    pub fn consumes(self, bait: FishingBait) -> bool {
+        match bait {
+            FishingBait::Sturdy => self.sturdy_bait,
+            FishingBait::School => self.school_bait,
+            _ => false,
+        }
+    }
+
+    #[must_use]
+    pub fn consumed_bait_categories(self) -> u8 {
+        u8::from(self.sturdy_bait) + u8::from(self.school_bait)
+    }
+
+    /// Re-validates a persisted loadout (used by terminal receipt validation).
+    pub fn validate(self) -> Result<(), ManualFishingLoadoutError> {
+        let mut enchants: Vec<(CanonicalEnchant, u8)> = Vec::new();
+        let mut push = |enchant, level| enchants.push((enchant, level));
+        if let Some(level) = self.strengthen {
+            push(CanonicalEnchant::Strengthen, level);
+        }
+        if let Some(level) = self.sharp_hook {
+            push(CanonicalEnchant::SharpHook, level);
+        }
+        if let Some(level) = self.multicatch {
+            push(CanonicalEnchant::Multicatch, level);
+        }
+        if let Some(level) = self.multi_treasure {
+            push(CanonicalEnchant::MultiTreasure, level);
+        }
+        if let Some(level) = self.bait_rack {
+            push(CanonicalEnchant::BaitRack, level);
+        }
+        let x = |enchant| canonical_enchant_max_resulting_level(enchant);
+        if self.treasure_x {
+            push(
+                CanonicalEnchant::FishingRodTreasure,
+                x(CanonicalEnchant::FishingRodTreasure),
+            );
+        }
+        if self.unbreaking_x {
+            push(
+                CanonicalEnchant::Unbreaking,
+                x(CanonicalEnchant::Unbreaking),
+            );
+        }
+        if self.lure_x {
+            push(CanonicalEnchant::Lure, x(CanonicalEnchant::Lure));
+        }
+        let mut baits = Vec::new();
+        if self.sturdy_bait {
+            baits.push(FishingBait::Sturdy);
+        }
+        if self.school_bait {
+            baits.push(FishingBait::School);
+        }
+        Self::from_locked_state(
+            EquippedFishingRodKind::Ordinary {
+                tier: EquipmentTier::Wood,
+            },
+            enchants,
+            baits,
+        )
+        .map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WOOD: EquippedFishingRodKind = EquippedFishingRodKind::Ordinary {
+        tier: EquipmentTier::Wood,
+    };
+
+    fn x(enchant: CanonicalEnchant) -> u8 {
+        canonical_enchant_max_resulting_level(enchant)
+    }
+
+    #[test]
+    fn empty_and_multi_modifier_loadouts_parse_exactly() {
+        let empty = ManualFishingLoadoutV1::from_locked_state(WOOD, [], []).unwrap();
+        assert_eq!(empty, ManualFishingLoadoutV1::default());
+        assert_eq!(empty.modifier_count(), 0);
+
+        let loadout = ManualFishingLoadoutV1::from_locked_state(
+            WOOD,
+            [
+                (CanonicalEnchant::Strengthen, 4),
+                (
+                    CanonicalEnchant::Unbreaking,
+                    x(CanonicalEnchant::Unbreaking),
+                ),
+                (CanonicalEnchant::BaitRack, 2),
+            ],
+            [FishingBait::School, FishingBait::Sturdy],
+        )
+        .unwrap();
+        assert_eq!(loadout.strengthen, Some(4));
+        assert!(loadout.unbreaking_x && loadout.school_bait && loadout.sturdy_bait);
+        assert_eq!(loadout.bait_rack, Some(2));
+        assert_eq!(loadout.modifier_count(), 5);
+        assert_eq!(loadout.consumed_bait_categories(), 2);
+        assert!(loadout.consumes(FishingBait::School));
+        assert!(!loadout.consumes(FishingBait::Rare));
+        loadout.validate().unwrap();
+    }
+
+    #[test]
+    fn gold_starter_unsupported_content_and_duplicates_fail_closed() {
+        for rod in [
+            EquippedFishingRodKind::StarterBasic,
+            EquippedFishingRodKind::Ordinary {
+                tier: EquipmentTier::Gold,
+            },
+        ] {
+            assert_eq!(
+                ManualFishingLoadoutV1::from_locked_state(rod, [], []),
+                Err(ManualFishingLoadoutError::UnsupportedRod)
+            );
+        }
+        assert_eq!(
+            ManualFishingLoadoutV1::from_locked_state(WOOD, [(CanonicalEnchant::Mending, 1)], []),
+            Err(ManualFishingLoadoutError::UnsupportedEnchant(
+                CanonicalEnchant::Mending
+            ))
+        );
+        assert_eq!(
+            ManualFishingLoadoutV1::from_locked_state(
+                WOOD,
+                [
+                    (CanonicalEnchant::Strengthen, 1),
+                    (CanonicalEnchant::Strengthen, 2)
+                ],
+                []
+            ),
+            Err(ManualFishingLoadoutError::DuplicateEnchant(
+                CanonicalEnchant::Strengthen
+            ))
+        );
+        for bait in [
+            FishingBait::Quality,
+            FishingBait::Rare,
+            FishingBait::Treasure,
+        ] {
+            assert_eq!(
+                ManualFishingLoadoutV1::from_locked_state(WOOD, [], [bait]),
+                Err(ManualFishingLoadoutError::UnsupportedBait(bait))
+            );
+        }
+        assert_eq!(
+            ManualFishingLoadoutV1::from_locked_state(
+                WOOD,
+                [],
+                [FishingBait::School, FishingBait::School]
+            ),
+            Err(ManualFishingLoadoutError::DuplicateBait(
+                FishingBait::School
+            ))
+        );
+    }
+
+    #[test]
+    fn level_ranges_and_level_x_only_enchants_are_enforced() {
+        for (enchant, level) in [
+            (CanonicalEnchant::Strengthen, 0),
+            (CanonicalEnchant::Strengthen, STRENGTHEN_MAX_LEVEL + 1),
+            (CanonicalEnchant::BaitRack, BAIT_RACK_MAX_LEVEL + 1),
+            (CanonicalEnchant::Multicatch, 0),
+            (CanonicalEnchant::FishingRodTreasure, 9),
+            (CanonicalEnchant::Unbreaking, 9),
+            (CanonicalEnchant::Lure, 1),
+        ] {
+            assert_eq!(
+                ManualFishingLoadoutV1::from_locked_state(WOOD, [(enchant, level)], []),
+                Err(ManualFishingLoadoutError::LevelOutOfRange(enchant, level)),
+                "{enchant:?} {level}"
+            );
+        }
+    }
+}

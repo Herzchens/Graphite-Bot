@@ -31,6 +31,7 @@ mod fishing_fish_candidate;
 mod fishing_fish_delivery;
 mod fishing_gold_rod;
 mod fishing_limits;
+mod fishing_loadout;
 mod fishing_luck_sea_x;
 mod fishing_multi_treasure;
 mod fishing_multicatch;
@@ -276,6 +277,7 @@ pub use fishing_gold_rod::{
     preview_gold_fishing_rod_species_weight,
 };
 pub use fishing_limits::MAX_FISH_PER_CAST;
+pub use fishing_loadout::{ManualFishingLoadoutError, ManualFishingLoadoutV1};
 pub use fishing_luck_sea_x::{
     LuckOfSeaXBranchWeightPreviewV1, LuckOfSeaXSpeciesWeightPreviewV1,
     ManualFishingLuckOfSeaXError, preview_luck_of_sea_x_branch_weight_v1,
@@ -403,9 +405,9 @@ pub use fishing_unbreaking_x::{
 };
 pub use fishing_unmodified_capability::{
     ManualFishingUnmodifiedCapabilityError, ManualFishingUnmodifiedCapabilityPreviewV1,
-    preview_manual_multicatch_fish_capability_v1, preview_manual_school_bait_fish_capability_v1,
-    preview_manual_strengthen_fish_capability_v1, preview_manual_sturdy_bait_fish_capability_v1,
-    preview_manual_unmodified_fish_capability_v1,
+    preview_manual_composed_fish_capability_v1, preview_manual_multicatch_fish_capability_v1,
+    preview_manual_school_bait_fish_capability_v1, preview_manual_strengthen_fish_capability_v1,
+    preview_manual_sturdy_bait_fish_capability_v1, preview_manual_unmodified_fish_capability_v1,
 };
 pub use fishing_unmodified_line_stage::{
     ManualFishingUnmodifiedLineStageError, ManualFishingUnmodifiedLineStageV1,
