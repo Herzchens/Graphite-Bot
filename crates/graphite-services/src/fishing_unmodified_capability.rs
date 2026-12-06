@@ -56,6 +56,32 @@ pub fn preview_manual_multicatch_fish_capability_v1(
     rod: EquippedFishingRodKind,
     candidates: &[FishingFishInstanceNumericV1],
 ) -> Result<ManualFishingUnmodifiedCapabilityPreviewV1, ManualFishingUnmodifiedCapabilityError> {
+    preview_manual_composed_fish_capability_v1(area, rod, candidates, None, false, None)
+}
+
+/// Previews the aggregate physical capability for any supported combination of the
+/// capability modifiers (Strengthen, Sturdy Bait and SharpHook) over one or more same-area Fish.
+///
+/// The three modifiers act on different quantities: Strengthen and Sturdy Bait change only
+/// effective line strength (already composed by `manual_fishing_line_strength`), Sturdy also
+/// scales the final line-break probability, and SharpHook changes only the over-cap catch chance
+/// derived from the resulting ratio. With no modifier this equals the unmodified/Multicatch
+/// kernels exactly.
+pub fn preview_manual_composed_fish_capability_v1(
+    area: FishingArea,
+    rod: EquippedFishingRodKind,
+    candidates: &[FishingFishInstanceNumericV1],
+    strengthen_level: Option<u8>,
+    sturdy_bait_active: bool,
+    sharp_hook_level: Option<u8>,
+) -> Result<ManualFishingUnmodifiedCapabilityPreviewV1, ManualFishingUnmodifiedCapabilityError> {
+    if let Some(level) = strengthen_level
+        && !(1..=crate::STRENGTHEN_MAX_LEVEL).contains(&level)
+    {
+        return Err(ManualFishingUnmodifiedCapabilityError::Capability(
+            FishingCapabilityError::StrengthenLevelOutOfRange(level),
+        ));
+    }
     for candidate in candidates {
         if !fishing_area_species_pool(area)
             .iter()
@@ -83,7 +109,7 @@ pub fn preview_manual_multicatch_fish_capability_v1(
     let EquippedFishingRodKind::Ordinary { tier } = rod else {
         return Err(ManualFishingUnmodifiedCapabilityError::StarterRodOutsidePool);
     };
-    let strength = manual_fishing_line_strength(tier, true, None, false)?;
+    let strength = manual_fishing_line_strength(tier, true, strengthen_level, sturdy_bait_active)?;
     let ratio = manual_fishing_capability_ratio(load, strength)?;
 
     Ok(match resolve_routed_fish_capability_stage(route, ratio)? {
@@ -94,8 +120,8 @@ pub fn preview_manual_multicatch_fish_capability_v1(
             let ratio = required.capability_ratio();
             ManualFishingUnmodifiedCapabilityPreviewV1::OverCapPending {
                 ratio,
-                line_break: preview_manual_fishing_line_break_chance_v1(ratio, false)?,
-                catch_chance: preview_over_cap_catch_chance(ratio, None)?,
+                line_break: preview_manual_fishing_line_break_chance_v1(ratio, sturdy_bait_active)?,
+                catch_chance: preview_over_cap_catch_chance(ratio, sharp_hook_level)?,
             }
         }
     })
@@ -277,5 +303,164 @@ mod tests {
             ),
             Err(ManualFishingUnmodifiedCapabilityError::StarterRodOutsidePool)
         ));
+    }
+
+    #[test]
+    fn composed_capability_equals_every_single_modifier_kernel() {
+        use crate::{EquipmentTier, FishingVariant};
+        let areas = [
+            FishingArea::River,
+            FishingArea::Lake,
+            FishingArea::Coast,
+            FishingArea::DeepSea,
+            FishingArea::Abyss,
+        ];
+        let tiers = [
+            EquipmentTier::Wood,
+            EquipmentTier::Stone,
+            EquipmentTier::Iron,
+            EquipmentTier::Graphite,
+        ];
+        let mut over_cap_seen = 0_u32;
+        for area in areas {
+            for row in fishing_area_species_pool(area) {
+                for quantile in [0_u32, 100_000, 500_000, 900_000, 999_999] {
+                    let candidate = resolve_fish_instance_numeric_v1(
+                        row.species,
+                        FishingVariant::Normal,
+                        quantile,
+                        500_000,
+                        false,
+                    )
+                    .unwrap();
+                    for tier in tiers {
+                        let rod = EquippedFishingRodKind::Ordinary { tier };
+                        let plain =
+                            preview_manual_unmodified_fish_capability_v1(area, rod, candidate)
+                                .unwrap();
+                        assert_eq!(
+                            preview_manual_composed_fish_capability_v1(
+                                area,
+                                rod,
+                                &[candidate],
+                                None,
+                                false,
+                                None
+                            )
+                            .unwrap(),
+                            plain
+                        );
+                        if matches!(
+                            plain,
+                            ManualFishingUnmodifiedCapabilityPreviewV1::OverCapPending { .. }
+                        ) {
+                            over_cap_seen += 1;
+                        }
+                        assert_eq!(
+                            preview_manual_composed_fish_capability_v1(
+                                area,
+                                rod,
+                                &[candidate],
+                                None,
+                                true,
+                                None
+                            )
+                            .unwrap(),
+                            preview_manual_sturdy_bait_fish_capability_v1(area, rod, candidate)
+                                .unwrap()
+                        );
+                        for level in 1..=crate::STRENGTHEN_MAX_LEVEL {
+                            assert_eq!(
+                                preview_manual_composed_fish_capability_v1(
+                                    area,
+                                    rod,
+                                    &[candidate],
+                                    Some(level),
+                                    false,
+                                    None
+                                )
+                                .unwrap(),
+                                preview_manual_strengthen_fish_capability_v1(
+                                    area, rod, candidate, level
+                                )
+                                .unwrap()
+                            );
+                        }
+                        for level in 1..=crate::SHARP_HOOK_MAX_LEVEL {
+                            let composed = preview_manual_composed_fish_capability_v1(
+                                area,
+                                rod,
+                                &[candidate],
+                                None,
+                                false,
+                                Some(level),
+                            )
+                            .unwrap();
+                            match (plain, composed) {
+                                (
+                                    ManualFishingUnmodifiedCapabilityPreviewV1::OverCapPending {
+                                        ratio,
+                                        line_break,
+                                        ..
+                                    },
+                                    ManualFishingUnmodifiedCapabilityPreviewV1::OverCapPending {
+                                        ratio: composed_ratio,
+                                        line_break: composed_line_break,
+                                        catch_chance,
+                                    },
+                                ) => {
+                                    assert_eq!(
+                                        (ratio, line_break),
+                                        (composed_ratio, composed_line_break)
+                                    );
+                                    assert_eq!(
+                                        catch_chance,
+                                        preview_over_cap_catch_chance(ratio, Some(level)).unwrap()
+                                    );
+                                }
+                                (other, composed) => assert_eq!(other, composed),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(over_cap_seen > 0, "sweep must exercise the over-cap branch");
+    }
+
+    #[test]
+    fn composed_strengthen_and_sturdy_never_weaken_capability() {
+        use crate::{EquipmentTier, FishingVariant};
+        let area = FishingArea::Abyss;
+        let rod = EquippedFishingRodKind::Ordinary {
+            tier: EquipmentTier::Wood,
+        };
+        let candidate = resolve_fish_instance_numeric_v1(
+            fishing_area_species_pool(area)[0].species,
+            FishingVariant::Normal,
+            999_999,
+            500_000,
+            false,
+        )
+        .unwrap();
+        let ratio = |strengthen, sturdy| match preview_manual_composed_fish_capability_v1(
+            area,
+            rod,
+            &[candidate],
+            strengthen,
+            sturdy,
+            None,
+        )
+        .unwrap()
+        {
+            ManualFishingUnmodifiedCapabilityPreviewV1::OverCapPending { ratio, .. }
+            | ManualFishingUnmodifiedCapabilityPreviewV1::WithinRodCapability { ratio } => {
+                Some(ratio)
+            }
+            ManualFishingUnmodifiedCapabilityPreviewV1::StarterPoolGuaranteedLanded => None,
+        };
+        let base = ratio(None, false).unwrap();
+        let both = ratio(Some(10), true).unwrap();
+        assert!(both.numerator() * base.denominator() < base.numerator() * both.denominator());
     }
 }
