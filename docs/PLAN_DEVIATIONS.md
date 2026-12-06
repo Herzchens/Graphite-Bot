@@ -3627,3 +3627,18 @@ Strengthen, SharpHook, Treasure X, Lure, Bait Rack, Multicatch, Multi Treasure a
 failing closed on `OverCapCatchPending`; `/fish` remains unavailable. The single-Fish-only guard has
 no dedicated negative unit test yet because its receipt fixtures require a PostgreSQL-built
 durability receipt; it is covered only by the type-level route split.
+
+## Bait Rack route consumes the over-cap catch roll
+
+**Decision — same owner-approved mapping**
+
+The Bait-Rack-only route resolves a survived over-cap Fish with the independent `OverCapCatch`
+domain, exactly like the ordinary and Sturdy routes (Bait Rack changes only bait retention, not
+capability or catch chance). Landed reuses the Fish delivery/progression/wear path; an escape stages
+only the single Rod wear event and commits `OVER_CAP_ESCAPED` on the shared modifier terminal.
+
+**Still not exposed**
+
+Strengthen, SharpHook, Treasure X, Unbreaking X, Multicatch, Multi Treasure and School Bait keep
+failing closed on `OverCapCatchPending`. Lure has no terminal route yet (persistent cooldown is
+unresolved). `/fish` remains unavailable.
