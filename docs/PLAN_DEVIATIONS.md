@@ -318,7 +318,7 @@ The active specification explicitly says conceptual +N progression is unlimited 
 
 **Final decision**
 
-`upgrade_base_outcome_policy` accepts target +1..+20 and returns exact reduced rational probabilities. Target +0 is invalid; +21 and above return `ProbabilityTableUndefined` with the frozen-table boundary. This is a fail-closed data boundary, not a finite gameplay maximum. The kernel does not inherit +20 probabilities or extrapolate a curve.
+`upgrade_base_outcome_policy` accepts target +1..+20 and returns exact reduced rational probabilities. Target +0 is invalid; +21 and above are superseded by the owner-approved continuation below (see 'Upgrade +N beyond +20 and Protection Orb').
 
 ### 3. Protection Orb ordering is frozen but its numeric effect is not
 
@@ -3664,3 +3664,7 @@ integer `N`. Domain is `1..=u32::MAX`; `+0` is rejected. Tests cover hand-checke
 
 Pure evaluator only; no +N attempt settlement or live exposure. The >+20 success continuation and
 Protection Orb magnitudes remain separate owner-approval items.
+
+## Upgrade +N beyond +20 and Protection Orb (owner-approved)
+
+Evidence: exact Markov simulation showed the frozen +1..+20 table already makes +18 cost ~2.6e8 base appraisals, so the continuation is a conceptual ceiling with negligible economic risk. Owner approved: for k = N - 20, `success = 1/(20000*2^k)`, `downgrade_if_failure = min(50%, 18% + 3pp*k)`; cost and reinforcement continuation unchanged. Protection Orb tiers prevent 20/40/60% of downgrades, resolved before Stabilize: `d_eff = d*(1-orb)*(1-stabilize)`. Implemented as policy kernel only (`upgrade_base_outcome_policy`, `ProtectionOrbTier`, `compose_downgrade_after_prevention`); +N beyond k=113 fails closed with `ArithmeticOverflow` (u128 bound), not a gameplay cap. Orb item price/source and live exposure remain UNRESOLVED; owner may replace the formula with a dedicated math study.
