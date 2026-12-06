@@ -4380,11 +4380,11 @@ async fn sturdy_bait_only_selected_outcome_uses_exact_safety_effects_and_rolls_b
             }
             (
                 FishingCatchBranch::Fish,
-                PendingManualFishingSturdyBaitSelectedOutcomeV1::OverCapCatchPending { line_stage },
+                PendingManualFishingSturdyBaitSelectedOutcomeV1::OverCapEscaped { durability },
             ) => {
                 assert!(matches!(
-                    line_stage,
-                    ManualFishingUnmodifiedLineStageV1::LineSurvivedOverCapCatchPending { .. }
+                    durability,
+                    AppliedFishingRodDurabilityState::Ordinary { .. }
                 ));
             }
             (

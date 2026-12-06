@@ -300,6 +300,11 @@ pub enum ManualFishingModifierTerminalOutcomeV1 {
     LineBroken {
         durability: FishingRodDurabilityMutationReceiptV1,
     },
+    /// A survived over-cap Fish escaped: one ordinary Rod wear event, no Fish and no XP.
+    /// Valid only for single-Fish routes.
+    OverCapEscaped {
+        durability: FishingRodDurabilityMutationReceiptV1,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1215,6 +1220,17 @@ fn validate_modifier_outcome_v1(
                 return Err(ManualFishingModifierTerminalError::QuantityIntegrityMismatch);
             };
             validate_durability(durability, FishingRodDurabilityResolution::LineBreak)?;
+        }
+        ManualFishingModifierTerminalOutcomeV1::OverCapEscaped { durability } => {
+            if expected_fish_count != Some(1) {
+                return Err(ManualFishingModifierTerminalError::QuantityIntegrityMismatch);
+            }
+            validate_durability(
+                durability,
+                FishingRodDurabilityResolution::CompletedCastAttempt {
+                    ordinary_event_prevented_by_unbreaking: false,
+                },
+            )?;
         }
     }
     Ok(())
