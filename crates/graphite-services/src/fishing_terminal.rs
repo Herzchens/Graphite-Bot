@@ -1059,7 +1059,8 @@ pub(crate) async fn finalize_manual_fishing_multicatch_v1(
     let expected_fish_count = match (&receipt.outcome, receipt.multicatch_count) {
         (
             ManualFishingModifierTerminalOutcomeV1::Fish { .. }
-            | ManualFishingModifierTerminalOutcomeV1::LineBroken { .. },
+            | ManualFishingModifierTerminalOutcomeV1::LineBroken { .. }
+            | ManualFishingModifierTerminalOutcomeV1::OverCapEscaped { .. },
             Some(count),
         ) => {
             validate_multicatch_count_v1(receipt.multicatch_level, count)?;
@@ -1259,7 +1260,7 @@ fn validate_modifier_outcome_v1(
             validate_durability(durability, FishingRodDurabilityResolution::LineBreak)?;
         }
         ManualFishingModifierTerminalOutcomeV1::OverCapEscaped { durability } => {
-            if expected_fish_count != Some(1) {
+            if expected_fish_count.is_none() {
                 return Err(ManualFishingModifierTerminalError::QuantityIntegrityMismatch);
             }
             validate_durability(
