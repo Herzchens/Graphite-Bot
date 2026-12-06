@@ -9,12 +9,7 @@ pub use composed::{
 };
 
 use crate::fishing_terminal::{
-    finalize_manual_fishing_bait_rack_v1, finalize_manual_fishing_lure_x_v1,
-    finalize_manual_fishing_multi_treasure_v1, finalize_manual_fishing_multicatch_v1,
-    finalize_manual_fishing_school_bait_v1, finalize_manual_fishing_sharp_hook_v1,
-    finalize_manual_fishing_starter_base_v1, finalize_manual_fishing_strengthen_v1,
-    finalize_manual_fishing_sturdy_bait_v1, finalize_manual_fishing_treasure_x_v1,
-    finalize_manual_fishing_unbreaking_x_v1, finalize_manual_fishing_unmodified_ordinary_v1,
+    finalize_manual_fishing_starter_base_v1, finalize_manual_fishing_unmodified_ordinary_v1,
 };
 use crate::fishing_unmodified_line_stage::{
     resolve_manual_sturdy_bait_line_stage_v1, resolve_manual_unmodified_line_stage_v1,
@@ -49,15 +44,13 @@ use crate::{
     ManualFishingProgressionSettlementError, ManualFishingProgressionSettlementReceiptV1,
     ManualFishingRngDrawError, ManualFishingSchoolBaitError, ManualFishingSchoolBaitQuantityV1,
     ManualFishingSchoolBaitTerminalReceiptV1, ManualFishingSharpHookTerminalError,
-    ManualFishingSharpHookTerminalOutcomeV1, ManualFishingSharpHookTerminalReceiptV1,
-    ManualFishingStarterBaseTerminalError, ManualFishingStarterBaseTerminalOutcomeV1,
-    ManualFishingStarterBaseTerminalReceiptV1, ManualFishingStrengthenTerminalError,
-    ManualFishingStrengthenTerminalOutcomeV1, ManualFishingStrengthenTerminalReceiptV1,
+    ManualFishingSharpHookTerminalReceiptV1, ManualFishingStarterBaseTerminalError,
+    ManualFishingStarterBaseTerminalOutcomeV1, ManualFishingStarterBaseTerminalReceiptV1,
+    ManualFishingStrengthenTerminalError, ManualFishingStrengthenTerminalReceiptV1,
     ManualFishingSturdyBaitTerminalReceiptV1, ManualFishingSuccessfulProgressionOutcomeV1,
     ManualFishingTerminalReceiptKindV1, ManualFishingTreasureXBranchError,
-    ManualFishingTreasureXTerminalError, ManualFishingTreasureXTerminalOutcomeV1,
-    ManualFishingTreasureXTerminalReceiptV1, ManualFishingUnbreakingXError,
-    ManualFishingUnbreakingXTerminalError, ManualFishingUnbreakingXTerminalOutcomeV1,
+    ManualFishingTreasureXTerminalError, ManualFishingTreasureXTerminalReceiptV1,
+    ManualFishingUnbreakingXError, ManualFishingUnbreakingXTerminalError,
     ManualFishingUnbreakingXTerminalReceiptV1, ManualFishingUnbreakingXWearPreviewV1,
     ManualFishingUnmodifiedCapabilityError, ManualFishingUnmodifiedCapabilityPreviewV1,
     ManualFishingUnmodifiedFishCandidateError, ManualFishingUnmodifiedLineStageError,
@@ -581,27 +574,7 @@ pub enum ManualFishingCastRequestResolutionV1<'c> {
 pub enum ManualFishingSupportedTerminalRouteV1 {
     StarterBase,
     UnmodifiedOrdinary,
-    UnbreakingX,
-    Strengthen {
-        level: u8,
-    },
-    SharpHook {
-        level: u8,
-    },
-    TreasureX,
-    BaitRack {
-        level: u8,
-    },
-    LureX,
-    Multicatch {
-        level: u8,
-    },
-    MultiTreasure {
-        level: u8,
-    },
-    SturdyBait,
-    SchoolBait,
-    /// Two or more modifiers composed through the typed loadout pipeline.
+    /// Every loadout with at least one modifier, composed through the typed loadout pipeline.
     Composed,
 }
 
@@ -630,27 +603,19 @@ impl ManualFishingSupportedTerminalReceiptV1 {
             Self::UnmodifiedOrdinary(_) => {
                 ManualFishingSupportedTerminalRouteV1::UnmodifiedOrdinary
             }
-            Self::UnbreakingX(_) => ManualFishingSupportedTerminalRouteV1::UnbreakingX,
-            Self::Strengthen(receipt) => ManualFishingSupportedTerminalRouteV1::Strengthen {
-                level: receipt.strengthen_level,
-            },
-            Self::SharpHook(receipt) => ManualFishingSupportedTerminalRouteV1::SharpHook {
-                level: receipt.sharp_hook_level,
-            },
-            Self::TreasureX(_) => ManualFishingSupportedTerminalRouteV1::TreasureX,
-            Self::BaitRack(receipt) => ManualFishingSupportedTerminalRouteV1::BaitRack {
-                level: receipt.bait_rack_level,
-            },
-            Self::LureX(_) => ManualFishingSupportedTerminalRouteV1::LureX,
-            Self::Multicatch(receipt) => ManualFishingSupportedTerminalRouteV1::Multicatch {
-                level: receipt.multicatch_level,
-            },
-            Self::MultiTreasure(receipt) => ManualFishingSupportedTerminalRouteV1::MultiTreasure {
-                level: receipt.multi_treasure_level,
-            },
-            Self::SturdyBait(_) => ManualFishingSupportedTerminalRouteV1::SturdyBait,
-            Self::SchoolBait(_) => ManualFishingSupportedTerminalRouteV1::SchoolBait,
-            Self::Composed(_) => ManualFishingSupportedTerminalRouteV1::Composed,
+            // Receipts of the retired single-modifier owners stay replayable and are classified
+            // with the composed route that now serves every modifier loadout.
+            Self::UnbreakingX(_)
+            | Self::Strengthen(_)
+            | Self::SharpHook(_)
+            | Self::TreasureX(_)
+            | Self::BaitRack(_)
+            | Self::LureX(_)
+            | Self::Multicatch(_)
+            | Self::MultiTreasure(_)
+            | Self::SturdyBait(_)
+            | Self::SchoolBait(_)
+            | Self::Composed(_) => ManualFishingSupportedTerminalRouteV1::Composed,
         }
     }
 }
@@ -725,96 +690,23 @@ impl PendingManualFishingCastV1<'_> {
         {
             return Some(ManualFishingSupportedTerminalRouteV1::Composed);
         }
-        let mut consumed = self
-            .bait
-            .plan
-            .entries
-            .iter()
-            .filter(|entry| entry.action == FishingBaitCastConsumptionAction::ConsumeForCast);
-        let first_consumed_bait = consumed.next().map(|entry| entry.bait);
-        if consumed.next().is_some() {
+        if self.bait.plan.consumed_bait_categories != 0
+            || !self.preflight.rod.embedded_enchants.is_empty()
+        {
             return None;
         }
-        let consumed_bait = match (self.bait.plan.consumed_bait_categories, first_consumed_bait) {
-            (0, None) => None,
-            (1, Some(bait)) => Some(bait),
-            _ => return None,
-        };
-
         match self.preflight.rod.kind {
-            EquippedFishingRodKind::StarterBasic => {
-                if self.preflight.area_access.area == FishingArea::StarterPool
-                    && consumed_bait.is_none()
-                    && self.preflight.rod.embedded_enchants.is_empty()
-                {
-                    Some(ManualFishingSupportedTerminalRouteV1::StarterBase)
-                } else {
-                    None
-                }
+            EquippedFishingRodKind::StarterBasic
+                if self.preflight.area_access.area == FishingArea::StarterPool =>
+            {
+                Some(ManualFishingSupportedTerminalRouteV1::StarterBase)
             }
             EquippedFishingRodKind::Ordinary {
                 tier: EquipmentTier::Gold,
-            } => None,
+            }
+            | EquippedFishingRodKind::StarterBasic => None,
             EquippedFishingRodKind::Ordinary { .. } => {
-                if let Some(bait) = consumed_bait {
-                    if !self.preflight.rod.embedded_enchants.is_empty() {
-                        return None;
-                    }
-                    return match bait {
-                        FishingBait::Sturdy if self.ensure_sturdy_bait_only_cast_v1().is_ok() => {
-                            Some(ManualFishingSupportedTerminalRouteV1::SturdyBait)
-                        }
-                        FishingBait::School if self.ensure_school_bait_only_cast_v1().is_ok() => {
-                            Some(ManualFishingSupportedTerminalRouteV1::SchoolBait)
-                        }
-                        _ => None,
-                    };
-                }
-
-                match self.preflight.rod.embedded_enchants.as_slice() {
-                    [] => Some(ManualFishingSupportedTerminalRouteV1::UnmodifiedOrdinary),
-                    [embedded] => match embedded.enchant {
-                        CanonicalEnchant::Unbreaking
-                            if self.ensure_unbreaking_x_only_cast_v1().is_ok() =>
-                        {
-                            Some(ManualFishingSupportedTerminalRouteV1::UnbreakingX)
-                        }
-                        CanonicalEnchant::Strengthen => {
-                            self.strengthen_only_level_v1().ok().map(|level| {
-                                ManualFishingSupportedTerminalRouteV1::Strengthen { level }
-                            })
-                        }
-                        CanonicalEnchant::SharpHook => {
-                            self.sharp_hook_only_level_v1().ok().map(|level| {
-                                ManualFishingSupportedTerminalRouteV1::SharpHook { level }
-                            })
-                        }
-                        CanonicalEnchant::FishingRodTreasure
-                            if self.ensure_treasure_x_only_cast_v1().is_ok() =>
-                        {
-                            Some(ManualFishingSupportedTerminalRouteV1::TreasureX)
-                        }
-                        CanonicalEnchant::BaitRack => self
-                            .bait_rack_only_level_v1()
-                            .ok()
-                            .map(|level| ManualFishingSupportedTerminalRouteV1::BaitRack { level }),
-                        CanonicalEnchant::Lure if self.ensure_lure_x_only_cast_v1().is_ok() => {
-                            Some(ManualFishingSupportedTerminalRouteV1::LureX)
-                        }
-                        CanonicalEnchant::Multicatch => {
-                            self.multicatch_only_level_v1().ok().map(|level| {
-                                ManualFishingSupportedTerminalRouteV1::Multicatch { level }
-                            })
-                        }
-                        CanonicalEnchant::MultiTreasure => {
-                            self.multi_treasure_only_level_v1().ok().map(|level| {
-                                ManualFishingSupportedTerminalRouteV1::MultiTreasure { level }
-                            })
-                        }
-                        _ => None,
-                    },
-                    _ => None,
-                }
+                Some(ManualFishingSupportedTerminalRouteV1::UnmodifiedOrdinary)
             }
         }
     }
@@ -833,7 +725,6 @@ impl PendingManualFishingCastV1<'_> {
         // Every supported route uses the unmodified 10.0 s base cooldown; the cooldown is armed in
         // the same transaction as the terminal outcome so rollback never consumes it.
         let cooldown = match route {
-            ManualFishingSupportedTerminalRouteV1::LureX => self.preview_lure_x_cooldown_v1()?,
             ManualFishingSupportedTerminalRouteV1::Composed => {
                 let loadout = self.composed_loadout_v1()?;
                 self.composed_cooldown_v1(loadout)?
@@ -859,56 +750,6 @@ impl PendingManualFishingCastV1<'_> {
                 .await
                 .map(Box::new)
                 .map(ManualFishingSupportedTerminalReceiptV1::UnmodifiedOrdinary),
-            ManualFishingSupportedTerminalRouteV1::UnbreakingX => self
-                .commit_unbreaking_x_v1()
-                .await
-                .map(Box::new)
-                .map(ManualFishingSupportedTerminalReceiptV1::UnbreakingX),
-            ManualFishingSupportedTerminalRouteV1::Strengthen { .. } => self
-                .commit_strengthen_v1()
-                .await
-                .map(Box::new)
-                .map(ManualFishingSupportedTerminalReceiptV1::Strengthen),
-            ManualFishingSupportedTerminalRouteV1::SharpHook { .. } => self
-                .commit_sharp_hook_v1()
-                .await
-                .map(Box::new)
-                .map(ManualFishingSupportedTerminalReceiptV1::SharpHook),
-            ManualFishingSupportedTerminalRouteV1::TreasureX => self
-                .commit_treasure_x_v1()
-                .await
-                .map(Box::new)
-                .map(ManualFishingSupportedTerminalReceiptV1::TreasureX),
-            ManualFishingSupportedTerminalRouteV1::BaitRack { .. } => self
-                .commit_bait_rack_v1()
-                .await
-                .map(Box::new)
-                .map(ManualFishingSupportedTerminalReceiptV1::BaitRack),
-            ManualFishingSupportedTerminalRouteV1::LureX => self
-                .commit_lure_x_v1()
-                .await
-                .map(Box::new)
-                .map(ManualFishingSupportedTerminalReceiptV1::LureX),
-            ManualFishingSupportedTerminalRouteV1::Multicatch { .. } => self
-                .commit_multicatch_v1()
-                .await
-                .map(Box::new)
-                .map(ManualFishingSupportedTerminalReceiptV1::Multicatch),
-            ManualFishingSupportedTerminalRouteV1::MultiTreasure { .. } => self
-                .commit_multi_treasure_v1()
-                .await
-                .map(Box::new)
-                .map(ManualFishingSupportedTerminalReceiptV1::MultiTreasure),
-            ManualFishingSupportedTerminalRouteV1::SturdyBait => self
-                .commit_sturdy_bait_v1()
-                .await
-                .map(Box::new)
-                .map(ManualFishingSupportedTerminalReceiptV1::SturdyBait),
-            ManualFishingSupportedTerminalRouteV1::SchoolBait => self
-                .commit_school_bait_v1()
-                .await
-                .map(Box::new)
-                .map(ManualFishingSupportedTerminalReceiptV1::SchoolBait),
             ManualFishingSupportedTerminalRouteV1::Composed => self
                 .commit_composed_v1()
                 .await
@@ -3690,464 +3531,6 @@ impl PendingManualFishingCastV1<'_> {
         }
     }
 
-    /// Atomically commits the fully resolved exact Strengthen-I-X-only path.
-    ///
-    /// Strengthen changes only the exact physical capability ratio. Landed
-    /// Fish/Junk/Treasure/Finished-Book keep their existing asset/progression and
-    /// ordinary-wear authorities; a line break commits only Rod destruction.
-    /// Survived over-cap Fish remains non-terminal.
-    pub async fn commit_strengthen_v1(
-        mut self,
-    ) -> Result<ManualFishingStrengthenTerminalReceiptV1, ManualFishingCastOwnerError> {
-        let strengthen_level = self.strengthen_only_level_v1()?;
-        let staged = self.stage_strengthen_selected_outcome_v1().await?;
-        let outcome = match staged {
-            PendingManualFishingStrengthenSelectedOutcomeV1::LandedFish {
-                delivery,
-                progression,
-                durability,
-            } => {
-                let durability = self.strengthen_terminal_durability_receipt_v1(&durability)?;
-                ManualFishingStrengthenTerminalOutcomeV1::Fish {
-                    delivery,
-                    progression,
-                    durability,
-                }
-            }
-            PendingManualFishingStrengthenSelectedOutcomeV1::NonFish { staged, durability } => {
-                let durability = self.strengthen_terminal_durability_receipt_v1(&durability)?;
-                ManualFishingStrengthenTerminalOutcomeV1::NonFish {
-                    delivery: staged.delivery,
-                    progression: staged.progression,
-                    durability,
-                }
-            }
-            PendingManualFishingStrengthenSelectedOutcomeV1::LineBroken { durability } => {
-                let durability = self.strengthen_terminal_durability_receipt_v1(&durability)?;
-                ManualFishingStrengthenTerminalOutcomeV1::LineBroken { durability }
-            }
-            PendingManualFishingStrengthenSelectedOutcomeV1::OverCapEscaped { durability } => {
-                let durability = self.strengthen_terminal_durability_receipt_v1(&durability)?;
-                ManualFishingStrengthenTerminalOutcomeV1::OverCapEscaped { durability }
-            }
-            PendingManualFishingStrengthenSelectedOutcomeV1::DirectBook { staged, durability } => {
-                let durability = self.strengthen_terminal_durability_receipt_v1(&durability)?;
-                ManualFishingStrengthenTerminalOutcomeV1::Book {
-                    deliveries: staged.deliveries,
-                    progression: staged.progression,
-                    durability,
-                }
-            }
-        };
-        let receipt = ManualFishingStrengthenTerminalReceiptV1 {
-            receipt_kind: ManualFishingTerminalReceiptKindV1::Strengthen,
-            operation_id: self.preflight.operation_id,
-            player_id: self.preflight.player_id,
-            area: self.preflight.area_access.area,
-            strengthen_level,
-            outcome,
-        };
-        finalize_manual_fishing_strengthen_v1(&mut self.tx, &receipt).await?;
-        self.tx
-            .commit()
-            .await
-            .map_err(ManualFishingStrengthenTerminalError::from)?;
-        Ok(receipt)
-    }
-
-    fn strengthen_terminal_durability_receipt_v1(
-        &self,
-        applied: &AppliedFishingRodDurabilityState,
-    ) -> Result<FishingRodDurabilityMutationReceiptV1, ManualFishingCastOwnerError> {
-        let receipt = self
-            .staged_durability
-            .as_ref()
-            .ok_or(ManualFishingCastOwnerError::StrengthenTerminalDurabilityMissing)?;
-        if &receipt.applied != applied {
-            return Err(ManualFishingCastOwnerError::StrengthenTerminalDurabilityMismatch);
-        }
-        Ok(receipt.clone())
-    }
-
-    /// Atomically commits fully resolved Bait-Rack-I-III-only outcomes.
-    pub async fn commit_bait_rack_v1(
-        mut self,
-    ) -> Result<ManualFishingBaitRackTerminalReceiptV1, ManualFishingCastOwnerError> {
-        let bait_rack_level = self.bait_rack_only_level_v1()?;
-        let staged = self.stage_bait_rack_selected_outcome_v1().await?;
-        let outcome = match staged {
-            PendingManualFishingBaitRackSelectedOutcomeV1::LandedFish {
-                delivery,
-                progression,
-                durability,
-            } => ManualFishingModifierTerminalOutcomeV1::Fish {
-                deliveries: vec![delivery],
-                progression,
-                durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-            },
-            PendingManualFishingBaitRackSelectedOutcomeV1::NonFish { staged, durability } => {
-                ManualFishingModifierTerminalOutcomeV1::NonFish {
-                    delivery: staged.delivery,
-                    progression: staged.progression,
-                    durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-                }
-            }
-            PendingManualFishingBaitRackSelectedOutcomeV1::LineBroken { durability } => {
-                ManualFishingModifierTerminalOutcomeV1::LineBroken {
-                    durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-                }
-            }
-            PendingManualFishingBaitRackSelectedOutcomeV1::OverCapEscaped { durability } => {
-                ManualFishingModifierTerminalOutcomeV1::OverCapEscaped {
-                    durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-                }
-            }
-            PendingManualFishingBaitRackSelectedOutcomeV1::DirectBook { staged, durability } => {
-                ManualFishingModifierTerminalOutcomeV1::Book {
-                    deliveries: staged.deliveries,
-                    progression: staged.progression,
-                    durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-                }
-            }
-        };
-        let receipt = ManualFishingBaitRackTerminalReceiptV1 {
-            receipt_kind: ManualFishingTerminalReceiptKindV1::BaitRack,
-            operation_id: self.preflight.operation_id,
-            player_id: self.preflight.player_id,
-            area: self.preflight.area_access.area,
-            bait_rack_level,
-            outcome,
-        };
-        finalize_manual_fishing_bait_rack_v1(&mut self.tx, &receipt).await?;
-        self.tx
-            .commit()
-            .await
-            .map_err(ManualFishingModifierTerminalError::from)?;
-        Ok(receipt)
-    }
-
-    /// Atomically commits fully resolved Multicatch-I-X-only outcomes.
-    pub async fn commit_multicatch_v1(
-        mut self,
-    ) -> Result<ManualFishingMulticatchTerminalReceiptV1, ManualFishingCastOwnerError> {
-        let multicatch_level = self.multicatch_only_level_v1()?;
-        let staged = self.stage_multicatch_selected_outcome_v1().await?;
-        let (multicatch_count, outcome) = match staged {
-            PendingManualFishingMulticatchSelectedOutcomeV1::LandedFish {
-                count,
-                deliveries,
-                progression,
-                durability,
-            } => (
-                Some(count),
-                ManualFishingModifierTerminalOutcomeV1::Fish {
-                    deliveries,
-                    progression,
-                    durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-                },
-            ),
-            PendingManualFishingMulticatchSelectedOutcomeV1::NonFish { staged, durability } => (
-                None,
-                ManualFishingModifierTerminalOutcomeV1::NonFish {
-                    delivery: staged.delivery,
-                    progression: staged.progression,
-                    durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-                },
-            ),
-            PendingManualFishingMulticatchSelectedOutcomeV1::LineBroken { count, durability } => (
-                Some(count),
-                ManualFishingModifierTerminalOutcomeV1::LineBroken {
-                    durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-                },
-            ),
-            PendingManualFishingMulticatchSelectedOutcomeV1::OverCapEscaped {
-                count,
-                durability,
-            } => (
-                Some(count),
-                ManualFishingModifierTerminalOutcomeV1::OverCapEscaped {
-                    durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-                },
-            ),
-            PendingManualFishingMulticatchSelectedOutcomeV1::DirectBook { staged, durability } => (
-                None,
-                ManualFishingModifierTerminalOutcomeV1::Book {
-                    deliveries: staged.deliveries,
-                    progression: staged.progression,
-                    durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-                },
-            ),
-        };
-        let receipt = ManualFishingMulticatchTerminalReceiptV1 {
-            receipt_kind: ManualFishingTerminalReceiptKindV1::Multicatch,
-            operation_id: self.preflight.operation_id,
-            player_id: self.preflight.player_id,
-            area: self.preflight.area_access.area,
-            multicatch_level,
-            multicatch_count,
-            outcome,
-        };
-        finalize_manual_fishing_multicatch_v1(&mut self.tx, &receipt).await?;
-        self.tx
-            .commit()
-            .await
-            .map_err(ManualFishingModifierTerminalError::from)?;
-        Ok(receipt)
-    }
-
-    /// Atomically commits the fully resolved Lure-X-only manual Fishing cast.
-    ///
-    /// Lure X changes only action speed, so branch/Fish identity, capability, over-cap and wear
-    /// semantics match the baseline; the receipt records the exact shared-bucket cooldown that the
-    /// router armed in the same transaction.
-    pub async fn commit_lure_x_v1(
-        mut self,
-    ) -> Result<ManualFishingLureXTerminalReceiptV1, ManualFishingCastOwnerError> {
-        let cooldown = self.preview_lure_x_cooldown_v1()?;
-        let staged = self.stage_lure_x_selected_outcome_v1().await?;
-        let outcome = match staged {
-            PendingManualFishingLureXSelectedOutcomeV1::LandedFish {
-                delivery,
-                progression,
-                durability,
-                ..
-            } => ManualFishingModifierTerminalOutcomeV1::Fish {
-                deliveries: vec![delivery],
-                progression,
-                durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-            },
-            PendingManualFishingLureXSelectedOutcomeV1::NonFish {
-                staged, durability, ..
-            } => ManualFishingModifierTerminalOutcomeV1::NonFish {
-                delivery: staged.delivery,
-                progression: staged.progression,
-                durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-            },
-            PendingManualFishingLureXSelectedOutcomeV1::LineBroken { durability, .. } => {
-                ManualFishingModifierTerminalOutcomeV1::LineBroken {
-                    durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-                }
-            }
-            PendingManualFishingLureXSelectedOutcomeV1::OverCapEscaped { durability, .. } => {
-                ManualFishingModifierTerminalOutcomeV1::OverCapEscaped {
-                    durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-                }
-            }
-            PendingManualFishingLureXSelectedOutcomeV1::DirectBook {
-                staged, durability, ..
-            } => ManualFishingModifierTerminalOutcomeV1::Book {
-                deliveries: staged.deliveries,
-                progression: staged.progression,
-                durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-            },
-        };
-        let receipt = ManualFishingLureXTerminalReceiptV1 {
-            receipt_kind: ManualFishingTerminalReceiptKindV1::LureX,
-            operation_id: self.preflight.operation_id,
-            player_id: self.preflight.player_id,
-            area: self.preflight.area_access.area,
-            cooldown_millis: cooldown.cooldown_millis,
-            outcome,
-        };
-        finalize_manual_fishing_lure_x_v1(&mut self.tx, &receipt).await?;
-        self.tx
-            .commit()
-            .await
-            .map_err(ManualFishingModifierTerminalError::from)?;
-        Ok(receipt)
-    }
-
-    /// Atomically commits fully resolved Multi-Treasure-I-X-only outcomes.
-    pub async fn commit_multi_treasure_v1(
-        mut self,
-    ) -> Result<ManualFishingMultiTreasureTerminalReceiptV1, ManualFishingCastOwnerError> {
-        let multi_treasure_level = self.multi_treasure_only_level_v1()?;
-        let staged = self.stage_multi_treasure_selected_outcome_v1().await?;
-        let outcome = match staged {
-            PendingManualFishingMultiTreasureSelectedOutcomeV1::LandedFish {
-                delivery,
-                progression,
-                durability,
-            } => ManualFishingModifierTerminalOutcomeV1::Fish {
-                deliveries: vec![delivery],
-                progression,
-                durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-            },
-            PendingManualFishingMultiTreasureSelectedOutcomeV1::NonFish { staged, durability } => {
-                ManualFishingModifierTerminalOutcomeV1::NonFish {
-                    delivery: staged.delivery,
-                    progression: staged.progression,
-                    durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-                }
-            }
-            PendingManualFishingMultiTreasureSelectedOutcomeV1::LineBroken { durability } => {
-                ManualFishingModifierTerminalOutcomeV1::LineBroken {
-                    durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-                }
-            }
-            PendingManualFishingMultiTreasureSelectedOutcomeV1::OverCapEscaped { durability } => {
-                ManualFishingModifierTerminalOutcomeV1::OverCapEscaped {
-                    durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-                }
-            }
-            PendingManualFishingMultiTreasureSelectedOutcomeV1::DirectBook {
-                staged,
-                durability,
-            } => ManualFishingModifierTerminalOutcomeV1::Book {
-                deliveries: staged.deliveries,
-                progression: staged.progression,
-                durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-            },
-        };
-        let receipt = ManualFishingMultiTreasureTerminalReceiptV1 {
-            receipt_kind: ManualFishingTerminalReceiptKindV1::MultiTreasure,
-            operation_id: self.preflight.operation_id,
-            player_id: self.preflight.player_id,
-            area: self.preflight.area_access.area,
-            multi_treasure_level,
-            outcome,
-        };
-        finalize_manual_fishing_multi_treasure_v1(&mut self.tx, &receipt).await?;
-        self.tx
-            .commit()
-            .await
-            .map_err(ManualFishingModifierTerminalError::from)?;
-        Ok(receipt)
-    }
-
-    /// Atomically commits fully resolved Sturdy-Bait-only outcomes and its exact
-    /// one-unit bait settlement in the same transaction.
-    pub async fn commit_sturdy_bait_v1(
-        mut self,
-    ) -> Result<ManualFishingSturdyBaitTerminalReceiptV1, ManualFishingCastOwnerError> {
-        self.ensure_sturdy_bait_only_cast_v1()?;
-        let bait_settlement = self.bait.clone();
-        let staged = self.stage_sturdy_bait_selected_outcome_v1().await?;
-        let outcome = match staged {
-            PendingManualFishingSturdyBaitSelectedOutcomeV1::LandedFish {
-                delivery,
-                progression,
-                durability,
-            } => ManualFishingModifierTerminalOutcomeV1::Fish {
-                deliveries: vec![delivery],
-                progression,
-                durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-            },
-            PendingManualFishingSturdyBaitSelectedOutcomeV1::NonFish { staged, durability } => {
-                ManualFishingModifierTerminalOutcomeV1::NonFish {
-                    delivery: staged.delivery,
-                    progression: staged.progression,
-                    durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-                }
-            }
-            PendingManualFishingSturdyBaitSelectedOutcomeV1::LineBroken { durability } => {
-                ManualFishingModifierTerminalOutcomeV1::LineBroken {
-                    durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-                }
-            }
-            PendingManualFishingSturdyBaitSelectedOutcomeV1::OverCapEscaped { durability } => {
-                ManualFishingModifierTerminalOutcomeV1::OverCapEscaped {
-                    durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-                }
-            }
-            PendingManualFishingSturdyBaitSelectedOutcomeV1::DirectBook { staged, durability } => {
-                ManualFishingModifierTerminalOutcomeV1::Book {
-                    deliveries: staged.deliveries,
-                    progression: staged.progression,
-                    durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-                }
-            }
-        };
-        let receipt = ManualFishingSturdyBaitTerminalReceiptV1 {
-            receipt_kind: ManualFishingTerminalReceiptKindV1::SturdyBait,
-            operation_id: self.preflight.operation_id,
-            player_id: self.preflight.player_id,
-            area: self.preflight.area_access.area,
-            bait_settlement,
-            outcome,
-        };
-        finalize_manual_fishing_sturdy_bait_v1(&mut self.tx, &receipt).await?;
-        self.tx
-            .commit()
-            .await
-            .map_err(ManualFishingModifierTerminalError::from)?;
-        Ok(receipt)
-    }
-
-    /// Atomically commits fully resolved School-Bait-only outcomes with the exact
-    /// proc provenance and one-unit bait settlement.
-    pub async fn commit_school_bait_v1(
-        mut self,
-    ) -> Result<ManualFishingSchoolBaitTerminalReceiptV1, ManualFishingCastOwnerError> {
-        self.ensure_school_bait_only_cast_v1()?;
-        let bait_settlement = self.bait.clone();
-        let staged = self.stage_school_bait_selected_outcome_v1().await?;
-        let (school_quantity, outcome) = match staged {
-            PendingManualFishingSchoolBaitSelectedOutcomeV1::LandedFish {
-                quantity,
-                deliveries,
-                progression,
-                durability,
-            } => (
-                Some(quantity),
-                ManualFishingModifierTerminalOutcomeV1::Fish {
-                    deliveries,
-                    progression,
-                    durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-                },
-            ),
-            PendingManualFishingSchoolBaitSelectedOutcomeV1::NonFish { staged, durability } => (
-                None,
-                ManualFishingModifierTerminalOutcomeV1::NonFish {
-                    delivery: staged.delivery,
-                    progression: staged.progression,
-                    durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-                },
-            ),
-            PendingManualFishingSchoolBaitSelectedOutcomeV1::LineBroken {
-                quantity,
-                durability,
-            } => (
-                Some(quantity),
-                ManualFishingModifierTerminalOutcomeV1::LineBroken {
-                    durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-                },
-            ),
-            PendingManualFishingSchoolBaitSelectedOutcomeV1::OverCapEscaped {
-                quantity,
-                durability,
-            } => (
-                Some(quantity),
-                ManualFishingModifierTerminalOutcomeV1::OverCapEscaped {
-                    durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-                },
-            ),
-            PendingManualFishingSchoolBaitSelectedOutcomeV1::DirectBook { staged, durability } => (
-                None,
-                ManualFishingModifierTerminalOutcomeV1::Book {
-                    deliveries: staged.deliveries,
-                    progression: staged.progression,
-                    durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
-                },
-            ),
-        };
-        let receipt = ManualFishingSchoolBaitTerminalReceiptV1 {
-            receipt_kind: ManualFishingTerminalReceiptKindV1::SchoolBait,
-            operation_id: self.preflight.operation_id,
-            player_id: self.preflight.player_id,
-            area: self.preflight.area_access.area,
-            bait_settlement,
-            school_quantity,
-            outcome,
-        };
-        finalize_manual_fishing_school_bait_v1(&mut self.tx, &receipt).await?;
-        self.tx
-            .commit()
-            .await
-            .map_err(ManualFishingModifierTerminalError::from)?;
-        Ok(receipt)
-    }
-
     fn modifier_terminal_durability_receipt_v1(
         &self,
         applied: &AppliedFishingRodDurabilityState,
@@ -4158,247 +3541,6 @@ impl PendingManualFishingCastV1<'_> {
             .ok_or(ManualFishingCastOwnerError::ModifierTerminalDurabilityMissing)?;
         if &receipt.applied != applied {
             return Err(ManualFishingCastOwnerError::ModifierTerminalDurabilityMismatch);
-        }
-        Ok(receipt.clone())
-    }
-
-    /// Atomically commits fully resolved exact Treasure-X-only outcomes.
-    ///
-    /// Treasure X changes only the outer catch-branch weighting. The exact-X loadout
-    /// is already enforced by the selected-outcome owner, so landed Fish,
-    /// Junk/non-book Treasure/direct Finished Book and line break may cross the terminal boundary.
-    /// Survived over-cap Fish stays non-terminal.
-    pub async fn commit_treasure_x_v1(
-        mut self,
-    ) -> Result<ManualFishingTreasureXTerminalReceiptV1, ManualFishingCastOwnerError> {
-        self.ensure_treasure_x_only_cast_v1()?;
-        let staged = self.stage_treasure_x_selected_outcome_v1().await?;
-        let outcome = match staged {
-            PendingManualFishingTreasureXSelectedOutcomeV1::LandedFish {
-                delivery,
-                progression,
-                durability,
-            } => {
-                let durability = self.treasure_x_terminal_durability_receipt_v1(&durability)?;
-                ManualFishingTreasureXTerminalOutcomeV1::Fish {
-                    delivery,
-                    progression,
-                    durability,
-                }
-            }
-            PendingManualFishingTreasureXSelectedOutcomeV1::NonFish { staged, durability } => {
-                let durability = self.treasure_x_terminal_durability_receipt_v1(&durability)?;
-                ManualFishingTreasureXTerminalOutcomeV1::NonFish {
-                    delivery: staged.delivery,
-                    progression: staged.progression,
-                    durability,
-                }
-            }
-            PendingManualFishingTreasureXSelectedOutcomeV1::LineBroken { durability } => {
-                let durability = self.treasure_x_terminal_durability_receipt_v1(&durability)?;
-                ManualFishingTreasureXTerminalOutcomeV1::LineBroken { durability }
-            }
-            PendingManualFishingTreasureXSelectedOutcomeV1::OverCapEscaped { durability } => {
-                let durability = self.treasure_x_terminal_durability_receipt_v1(&durability)?;
-                ManualFishingTreasureXTerminalOutcomeV1::OverCapEscaped { durability }
-            }
-            PendingManualFishingTreasureXSelectedOutcomeV1::DirectBook { staged, durability } => {
-                let durability = self.treasure_x_terminal_durability_receipt_v1(&durability)?;
-                ManualFishingTreasureXTerminalOutcomeV1::Book {
-                    deliveries: staged.deliveries,
-                    progression: staged.progression,
-                    durability,
-                }
-            }
-        };
-        let receipt = ManualFishingTreasureXTerminalReceiptV1 {
-            receipt_kind: ManualFishingTerminalReceiptKindV1::TreasureX,
-            operation_id: self.preflight.operation_id,
-            player_id: self.preflight.player_id,
-            area: self.preflight.area_access.area,
-            outcome,
-        };
-        finalize_manual_fishing_treasure_x_v1(&mut self.tx, &receipt).await?;
-        self.tx
-            .commit()
-            .await
-            .map_err(ManualFishingTreasureXTerminalError::from)?;
-        Ok(receipt)
-    }
-
-    fn treasure_x_terminal_durability_receipt_v1(
-        &self,
-        applied: &AppliedFishingRodDurabilityState,
-    ) -> Result<FishingRodDurabilityMutationReceiptV1, ManualFishingCastOwnerError> {
-        let receipt = self
-            .staged_durability
-            .as_ref()
-            .ok_or(ManualFishingCastOwnerError::TreasureXTerminalDurabilityMissing)?;
-        if &receipt.applied != applied {
-            return Err(ManualFishingCastOwnerError::TreasureXTerminalDurabilityMismatch);
-        }
-        Ok(receipt.clone())
-    }
-
-    /// Atomically commits fully resolved exact SharpHook-I-X-only outcomes.
-    ///
-    /// SharpHook changes only the unresolved post-line-break over-cap catch chance.
-    /// Therefore landed within-capability Fish, Junk/non-book Treasure/direct Finished Book and
-    /// line break may cross the terminal boundary. Survived over-cap Fish stays non-terminal.
-    pub async fn commit_sharp_hook_v1(
-        mut self,
-    ) -> Result<ManualFishingSharpHookTerminalReceiptV1, ManualFishingCastOwnerError> {
-        let sharp_hook_level = self.sharp_hook_only_level_v1()?;
-        let staged = self.stage_sharp_hook_selected_outcome_v1().await?;
-        let outcome = match staged {
-            PendingManualFishingSharpHookSelectedOutcomeV1::LandedFish {
-                delivery,
-                progression,
-                durability,
-            } => {
-                let durability = self.sharp_hook_terminal_durability_receipt_v1(&durability)?;
-                ManualFishingSharpHookTerminalOutcomeV1::Fish {
-                    delivery,
-                    progression,
-                    durability,
-                }
-            }
-            PendingManualFishingSharpHookSelectedOutcomeV1::NonFish { staged, durability } => {
-                let durability = self.sharp_hook_terminal_durability_receipt_v1(&durability)?;
-                ManualFishingSharpHookTerminalOutcomeV1::NonFish {
-                    delivery: staged.delivery,
-                    progression: staged.progression,
-                    durability,
-                }
-            }
-            PendingManualFishingSharpHookSelectedOutcomeV1::LineBroken { durability } => {
-                let durability = self.sharp_hook_terminal_durability_receipt_v1(&durability)?;
-                ManualFishingSharpHookTerminalOutcomeV1::LineBroken { durability }
-            }
-            PendingManualFishingSharpHookSelectedOutcomeV1::OverCapEscaped { durability } => {
-                let durability = self.sharp_hook_terminal_durability_receipt_v1(&durability)?;
-                ManualFishingSharpHookTerminalOutcomeV1::OverCapEscaped { durability }
-            }
-            PendingManualFishingSharpHookSelectedOutcomeV1::DirectBook { staged, durability } => {
-                let durability = self.sharp_hook_terminal_durability_receipt_v1(&durability)?;
-                ManualFishingSharpHookTerminalOutcomeV1::Book {
-                    deliveries: staged.deliveries,
-                    progression: staged.progression,
-                    durability,
-                }
-            }
-        };
-        let receipt = ManualFishingSharpHookTerminalReceiptV1 {
-            receipt_kind: ManualFishingTerminalReceiptKindV1::SharpHook,
-            operation_id: self.preflight.operation_id,
-            player_id: self.preflight.player_id,
-            area: self.preflight.area_access.area,
-            sharp_hook_level,
-            outcome,
-        };
-        finalize_manual_fishing_sharp_hook_v1(&mut self.tx, &receipt).await?;
-        self.tx
-            .commit()
-            .await
-            .map_err(ManualFishingSharpHookTerminalError::from)?;
-        Ok(receipt)
-    }
-
-    fn sharp_hook_terminal_durability_receipt_v1(
-        &self,
-        applied: &AppliedFishingRodDurabilityState,
-    ) -> Result<FishingRodDurabilityMutationReceiptV1, ManualFishingCastOwnerError> {
-        let receipt = self
-            .staged_durability
-            .as_ref()
-            .ok_or(ManualFishingCastOwnerError::SharpHookTerminalDurabilityMissing)?;
-        if &receipt.applied != applied {
-            return Err(ManualFishingCastOwnerError::SharpHookTerminalDurabilityMismatch);
-        }
-        Ok(receipt.clone())
-    }
-
-    /// Atomically commits the fully resolved exact Unbreaking-X-only path.
-    ///
-    /// Landed Fish/Junk/non-book Treasure/direct Finished Book include their successful children,
-    /// the pinned 20% wear preview and the matching operation-keyed durability receipt.
-    /// A line break commits Rod destruction without sampling Unbreaking or awarding
-    /// successful XP. Survived over-cap Fish remains non-terminal.
-    pub async fn commit_unbreaking_x_v1(
-        mut self,
-    ) -> Result<ManualFishingUnbreakingXTerminalReceiptV1, ManualFishingCastOwnerError> {
-        self.ensure_unbreaking_x_only_cast_v1()?;
-        let staged = self.stage_unbreaking_x_selected_outcome_v1().await?;
-        let outcome = match staged {
-            PendingManualFishingUnbreakingXSelectedOutcomeV1::LandedFish {
-                delivery,
-                progression,
-                durability,
-            } => {
-                let wear = self.preview_unbreaking_x_ordinary_wear_v1()?;
-                let durability = self.unbreaking_x_terminal_durability_receipt_v1(&durability)?;
-                ManualFishingUnbreakingXTerminalOutcomeV1::Fish {
-                    delivery,
-                    progression,
-                    wear,
-                    durability,
-                }
-            }
-            PendingManualFishingUnbreakingXSelectedOutcomeV1::NonFish { staged, durability } => {
-                let wear = self.preview_unbreaking_x_ordinary_wear_v1()?;
-                let durability = self.unbreaking_x_terminal_durability_receipt_v1(&durability)?;
-                ManualFishingUnbreakingXTerminalOutcomeV1::NonFish {
-                    delivery: staged.delivery,
-                    progression: staged.progression,
-                    wear,
-                    durability,
-                }
-            }
-            PendingManualFishingUnbreakingXSelectedOutcomeV1::LineBroken { durability } => {
-                let durability = self.unbreaking_x_terminal_durability_receipt_v1(&durability)?;
-                ManualFishingUnbreakingXTerminalOutcomeV1::LineBroken { durability }
-            }
-            PendingManualFishingUnbreakingXSelectedOutcomeV1::OverCapEscaped { durability } => {
-                let wear = self.preview_unbreaking_x_ordinary_wear_v1()?;
-                let durability = self.unbreaking_x_terminal_durability_receipt_v1(&durability)?;
-                ManualFishingUnbreakingXTerminalOutcomeV1::OverCapEscaped { wear, durability }
-            }
-            PendingManualFishingUnbreakingXSelectedOutcomeV1::DirectBook { staged, durability } => {
-                let wear = self.preview_unbreaking_x_ordinary_wear_v1()?;
-                let durability = self.unbreaking_x_terminal_durability_receipt_v1(&durability)?;
-                ManualFishingUnbreakingXTerminalOutcomeV1::Book {
-                    deliveries: staged.deliveries,
-                    progression: staged.progression,
-                    wear,
-                    durability,
-                }
-            }
-        };
-        let receipt = ManualFishingUnbreakingXTerminalReceiptV1 {
-            receipt_kind: ManualFishingTerminalReceiptKindV1::UnbreakingX,
-            operation_id: self.preflight.operation_id,
-            player_id: self.preflight.player_id,
-            area: self.preflight.area_access.area,
-            outcome,
-        };
-        finalize_manual_fishing_unbreaking_x_v1(&mut self.tx, &receipt).await?;
-        self.tx
-            .commit()
-            .await
-            .map_err(ManualFishingUnbreakingXTerminalError::from)?;
-        Ok(receipt)
-    }
-
-    fn unbreaking_x_terminal_durability_receipt_v1(
-        &self,
-        applied: &AppliedFishingRodDurabilityState,
-    ) -> Result<FishingRodDurabilityMutationReceiptV1, ManualFishingCastOwnerError> {
-        let receipt = self
-            .staged_durability
-            .as_ref()
-            .ok_or(ManualFishingCastOwnerError::UnbreakingXTerminalDurabilityMissing)?;
-        if &receipt.applied != applied {
-            return Err(ManualFishingCastOwnerError::UnbreakingXTerminalDurabilityMismatch);
         }
         Ok(receipt.clone())
     }
