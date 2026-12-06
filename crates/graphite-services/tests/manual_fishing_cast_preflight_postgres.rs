@@ -4132,15 +4132,15 @@ async fn school_bait_only_selected_outcome_uses_pinned_quantity_and_rolls_back()
             }
             (
                 FishingCatchBranch::Fish,
-                PendingManualFishingSchoolBaitSelectedOutcomeV1::OverCapCatchPending {
+                PendingManualFishingSchoolBaitSelectedOutcomeV1::OverCapEscaped {
                     quantity,
-                    line_stage,
+                    durability,
                 },
             ) => {
                 assert!((1..=2).contains(&quantity.quantity.final_fish_count()));
                 assert!(matches!(
-                    line_stage,
-                    ManualFishingUnmodifiedLineStageV1::LineSurvivedOverCapCatchPending { .. }
+                    durability,
+                    AppliedFishingRodDurabilityState::Ordinary { .. }
                 ));
             }
             (

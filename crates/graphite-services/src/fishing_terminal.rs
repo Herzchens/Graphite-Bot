@@ -1136,7 +1136,8 @@ pub(crate) async fn finalize_manual_fishing_school_bait_v1(
     let expected_fish_count = match (&receipt.outcome, receipt.school_quantity) {
         (
             ManualFishingModifierTerminalOutcomeV1::Fish { .. }
-            | ManualFishingModifierTerminalOutcomeV1::LineBroken { .. },
+            | ManualFishingModifierTerminalOutcomeV1::LineBroken { .. }
+            | ManualFishingModifierTerminalOutcomeV1::OverCapEscaped { .. },
             Some(quantity),
         ) => {
             validate_school_quantity_v1(quantity)?;
