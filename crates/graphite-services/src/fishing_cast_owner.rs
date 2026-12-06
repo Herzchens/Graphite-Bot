@@ -13,6 +13,9 @@ use crate::fishing_terminal::{
 use crate::fishing_unmodified_line_stage::{
     resolve_manual_sturdy_bait_line_stage_v1, resolve_manual_unmodified_line_stage_v1,
 };
+use crate::manual_action_cooldown::{
+    ManualActionCooldownError, ManualActionKind, enforce_and_arm_manual_action_cooldown,
+};
 
 use crate::{
     ActionSpeedBonus, ActionSpeedPolicyError, AppliedFishingRodDurabilityState,
@@ -73,6 +76,8 @@ use crate::{
 pub enum ManualFishingCastOwnerError {
     #[error(transparent)]
     Operation(#[from] ManualFishingOperationError),
+    #[error(transparent)]
+    ManualActionCooldown(#[from] ManualActionCooldownError),
     #[error(transparent)]
     StarterTerminal(#[from] ManualFishingStarterBaseTerminalError),
     #[error(transparent)]
@@ -755,11 +760,22 @@ impl PendingManualFishingCastV1<'_> {
     /// survived over-cap Fish) is still enforced by the selected narrow owner; consuming `self`
     /// then drops the uncommitted transaction so all provisional mutations roll back.
     pub async fn commit_supported_terminal_v1(
-        self,
+        mut self,
     ) -> Result<ManualFishingSupportedTerminalReceiptV1, ManualFishingCastOwnerError> {
         let route = self
             .supported_terminal_route_v1()
             .ok_or(ManualFishingCastOwnerError::SupportedTerminalRouteUnavailable)?;
+        // Every supported route uses the unmodified 10.0 s base cooldown; the cooldown is armed in
+        // the same transaction as the terminal outcome so rollback never consumes it.
+        let cooldown = manual_mine_fish_cooldown_policy(&[])?;
+        enforce_and_arm_manual_action_cooldown(
+            &mut self.tx,
+            self.preflight.operation_id,
+            self.preflight.player_id,
+            ManualActionKind::Fish,
+            cooldown.cooldown_millis,
+        )
+        .await?;
         match route {
             ManualFishingSupportedTerminalRouteV1::StarterBase => self
                 .commit_unmodified_starter_base_v1()
