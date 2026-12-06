@@ -37,3 +37,8 @@ tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread", "signal"
 tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.23", features = ["env-filter", "fmt"] }
 uuid = { version = "=1.29.3", features = ["serde", "v7"] }
+
+# serenity 0.12.5 with tokio-tungstenite 0.26, which drops the vulnerable
+# rustls 0.22 and rustls-webpki 0.102. See vendor/README.md.
+[patch.crates-io]
+serenity = { path = "vendor/serenity" }
