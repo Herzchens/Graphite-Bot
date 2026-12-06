@@ -23,8 +23,8 @@ use crate::manual_action_cooldown::{
     ManualActionCooldownError, ManualActionKind, enforce_and_arm_manual_action_cooldown,
 };
 use crate::{
-    ManualFishingComposedTerminalReceiptV1, ManualFishingLoadoutError,
-    preview_manual_composed_fish_capability_v1,
+    ManualFishingComposedTerminalReceiptV1, ManualFishingLoadoutError, ManualFishingMendingError,
+    ManualFishingMendingReceiptV1, preview_manual_composed_fish_capability_v1,
 };
 
 use crate::{
@@ -241,6 +241,8 @@ pub enum ManualFishingCastOwnerError {
     SupportedTerminalRouteUnavailable,
     #[error(transparent)]
     Loadout(#[from] ManualFishingLoadoutError),
+    #[error(transparent)]
+    Mending(#[from] ManualFishingMendingError),
     #[error("composed Fishing commits require a loadout with at least two modifiers")]
     ComposedRequiresMultipleModifiers,
 }
@@ -674,6 +676,7 @@ pub struct PendingManualFishingCastV1<'c> {
     bait: FishingBaitCastSettlementReceipt,
     pre_cap_branch_weights: FishingCatchBranchPreCapWeightsV1,
     staged_durability: Option<FishingRodDurabilityMutationReceiptV1>,
+    staged_mending: Option<ManualFishingMendingReceiptV1>,
 }
 
 impl PendingManualFishingCastV1<'_> {
@@ -4791,6 +4794,7 @@ pub async fn begin_manual_fishing_cast_v1<'c>(
             ordinary_gold_rod_active,
         ),
         staged_durability: None,
+        staged_mending: None,
     })
 }
 

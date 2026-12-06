@@ -821,6 +821,118 @@ async fn composed_pipeline_matches_every_legacy_single_modifier_route() {
 }
 
 #[tokio::test]
+async fn composed_mending_spends_only_newly_earned_aexp_and_restores_whole_durability() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let mut mending_receipts = 0;
+    for round in 0..24 {
+        let nonce = Uuid::now_v7();
+        let actor = positive_snowflake(nonce);
+        let player_id = seed_player(&store, actor).await;
+        set_account_level(&store, player_id, 10).await;
+        let rod_id = seed_ordinary_rod(
+            &store,
+            player_id,
+            nonce,
+            "composed-mending",
+            "WOOD",
+            200,
+            600,
+            false,
+            4,
+            3,
+        )
+        .await;
+        for (enchant, level) in [("MULTICATCH", 10), ("MENDING", 1), ("STRENGTHEN", 10)] {
+            seed_enchant(&store, rod_id, enchant, level).await;
+        }
+        // Prior Activity EXP must never be touched by Mending.
+        sqlx::query("UPDATE player_progression SET activity_xp_points = 1000 WHERE player_id = $1")
+            .bind(player_id)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let key = format!("test:manual-fishing-request:{nonce}:composed-mending-{round}");
+        create_pending_request(&store, actor, &key, FishingArea::River).await;
+
+        let first = commit_supported_manual_fishing_cast_request_v1(
+            store.pool().begin().await.unwrap(),
+            u64::try_from(actor).unwrap(),
+            &key,
+            FishingArea::River,
+        )
+        .await
+        .unwrap();
+        let ManualFishingSupportedTerminalReceiptV1::Composed(receipt) = &first else {
+            panic!("router must select the composed terminal owner");
+        };
+        assert!(receipt.loadout.mending);
+        let points: i64 = sqlx::query_scalar(
+            "SELECT activity_xp_points FROM player_progression WHERE player_id = $1",
+        )
+        .bind(player_id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        let durability: i64 =
+            sqlx::query_scalar("SELECT current_durability FROM item_instances WHERE id = $1")
+                .bind(rod_id)
+                .fetch_one(store.pool())
+                .await
+                .unwrap();
+        match &receipt.outcome {
+            ManualFishingModifierTerminalOutcomeV1::Fish {
+                progression,
+                durability: wear,
+                ..
+            } => {
+                let AppliedFishingRodDurabilityState::Ordinary { preview, .. } = &wear.applied
+                else {
+                    panic!("ordinary rod expected");
+                };
+                let base = progression.base_activity_xp;
+                let missing = i64::from(preview.max_durability - preview.resulting_durability);
+                let expected_restore = missing.min(base / 5);
+                match &receipt.mending {
+                    Some(mending) => {
+                        mending_receipts += 1;
+                        assert_eq!(i64::from(mending.durability_restored), expected_restore);
+                        assert_eq!(mending.aexp_consumed, expected_restore * 5);
+                        assert_eq!(mending.aexp_credited, base - expected_restore * 5);
+                        assert_eq!(points, 1000 + base - mending.aexp_consumed);
+                        assert_eq!(
+                            durability,
+                            i64::from(preview.resulting_durability) + expected_restore
+                        );
+                    }
+                    None => {
+                        assert_eq!(expected_restore, 0);
+                        assert_eq!(points, 1000 + base);
+                        assert_eq!(durability, i64::from(preview.resulting_durability));
+                    }
+                }
+            }
+            ManualFishingModifierTerminalOutcomeV1::LineBroken { .. }
+            | ManualFishingModifierTerminalOutcomeV1::OverCapEscaped { .. } => {
+                assert!(receipt.mending.is_none());
+                assert_eq!(points, 1000);
+            }
+            _ => {
+                if let Some(mending) = &receipt.mending {
+                    mending_receipts += 1;
+                    assert_eq!(points, 1000 + mending.aexp_credited);
+                }
+            }
+        }
+    }
+    assert!(
+        mending_receipts > 0,
+        "24 Multicatch casts must buy durability at least once"
+    );
+}
+
+#[tokio::test]
 async fn supported_terminal_router_keeps_composed_loadout_with_unsupported_enchant_fail_closed() {
     let Some(store) = test_store().await else {
         return;
@@ -843,7 +955,7 @@ async fn supported_terminal_router_keeps_composed_loadout_with_unsupported_encha
     )
     .await;
     seed_enchant(&store, rod_id, "STRENGTHEN", 4).await;
-    seed_enchant(&store, rod_id, "MENDING", 1).await;
+    seed_enchant(&store, rod_id, "LUCK", 3).await;
     let key = format!("test:manual-fishing-request:{nonce}:router-composed-mending");
     let operation = create_pending_request(&store, actor, &key, FishingArea::River).await;
 

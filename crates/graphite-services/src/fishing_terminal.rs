@@ -11,13 +11,13 @@ use crate::{
     FishingDirectBookDeliveryReceiptV1, FishingFishInstanceDeliveryReceiptV1,
     FishingNonFishOutcomeDeliveryReceiptV1, FishingRodDurabilityMutationReceiptV1,
     FishingRodDurabilityResolution, MANUAL_FISHING_RNG_PPM_SCALE, MULTI_TREASURE_MAX_LEVEL,
-    MULTICATCH_MAX_LEVEL, ManualFishingLoadoutV1, ManualFishingMulticatchCountV1,
-    ManualFishingProgressionSettlementReceiptV1, ManualFishingSchoolBaitQuantityV1,
-    ManualFishingSuccessfulProgressionOutcomeV1, ManualFishingUnbreakingXWearPreviewV1,
-    MulticatchCount, SHARP_HOOK_MAX_LEVEL, STRENGTHEN_MAX_LEVEL,
-    direct_fishing_book_pool_membership, direct_fishing_finished_book_level_weight,
-    fishing_bait_item_definition_key, manual_fishing_successful_base_aexp_v1,
-    multicatch_count_policy, resolve_school_bait_quantity,
+    MULTICATCH_MAX_LEVEL, ManualFishingLoadoutV1, ManualFishingMendingReceiptV1,
+    ManualFishingMulticatchCountV1, ManualFishingProgressionSettlementReceiptV1,
+    ManualFishingSchoolBaitQuantityV1, ManualFishingSuccessfulProgressionOutcomeV1,
+    ManualFishingUnbreakingXWearPreviewV1, MulticatchCount, SHARP_HOOK_MAX_LEVEL,
+    STRENGTHEN_MAX_LEVEL, direct_fishing_book_pool_membership,
+    direct_fishing_finished_book_level_weight, fishing_bait_item_definition_key,
+    manual_fishing_successful_base_aexp_v1, multicatch_count_policy, resolve_school_bait_quantity,
 };
 
 const TERMINAL_MUTATION_KEY: &str = "fishing:cast:terminal";
@@ -405,6 +405,10 @@ pub struct ManualFishingComposedTerminalReceiptV1 {
     /// cast ended in an ordinary (non line-break) durability event.
     #[serde(default)]
     pub unbreaking_wear: Option<ManualFishingUnbreakingXWearPreviewV1>,
+    /// Manual Mending I restoration; present only when Mending was equipped, the outcome earned
+    /// Activity EXP and at least one durability point could be bought.
+    #[serde(default)]
+    pub mending: Option<ManualFishingMendingReceiptV1>,
     pub outcome: ManualFishingModifierTerminalOutcomeV1,
 }
 
@@ -1181,7 +1185,67 @@ pub(crate) async fn finalize_manual_fishing_composed_v1(
         },
         loadout.unbreaking_x,
     )?;
+    validate_composed_mending_v1(receipt)?;
     persist_modifier_terminal_v1(tx, receipt.operation_id, receipt.player_id, receipt).await
+}
+
+fn validate_composed_mending_v1(
+    receipt: &ManualFishingComposedTerminalReceiptV1,
+) -> Result<(), ManualFishingModifierTerminalError> {
+    let mismatch = || ManualFishingModifierTerminalError::ChildIntegrityMismatch;
+    let Some(mending) = &receipt.mending else {
+        return Ok(());
+    };
+    // Mending only exists when equipped and only on outcomes that earned Activity EXP.
+    let (progression, durability) = match &receipt.outcome {
+        ManualFishingModifierTerminalOutcomeV1::Fish {
+            progression,
+            durability,
+            ..
+        }
+        | ManualFishingModifierTerminalOutcomeV1::NonFish {
+            progression,
+            durability,
+            ..
+        }
+        | ManualFishingModifierTerminalOutcomeV1::Book {
+            progression,
+            durability,
+            ..
+        } => (progression, durability),
+        _ => return Err(mismatch()),
+    };
+    let AppliedFishingRodDurabilityState::Ordinary {
+        item_instance_id,
+        preview,
+        ..
+    } = &durability.applied
+    else {
+        return Err(mismatch());
+    };
+    let restored = i64::from(mending.durability_restored);
+    if !receipt.loadout.mending
+        || mending.operation_id != receipt.operation_id
+        || mending.player_id != receipt.player_id
+        || mending.item_instance_id != *item_instance_id
+        || mending.newly_earned_aexp != progression.base_activity_xp
+        || restored == 0
+        || mending.aexp_consumed != restored * crate::MENDING_MANUAL_AEXP_PER_DURABILITY
+        || mending.aexp_consumed > mending.newly_earned_aexp
+        || mending.aexp_credited != mending.newly_earned_aexp - mending.aexp_consumed
+        || preview.resulting_durability == 0
+        || mending.durability_before != preview.resulting_durability
+        || mending.max_durability != preview.max_durability
+        || mending.durability_after != mending.durability_before + mending.durability_restored
+        || mending.durability_after > mending.max_durability
+        || mending.aexp_spend.operation_id != receipt.operation_id
+        || mending.aexp_spend.player_id != receipt.player_id
+        || mending.aexp_spend.kind != graphite_progression::ActivityXpMutationKind::Spend
+        || mending.aexp_spend.amount != mending.aexp_consumed
+    {
+        return Err(mismatch());
+    }
+    Ok(())
 }
 
 fn validate_composed_bait_settlement_v1(

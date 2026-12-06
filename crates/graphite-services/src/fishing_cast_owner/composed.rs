@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::ManualFishingLoadoutV1;
+use crate::fishing_mending::apply_manual_fishing_mending_v1;
 use crate::fishing_terminal::finalize_manual_fishing_composed_v1;
 use crate::fishing_unmodified_line_stage::resolve_manual_composed_line_stage_v1;
 
@@ -182,6 +183,28 @@ impl PendingManualFishingCastV1<'_> {
         Ok(applied)
     }
 
+    /// Manual Mending I runs after the cast's wear event and Activity EXP grant, and only for
+    /// outcomes that earned Activity EXP.
+    async fn stage_composed_mending_v1(
+        &mut self,
+        loadout: ManualFishingLoadoutV1,
+        durability: &AppliedFishingRodDurabilityState,
+        newly_earned_aexp: i64,
+    ) -> Result<(), ManualFishingCastOwnerError> {
+        if !loadout.mending || self.staged_mending.is_some() {
+            return Ok(());
+        }
+        self.staged_mending = apply_manual_fishing_mending_v1(
+            &mut self.tx,
+            self.preflight.operation_id,
+            self.preflight.player_id,
+            durability,
+            newly_earned_aexp,
+        )
+        .await?;
+        Ok(())
+    }
+
     async fn stage_composed_landed_fish_v1(
         &mut self,
         loadout: ManualFishingLoadoutV1,
@@ -209,6 +232,8 @@ impl PendingManualFishingCastV1<'_> {
         .await?;
         let durability = self
             .stage_composed_rod_durability_v1(loadout, false)
+            .await?;
+        self.stage_composed_mending_v1(loadout, &durability, progression.base_activity_xp)
             .await?;
         Ok(PendingManualFishingComposedSelectedOutcomeV1::LandedFish {
             multicatch_count: plan.multicatch_count,
@@ -283,6 +308,12 @@ impl PendingManualFishingCastV1<'_> {
                         let durability = self
                             .stage_composed_rod_durability_v1(loadout, false)
                             .await?;
+                        self.stage_composed_mending_v1(
+                            loadout,
+                            &durability,
+                            staged.progression.base_activity_xp,
+                        )
+                        .await?;
                         Ok(PendingManualFishingComposedSelectedOutcomeV1::NonFish {
                             staged,
                             durability,
@@ -309,6 +340,12 @@ impl PendingManualFishingCastV1<'_> {
                         let durability = self
                             .stage_composed_rod_durability_v1(loadout, false)
                             .await?;
+                        self.stage_composed_mending_v1(
+                            loadout,
+                            &durability,
+                            staged.progression.base_activity_xp,
+                        )
+                        .await?;
                         Ok(PendingManualFishingComposedSelectedOutcomeV1::DirectBook {
                             staged,
                             durability,
@@ -410,6 +447,7 @@ impl PendingManualFishingCastV1<'_> {
             multicatch_count,
             school_quantity,
             unbreaking_wear,
+            mending: self.staged_mending.take(),
             outcome,
         };
         finalize_manual_fishing_composed_v1(&mut self.tx, &receipt).await?;

@@ -33,6 +33,7 @@ mod fishing_gold_rod;
 mod fishing_limits;
 mod fishing_loadout;
 mod fishing_luck_sea_x;
+mod fishing_mending;
 mod fishing_multi_treasure;
 mod fishing_multicatch;
 mod fishing_multicatch_roll;
@@ -284,6 +285,7 @@ pub use fishing_luck_sea_x::{
     ManualFishingLuckOfSeaXError, preview_luck_of_sea_x_branch_weight_v1,
     preview_luck_of_sea_x_species_weight_v1,
 };
+pub use fishing_mending::{ManualFishingMendingError, ManualFishingMendingReceiptV1};
 pub use fishing_multi_treasure::{
     MULTI_TREASURE_MAX_ITEMS, MULTI_TREASURE_MAX_LEVEL, MULTI_TREASURE_PROBABILITY_BASIS_POINTS,
     MULTI_TREASURE_PROBABILITY_SCALE_PPM, MultiTreasureCount, MultiTreasureCountPolicy,

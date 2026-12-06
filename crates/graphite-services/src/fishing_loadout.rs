@@ -25,6 +25,9 @@ pub struct ManualFishingLoadoutV1 {
     pub multicatch: Option<u8>,
     pub multi_treasure: Option<u8>,
     pub bait_rack: Option<u8>,
+    /// Mending I (manual restoration from newly earned Activity EXP).
+    #[serde(default)]
+    pub mending: bool,
     pub sturdy_bait: bool,
     pub school_bait: bool,
 }
@@ -98,6 +101,12 @@ impl ManualFishingLoadoutV1 {
                     level_x()?;
                     loadout.treasure_x = true;
                 }
+                CanonicalEnchant::Mending => {
+                    ranged(canonical_enchant_max_resulting_level(
+                        CanonicalEnchant::Mending,
+                    ))?;
+                    loadout.mending = true;
+                }
                 CanonicalEnchant::Unbreaking => {
                     level_x()?;
                     loadout.unbreaking_x = true;
@@ -135,6 +144,7 @@ impl ManualFishingLoadoutV1 {
             + u8::from(self.multicatch.is_some())
             + u8::from(self.multi_treasure.is_some())
             + u8::from(self.bait_rack.is_some())
+            + u8::from(self.mending)
             + u8::from(self.sturdy_bait)
             + u8::from(self.school_bait)
     }
@@ -191,6 +201,12 @@ impl ManualFishingLoadoutV1 {
             push(
                 CanonicalEnchant::FishingRodTreasure,
                 x(CanonicalEnchant::FishingRodTreasure),
+            );
+        }
+        if self.mending {
+            push(
+                CanonicalEnchant::Mending,
+                canonical_enchant_max_resulting_level(CanonicalEnchant::Mending),
             );
         }
         if self.unbreaking_x {
