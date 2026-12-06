@@ -261,7 +261,7 @@ async fn supported_terminal_router_derives_strengthen_level_from_locked_rod() {
 }
 
 #[tokio::test]
-async fn supported_terminal_router_keeps_lure_x_fail_closed_and_rolls_back_preflight() {
+async fn supported_terminal_router_keeps_lure_below_x_fail_closed_and_rolls_back_preflight() {
     let Some(store) = test_store().await else {
         return;
     };
@@ -273,7 +273,7 @@ async fn supported_terminal_router_keeps_lure_x_fail_closed_and_rolls_back_prefl
         &store,
         player_id,
         nonce,
-        "router-lure-x",
+        "router-lure-ix",
         "WOOD",
         200,
         600,
@@ -282,8 +282,8 @@ async fn supported_terminal_router_keeps_lure_x_fail_closed_and_rolls_back_prefl
         3,
     )
     .await;
-    seed_enchant(&store, rod_id, "LURE", 10).await;
-    let key = format!("test:manual-fishing-request:{nonce}:router-lure-x");
+    seed_enchant(&store, rod_id, "LURE", 9).await;
+    let key = format!("test:manual-fishing-request:{nonce}:router-lure-ix");
 
     let operation = {
         let mut tx = store.pool().begin().await.unwrap();
@@ -334,6 +334,82 @@ async fn supported_terminal_router_keeps_lure_x_fail_closed_and_rolls_back_prefl
         .unwrap(),
         0
     );
+}
+
+#[tokio::test]
+async fn supported_terminal_router_commits_lure_x_with_exact_cooldown_and_replays() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let nonce = Uuid::now_v7();
+    let actor = positive_snowflake(nonce);
+    let player_id = seed_player(&store, actor).await;
+    set_account_level(&store, player_id, 10).await;
+    let rod_id = seed_ordinary_rod(
+        &store,
+        player_id,
+        nonce,
+        "router-lure-x-commit",
+        "WOOD",
+        200,
+        600,
+        false,
+        4,
+        3,
+    )
+    .await;
+    seed_enchant(&store, rod_id, "LURE", 10).await;
+    let key = format!("test:manual-fishing-request:{nonce}:router-lure-x-commit");
+    let operation = {
+        let mut tx = store.pool().begin().await.unwrap();
+        let operation = graphite_services::lock_or_create_manual_fishing_operation_v1(
+            &mut tx,
+            u64::try_from(actor).unwrap(),
+            &key,
+            FishingArea::River,
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        operation
+    };
+
+    let first = commit_supported_manual_fishing_cast_request_v1(
+        store.pool().begin().await.unwrap(),
+        u64::try_from(actor).unwrap(),
+        &key,
+        FishingArea::River,
+    )
+    .await
+    .unwrap();
+    assert_eq!(first.route(), ManualFishingSupportedTerminalRouteV1::LureX);
+    let ManualFishingSupportedTerminalReceiptV1::LureX(receipt) = &first else {
+        panic!("router must select the Lure X terminal owner");
+    };
+    assert_eq!(receipt.cooldown_millis, 8_696);
+    assert_eq!(
+        operation_state(&store, operation.operation_id).await,
+        "COMMITTED"
+    );
+    let remaining_ms: i64 = sqlx::query_scalar(
+        "SELECT CEIL(EXTRACT(EPOCH FROM (ready_at - now())) * 1000)::BIGINT FROM player_manual_action_cooldowns WHERE player_id = $1 AND action = 'FISH'",
+    )
+    .bind(player_id)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert!(remaining_ms > 0 && remaining_ms <= 8_696);
+
+    let replay = commit_supported_manual_fishing_cast_request_v1(
+        store.pool().begin().await.unwrap(),
+        u64::try_from(actor).unwrap(),
+        &key,
+        FishingArea::River,
+    )
+    .await
+    .unwrap();
+    assert_eq!(replay, first);
+    assert_terminal_once(&store, operation.operation_id).await;
 }
 
 #[tokio::test]
@@ -5288,10 +5364,8 @@ async fn lure_x_uses_shared_speed_bucket_without_changing_baseline_catch_semanti
         PendingManualFishingLureXSelectedOutcomeV1::LandedFish { cooldown, .. }
         | PendingManualFishingLureXSelectedOutcomeV1::NonFish { cooldown, .. }
         | PendingManualFishingLureXSelectedOutcomeV1::LineBroken { cooldown, .. }
-        | PendingManualFishingLureXSelectedOutcomeV1::OverCapCatchPending { cooldown, .. }
-        | PendingManualFishingLureXSelectedOutcomeV1::DirectBookPending { cooldown, .. } => {
-            cooldown
-        }
+        | PendingManualFishingLureXSelectedOutcomeV1::OverCapEscaped { cooldown, .. }
+        | PendingManualFishingLureXSelectedOutcomeV1::DirectBook { cooldown, .. } => cooldown,
     };
     assert_eq!(staged_cooldown, cooldown);
 

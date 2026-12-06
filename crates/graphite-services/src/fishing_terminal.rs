@@ -58,6 +58,7 @@ pub enum ManualFishingTerminalReceiptKindV1 {
     SharpHook,
     TreasureX,
     BaitRack,
+    LureX,
     Multicatch,
     MultiTreasure,
     SturdyBait,
@@ -327,6 +328,17 @@ pub struct ManualFishingBaitRackTerminalReceiptV1 {
     pub player_id: Uuid,
     pub area: FishingArea,
     pub bait_rack_level: u8,
+    pub outcome: ManualFishingModifierTerminalOutcomeV1,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ManualFishingLureXTerminalReceiptV1 {
+    pub receipt_kind: ManualFishingTerminalReceiptKindV1,
+    pub operation_id: Uuid,
+    pub player_id: Uuid,
+    pub area: FishingArea,
+    /// Exact manual cooldown (ms) armed by this cast through the shared action-speed policy.
+    pub cooldown_millis: u32,
     pub outcome: ManualFishingModifierTerminalOutcomeV1,
 }
 
@@ -1029,6 +1041,24 @@ fn validate_treasure_x_child_integrity(
         }
     }
     Ok(())
+}
+
+pub(crate) async fn finalize_manual_fishing_lure_x_v1(
+    tx: &mut Transaction<'_, Postgres>,
+    receipt: &ManualFishingLureXTerminalReceiptV1,
+) -> Result<(), ManualFishingModifierTerminalError> {
+    if !(7_500..10_000).contains(&receipt.cooldown_millis) {
+        return Err(ManualFishingModifierTerminalError::InvalidModifierProvenance);
+    }
+    validate_modifier_outcome_v1(
+        receipt.operation_id,
+        receipt.player_id,
+        receipt.area,
+        &receipt.outcome,
+        Some(1),
+        Some(1),
+    )?;
+    persist_modifier_terminal_v1(tx, receipt.operation_id, receipt.player_id, receipt).await
 }
 
 pub(crate) async fn finalize_manual_fishing_bait_rack_v1(

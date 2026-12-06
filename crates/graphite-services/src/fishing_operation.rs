@@ -7,12 +7,12 @@ use uuid::Uuid;
 
 use crate::{
     FishingArea, MANUAL_FISHING_OPERATION_KIND, MANUAL_FISHING_OPERATION_POLICY_VERSION,
-    ManualFishingBaitRackTerminalReceiptV1, ManualFishingMultiTreasureTerminalReceiptV1,
-    ManualFishingMulticatchTerminalReceiptV1, ManualFishingSchoolBaitTerminalReceiptV1,
-    ManualFishingSharpHookTerminalReceiptV1, ManualFishingStarterBaseTerminalReceiptV1,
-    ManualFishingStrengthenTerminalReceiptV1, ManualFishingSturdyBaitTerminalReceiptV1,
-    ManualFishingTreasureXTerminalReceiptV1, ManualFishingUnbreakingXTerminalReceiptV1,
-    ManualFishingUnmodifiedOrdinaryTerminalReceiptV1,
+    ManualFishingBaitRackTerminalReceiptV1, ManualFishingLureXTerminalReceiptV1,
+    ManualFishingMultiTreasureTerminalReceiptV1, ManualFishingMulticatchTerminalReceiptV1,
+    ManualFishingSchoolBaitTerminalReceiptV1, ManualFishingSharpHookTerminalReceiptV1,
+    ManualFishingStarterBaseTerminalReceiptV1, ManualFishingStrengthenTerminalReceiptV1,
+    ManualFishingSturdyBaitTerminalReceiptV1, ManualFishingTreasureXTerminalReceiptV1,
+    ManualFishingUnbreakingXTerminalReceiptV1, ManualFishingUnmodifiedOrdinaryTerminalReceiptV1,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -31,6 +31,7 @@ pub enum ManualFishingOperationResolutionV1 {
     CommittedSharpHook(Box<ManualFishingSharpHookTerminalReceiptV1>),
     CommittedTreasureX(Box<ManualFishingTreasureXTerminalReceiptV1>),
     CommittedBaitRack(Box<ManualFishingBaitRackTerminalReceiptV1>),
+    CommittedLureX(Box<ManualFishingLureXTerminalReceiptV1>),
     CommittedMulticatch(Box<ManualFishingMulticatchTerminalReceiptV1>),
     CommittedMultiTreasure(Box<ManualFishingMultiTreasureTerminalReceiptV1>),
     CommittedSturdyBait(Box<ManualFishingSturdyBaitTerminalReceiptV1>),
@@ -143,6 +144,7 @@ pub async fn lock_or_create_manual_fishing_operation_v1(
         | ManualFishingOperationResolutionV1::CommittedSharpHook(_)
         | ManualFishingOperationResolutionV1::CommittedTreasureX(_)
         | ManualFishingOperationResolutionV1::CommittedBaitRack(_)
+        | ManualFishingOperationResolutionV1::CommittedLureX(_)
         | ManualFishingOperationResolutionV1::CommittedMulticatch(_)
         | ManualFishingOperationResolutionV1::CommittedMultiTreasure(_)
         | ManualFishingOperationResolutionV1::CommittedSturdyBait(_)
@@ -274,6 +276,21 @@ async fn validate_existing_operation(
                         return Err(ManualFishingOperationError::StoredOperationIntegrityMismatch);
                     }
                     Ok(ManualFishingOperationResolutionV1::CommittedBaitRack(
+                        Box::new(receipt),
+                    ))
+                }
+                "LURE_X" => {
+                    let receipt: ManualFishingLureXTerminalReceiptV1 =
+                        serde_json::from_value(value).map_err(|error| {
+                            ManualFishingOperationError::InvalidOperationResult(Box::new(error))
+                        })?;
+                    if receipt.operation_id != operation_id
+                        || stored_player_id != Some(receipt.player_id)
+                        || receipt.area != area
+                    {
+                        return Err(ManualFishingOperationError::StoredOperationIntegrityMismatch);
+                    }
+                    Ok(ManualFishingOperationResolutionV1::CommittedLureX(
                         Box::new(receipt),
                     ))
                 }
