@@ -1,6 +1,7 @@
 use graphite_services::{
-    UpgradeOutcomePolicyError, preview_sparkling_upgrade_success,
-    preview_stabilize_downgrade_prevention, upgrade_base_outcome_policy,
+    ProtectionOrbTier, UpgradeOutcomePolicyError, compose_downgrade_after_prevention,
+    preview_sparkling_upgrade_success, preview_stabilize_downgrade_prevention,
+    upgrade_base_outcome_policy,
 };
 
 #[test]
@@ -61,19 +62,32 @@ fn public_api_applies_relative_sparkling_and_separate_stabilize_components() {
 }
 
 #[test]
-fn public_api_fails_closed_beyond_probability_table_without_claiming_a_level_cap() {
+fn public_api_extends_beyond_twenty_without_a_level_cap_and_composes_orb_then_stabilize() {
+    let p21 = upgrade_base_outcome_policy(21).unwrap();
     assert_eq!(
-        upgrade_base_outcome_policy(21),
-        Err(UpgradeOutcomePolicyError::ProbabilityTableUndefined {
-            target_level: 21,
-            max_frozen: 20,
-        })
+        (p21.success.numerator(), p21.success.denominator()),
+        (1, 40_000)
     );
     assert_eq!(
-        preview_sparkling_upgrade_success(50, 10),
-        Err(UpgradeOutcomePolicyError::ProbabilityTableUndefined {
-            target_level: 50,
-            max_frozen: 20,
-        })
+        (
+            p21.downgrade_if_failure.numerator(),
+            p21.downgrade_if_failure.denominator()
+        ),
+        (21, 100)
     );
+    let sparkling = preview_sparkling_upgrade_success(50, 10).unwrap();
+    assert_eq!(sparkling.relative_success_bonus_percent, 50);
+    assert_eq!(
+        upgrade_base_outcome_policy(u64::MAX),
+        Err(UpgradeOutcomePolicyError::ArithmeticOverflow)
+    );
+
+    let reduced = compose_downgrade_after_prevention(
+        p21.downgrade_if_failure,
+        Some(ProtectionOrbTier::Medium),
+        10,
+    )
+    .unwrap();
+    // 0.21 * 0.6 * 0.3 = 0.0378
+    assert_eq!((reduced.numerator(), reduced.denominator()), (189, 5_000));
 }

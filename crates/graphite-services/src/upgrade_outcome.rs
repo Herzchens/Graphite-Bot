@@ -2,6 +2,9 @@ use serde::Serialize;
 use thiserror::Error;
 
 const MAX_FROZEN_TARGET_LEVEL: u64 = 20;
+const CONTINUATION_DOWNGRADE_BASE_PERCENT: u64 = 18;
+const CONTINUATION_DOWNGRADE_PERCENT_PER_LEVEL: u64 = 3;
+const CONTINUATION_DOWNGRADE_CAP_PERCENT: u64 = 50;
 const MAX_EFFECTIVE_SPECIAL_ENCHANT_LEVEL: u8 = 10;
 const SPARKLING_RELATIVE_SUCCESS_PERCENT_PER_LEVEL: u8 = 5;
 const STABILIZE_PREVENTION_PERCENT_PER_LEVEL: u8 = 7;
@@ -64,25 +67,22 @@ pub struct UpgradeStabilizePreview {
 pub enum UpgradeOutcomePolicyError {
     #[error("+N target level must be at least +1")]
     TargetLevelZero,
-    #[error(
-        "the frozen +N success/downgrade probability table ends at +{max_frozen}; target +{target_level} remains conceptually valid but has no authoritative probability row"
-    )]
-    ProbabilityTableUndefined { target_level: u64, max_frozen: u64 },
     #[error("+N outcome probability arithmetic exceeded supported integer bounds")]
     ArithmeticOverflow,
 }
 
-/// Returns the frozen base success and conditional downgrade-on-failure policy for target +1..+20.
+/// Returns the base success and conditional downgrade-on-failure policy for any target +N >= 1.
 ///
-/// The active specification defines unlimited conceptual +N progression but freezes numeric
-/// success/downgrade rows only through +20. Therefore +21 and above fail closed here rather than
-/// inheriting +20, extrapolating a curve, or becoming an accidental gameplay hard cap.
+/// Targets +1..+20 use the frozen table. Targets above +20 use the owner-approved continuation
+/// (k = N - 20): `success = 1 / (20000 * 2^k)` and
+/// `downgrade_if_failure = min(50%, 18% + 3pp * k)`. Success halves per level, downgrade risk
+/// grows linearly to a 50% cap, and there is no gameplay level cap; only exact `u128` arithmetic
+/// bounds the result (fail closed with `ArithmeticOverflow`, never wrapping).
 ///
 /// `downgrade_if_failure` is conditional on the attempt already failing. The success and downgrade
 /// parameters are separately frozen inputs; generic failure never destroys the equipment, and a
-/// triggered downgrade removes exactly one +N level. Protection Orb resolves before Stabilize, but
-/// its numeric prevention effect is not frozen by the active source and is intentionally absent from
-/// this policy.
+/// triggered downgrade removes exactly one +N level. Protection Orb resolves before Stabilize; see
+/// [`compose_downgrade_after_prevention`].
 pub fn upgrade_base_outcome_policy(
     target_level: u64,
 ) -> Result<UpgradeBaseOutcomePolicy, UpgradeOutcomePolicyError> {
@@ -90,10 +90,7 @@ pub fn upgrade_base_outcome_policy(
         return Err(UpgradeOutcomePolicyError::TargetLevelZero);
     }
     if target_level > MAX_FROZEN_TARGET_LEVEL {
-        return Err(UpgradeOutcomePolicyError::ProbabilityTableUndefined {
-            target_level,
-            max_frozen: MAX_FROZEN_TARGET_LEVEL,
-        });
+        return continuation_policy(target_level);
     }
 
     let (success, downgrade_if_failure) = match target_level {
@@ -129,6 +126,76 @@ pub fn upgrade_base_outcome_policy(
         success_and_downgrade_parameters_are_independent: true,
         protection_orb_resolves_before_stabilize: true,
     })
+}
+
+fn continuation_policy(
+    target_level: u64,
+) -> Result<UpgradeBaseOutcomePolicy, UpgradeOutcomePolicyError> {
+    let k = target_level - MAX_FROZEN_TARGET_LEVEL;
+    let exponent = u32::try_from(k).map_err(|_| UpgradeOutcomePolicyError::ArithmeticOverflow)?;
+    let denominator = 2_u128
+        .checked_pow(exponent)
+        .and_then(|power| power.checked_mul(20_000))
+        .ok_or(UpgradeOutcomePolicyError::ArithmeticOverflow)?;
+    let downgrade_percent = k
+        .checked_mul(CONTINUATION_DOWNGRADE_PERCENT_PER_LEVEL)
+        .and_then(|value| value.checked_add(CONTINUATION_DOWNGRADE_BASE_PERCENT))
+        .map_or(CONTINUATION_DOWNGRADE_CAP_PERCENT, |value| {
+            value.min(CONTINUATION_DOWNGRADE_CAP_PERCENT)
+        });
+
+    Ok(UpgradeBaseOutcomePolicy {
+        target_level,
+        success: probability(1, denominator),
+        downgrade_if_failure: probability(u128::from(downgrade_percent), 100),
+        failure_destroys_equipment: false,
+        downgrade_levels_on_trigger: 1,
+        success_and_downgrade_parameters_are_independent: true,
+        protection_orb_resolves_before_stabilize: true,
+    })
+}
+
+/// Protection Orb tiers (owner-approved prevention values; item price/source is not yet defined).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub enum ProtectionOrbTier {
+    Low,
+    Medium,
+    High,
+}
+
+impl ProtectionOrbTier {
+    pub const fn downgrade_prevention_percent(self) -> u8 {
+        match self {
+            Self::Low => 20,
+            Self::Medium => 40,
+            Self::High => 60,
+        }
+    }
+}
+
+/// Composes the conditional downgrade probability after Protection Orb, then Stabilize:
+/// `d_eff = d * (1 - orb) * (1 - stabilize)`. Each prevention is an independent relative reduction;
+/// Protection Orb resolves first. Returns an exact reduced rational.
+pub fn compose_downgrade_after_prevention(
+    base_downgrade_if_failure: UpgradeProbability,
+    orb: Option<ProtectionOrbTier>,
+    stabilize_level: u64,
+) -> Result<UpgradeProbability, UpgradeOutcomePolicyError> {
+    let orb_keep = 100 - orb.map_or(0, |tier| u128::from(tier.downgrade_prevention_percent()));
+    let stabilize_keep = 100
+        - u128::from(
+            capped_effective_level(stabilize_level) * STABILIZE_PREVENTION_PERCENT_PER_LEVEL,
+        );
+    let numerator = base_downgrade_if_failure
+        .numerator
+        .checked_mul(orb_keep)
+        .and_then(|value| value.checked_mul(stabilize_keep))
+        .ok_or(UpgradeOutcomePolicyError::ArithmeticOverflow)?;
+    let denominator = base_downgrade_if_failure
+        .denominator
+        .checked_mul(10_000)
+        .ok_or(UpgradeOutcomePolicyError::ArithmeticOverflow)?;
+    Ok(probability(numerator, denominator))
 }
 
 /// Applies only Sparkling's frozen relative success modifier to a frozen +N target row.
@@ -282,20 +349,77 @@ mod tests {
     }
 
     #[test]
-    fn probability_table_boundary_fails_closed_without_becoming_a_gameplay_cap() {
+    fn continuation_beyond_twenty_matches_approved_curve() {
+        let p21 = upgrade_base_outcome_policy(21).unwrap();
+        assert_eq!(p21.success, probability(1, 40_000));
+        assert_eq!(p21.downgrade_if_failure, probability(21, 100));
+        let p25 = upgrade_base_outcome_policy(25).unwrap();
+        assert_eq!(p25.success, probability(1, 640_000));
+        assert_eq!(p25.downgrade_if_failure, probability(33, 100));
+        let p30 = upgrade_base_outcome_policy(30).unwrap();
+        assert_eq!(p30.downgrade_if_failure, probability(12, 25));
+        for level in [31, 40, 100] {
+            assert_eq!(
+                upgrade_base_outcome_policy(level)
+                    .unwrap()
+                    .downgrade_if_failure,
+                probability(1, 2)
+            );
+        }
+        assert!(!p21.failure_destroys_equipment);
+    }
+
+    #[test]
+    fn continuation_is_strictly_harder_and_fails_closed_on_overflow() {
+        let mut previous = upgrade_base_outcome_policy(20).unwrap().success.denominator;
+        for level in 21..=133 {
+            let current = upgrade_base_outcome_policy(level)
+                .unwrap()
+                .success
+                .denominator;
+            assert_eq!(current, previous * 2);
+            previous = current;
+        }
+        for level in [134, 1_000, u64::MAX] {
+            assert_eq!(
+                upgrade_base_outcome_policy(level),
+                Err(UpgradeOutcomePolicyError::ArithmeticOverflow)
+            );
+        }
         assert_eq!(
             upgrade_base_outcome_policy(0),
             Err(UpgradeOutcomePolicyError::TargetLevelZero)
         );
-        for target_level in [21, 50, u64::MAX] {
-            assert_eq!(
-                upgrade_base_outcome_policy(target_level),
-                Err(UpgradeOutcomePolicyError::ProbabilityTableUndefined {
-                    target_level,
-                    max_frozen: 20,
-                })
-            );
-        }
+    }
+
+    #[test]
+    fn protection_orb_composes_before_stabilize_as_relative_reductions() {
+        let base = upgrade_base_outcome_policy(20)
+            .unwrap()
+            .downgrade_if_failure;
+        assert_eq!(
+            compose_downgrade_after_prevention(base, None, 0).unwrap(),
+            base
+        );
+        assert_eq!(
+            compose_downgrade_after_prevention(base, Some(ProtectionOrbTier::High), 0).unwrap(),
+            probability(18 * 40, 10_000)
+        );
+        // 0.18 * 0.4 * 0.3 = 0.0216
+        assert_eq!(
+            compose_downgrade_after_prevention(base, Some(ProtectionOrbTier::High), 10).unwrap(),
+            probability(216, 10_000)
+        );
+        assert_eq!(
+            compose_downgrade_after_prevention(base, Some(ProtectionOrbTier::Low), 99).unwrap(),
+            probability(18 * 80 * 30, 1_000_000)
+        );
+        let zero = upgrade_base_outcome_policy(5).unwrap().downgrade_if_failure;
+        assert!(
+            compose_downgrade_after_prevention(zero, Some(ProtectionOrbTier::High), 10)
+                .unwrap()
+                .is_zero()
+        );
     }
 
     #[test]

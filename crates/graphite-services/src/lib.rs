@@ -564,9 +564,10 @@ pub use upgrade_cost::{
     preview_upgrade_attempt_resource_cost,
 };
 pub use upgrade_outcome::{
-    UpgradeBaseOutcomePolicy, UpgradeOutcomePolicyError, UpgradeProbability,
-    UpgradeSparklingPreview, UpgradeStabilizePreview, preview_sparkling_upgrade_success,
-    preview_stabilize_downgrade_prevention, upgrade_base_outcome_policy,
+    ProtectionOrbTier, UpgradeBaseOutcomePolicy, UpgradeOutcomePolicyError, UpgradeProbability,
+    UpgradeSparklingPreview, UpgradeStabilizePreview, compose_downgrade_after_prevention,
+    preview_sparkling_upgrade_success, preview_stabilize_downgrade_prevention,
+    upgrade_base_outcome_policy,
 };
 pub use upgrade_state_writer::{
     AppliedUpgradeLevelTransition, ResolvedUpgradeLevelTransition, UpgradeLevelStateWriterError,
