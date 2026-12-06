@@ -1553,7 +1553,8 @@ async fn request_owned_multi_treasure_direct_books_commit_independent_items_and_
     assert!(deliveries.len() > 1);
     assert_eq!(
         progression.base_activity_xp,
-        i64::try_from(deliveries.len()).unwrap() * 5
+        (i64::try_from(deliveries.len()).unwrap() * 5)
+            .min(graphite_services::MANUAL_FISHING_BASE_MULTI_TREASURE_AEXP_CAP)
     );
     for (slot, delivery) in deliveries.iter().enumerate() {
         assert_eq!(usize::from(delivery.candidate.treasure_slot), slot);
