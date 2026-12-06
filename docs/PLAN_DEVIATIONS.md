@@ -3590,3 +3590,23 @@ fuel) and timing (after successful settlement) remain the frozen constraints of 
 `draw < chance` (exclusive, as the other PPM rolls), rejecting out-of-range draws without partial
 results. The per-unit RNG domain/order and the Repair settlement that consumes the count are not
 implemented, so Repair stays unexposed.
+
+## Smelting player-selected fuel priority (owner decision 2026-12-06)
+
+**Decision — owner-approved**
+
+The player chooses the order in which fuel kinds are consumed for ordinary Smelting.
+
+**Implementation**
+
+`plan_priority_fuel_smelting` is a read-only checked-integer reservation planner. Kinds are consumed
+strictly in the supplied order, only while heat is still missing and never beyond availability; each
+whole item contributes its fixed heat (Coal 16, Wood Log 3 half-units, 2 half-units per smelt). A
+single-entry list equals `preview_single_fuel_smelting` (property-tested). Empty lists, duplicate
+kinds, negative availability and insufficient input fail closed.
+
+**Not decided here**
+
+Mixed-fuel Stop/return settlement and residual-heat handling across kinds have no approved rule, so
+no such function exists; Smelting remains unexposed until its terminal owner and Hard Freeze history
+are specified.
