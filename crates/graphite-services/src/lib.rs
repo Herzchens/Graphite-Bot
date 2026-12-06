@@ -30,6 +30,7 @@ mod fishing_droptable;
 mod fishing_fish_candidate;
 mod fishing_fish_delivery;
 mod fishing_gold_rod;
+mod fishing_leveled_kernels;
 mod fishing_limits;
 mod fishing_loadout;
 mod fishing_luck_sea_x;
@@ -262,7 +263,7 @@ pub use fishing_droptable::{
 };
 pub use fishing_fish_candidate::{
     BASE_FISH_VARIANT_WEIGHT_SCALE_V1, ManualFishingUnmodifiedFishCandidateError,
-    preview_manual_fishing_unmodified_fish_candidate_v1,
+    preview_manual_fishing_fish_candidate_v2, preview_manual_fishing_unmodified_fish_candidate_v1,
 };
 pub use fishing_fish_delivery::{
     FISHING_FISH_ITEM_DEFINITION_VERSION, FishingClaimedCatchV1, FishingFishDeliveryLocation,
@@ -277,6 +278,11 @@ pub use fishing_gold_rod::{
     GoldFishingRodSideGradePolicy, GoldFishingRodSpeciesWeightPreview,
     gold_fishing_rod_side_grade_policy, preview_gold_fishing_rod_catch_branch_weight,
     preview_gold_fishing_rod_species_weight,
+};
+pub use fishing_leveled_kernels::{
+    ManualFishingLeveledKernelError, manual_fishing_leveled_branch_weights_v2,
+    manual_fishing_leveled_cooldown_v2, manual_fishing_leveled_species_weights_v2,
+    resolve_manual_fishing_leveled_branch_v2, resolve_manual_fishing_unbreaking_wear_v2,
 };
 pub use fishing_limits::MAX_FISH_PER_CAST;
 pub use fishing_loadout::{ManualFishingLoadoutError, ManualFishingLoadoutV1};

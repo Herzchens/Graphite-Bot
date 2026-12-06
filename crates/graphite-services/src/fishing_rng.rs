@@ -49,6 +49,15 @@ pub struct ManualFishingRngContext {
 }
 
 impl ManualFishingRngContext {
+    /// Deterministic context for unit tests that compare pure kernels across many pinned roots.
+    #[cfg(test)]
+    pub(crate) fn for_test(seed_byte: u8, operation: u128) -> Self {
+        Self {
+            operation_id: OperationId::from_uuid(Uuid::from_u128(operation)),
+            root_seed: RootSeed::from_bytes([seed_byte; RNG_ROOT_BYTES]),
+        }
+    }
+
     #[must_use]
     pub const fn operation_id(self) -> Uuid {
         self.operation_id.as_uuid()

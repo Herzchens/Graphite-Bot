@@ -1098,12 +1098,9 @@ pub(crate) async fn finalize_manual_fishing_composed_v1(
     if loadout.validate().is_err() || loadout.modifier_count() < 1 {
         return Err(ManualFishingModifierTerminalError::InvalidModifierProvenance);
     }
-    let cooldown_valid = if loadout.lure_x {
-        (7_500..10_000).contains(&receipt.cooldown_millis)
-    } else {
-        receipt.cooldown_millis == 10_000
-    };
-    if !cooldown_valid {
+    let expected_cooldown = crate::manual_fishing_leveled_cooldown_v2(loadout.lure)
+        .map_err(|_| ManualFishingModifierTerminalError::InvalidModifierProvenance)?;
+    if receipt.cooldown_millis != expected_cooldown.cooldown_millis {
         return Err(ManualFishingModifierTerminalError::InvalidModifierProvenance);
     }
     validate_composed_bait_settlement_v1(
@@ -1153,12 +1150,12 @@ pub(crate) async fn finalize_manual_fishing_composed_v1(
         ManualFishingModifierTerminalOutcomeV1::LineBroken { .. } => None,
     };
     match (
-        loadout.unbreaking_x,
+        loadout.unbreaking,
         ordinary_resolution,
         receipt.unbreaking_wear,
     ) {
-        (true, Some(resolution), Some(wear)) => {
-            if wear.chance_ppm != 200_000
+        (Some(level), Some(resolution), Some(wear)) => {
+            if wear.chance_ppm != 20_000 * u32::from(level)
                 || wear.draw_ppm >= MANUAL_FISHING_RNG_PPM_SCALE
                 || wear.prevented != (wear.draw_ppm < wear.chance_ppm)
                 || resolution
@@ -1169,7 +1166,7 @@ pub(crate) async fn finalize_manual_fishing_composed_v1(
                 return Err(ManualFishingModifierTerminalError::DurabilityIntegrityMismatch);
             }
         }
-        (_, None, None) | (false, Some(_), None) => {}
+        (_, None, None) | (None, Some(_), None) => {}
         _ => return Err(ManualFishingModifierTerminalError::DurabilityIntegrityMismatch),
     }
     validate_modifier_outcome_v1(
@@ -1183,7 +1180,7 @@ pub(crate) async fn finalize_manual_fishing_composed_v1(
         } else {
             Some(1)
         },
-        loadout.unbreaking_x,
+        loadout.unbreaking.is_some(),
     )?;
     validate_composed_mending_v1(receipt)?;
     persist_modifier_terminal_v1(tx, receipt.operation_id, receipt.player_id, receipt).await
