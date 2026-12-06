@@ -57,3 +57,20 @@ fn public_api_fails_closed_outside_the_over_cap_and_level_domains() {
         );
     }
 }
+
+#[test]
+fn public_api_converts_exact_chance_to_half_up_ppm_and_resolves_exclusive_threshold() {
+    use graphite_services::resolve_over_cap_catch_roll_v1;
+
+    let chance = preview_over_cap_catch_chance(manual_ratio(6_600), None).unwrap();
+    assert_eq!(chance.probability_ppm().unwrap(), 825_000);
+
+    let landed = resolve_over_cap_catch_roll_v1(chance, 824_999).unwrap();
+    let escaped = resolve_over_cap_catch_roll_v1(chance, 825_000).unwrap();
+    assert_eq!(landed.chance_ppm, 825_000);
+    assert_ne!(landed.resolution, escaped.resolution);
+    assert_eq!(
+        resolve_over_cap_catch_roll_v1(chance, 1_000_000),
+        Err(FishingOverCapError::DrawOutOfRange(1_000_000))
+    );
+}

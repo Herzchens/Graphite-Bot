@@ -308,8 +308,9 @@ pub use fishing_operation::{
 };
 pub use fishing_over_cap::{
     FishingOverCapError, OVER_CAP_CATCH_CHANCE_MAX_PERCENT, OVER_CAP_CATCH_CHANCE_MIN_PERCENT,
-    OverCapCatchChanceBound, OverCapCatchChancePolicy, SHARP_HOOK_MAX_LEVEL,
+    OverCapCatchChanceBound, OverCapCatchChancePolicy, OverCapCatchRollV1, SHARP_HOOK_MAX_LEVEL,
     SHARP_HOOK_PERCENTAGE_POINTS_PER_LEVEL, preview_over_cap_catch_chance,
+    resolve_over_cap_catch_roll_v1,
 };
 pub use fishing_payload::{
     FishingPayload, FishingPayloadPolicy, FishingPayloadPolicyError,

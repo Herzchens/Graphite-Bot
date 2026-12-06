@@ -3489,3 +3489,21 @@ rustls 0.22.4 / rustls-webpki 0.102.8` (RUSTSEC-2026-0346/0349/0049/0098/0099/01
 `chrono` flagged unmaintained (RUSTSEC-2026-0543, no fix). No stable serenity release newer than
 0.12.5 exists. Replacing the Discord client library is a material architecture change and is not
 mixed into this slice.
+
+## Over-cap catch roll kernel (owner decision 2026-12-06)
+
+**Decision — owner-approved, supersedes the earlier UNRESOLVED rational-to-PPM finding**
+
+After an over-cap candidate survives the line-break roll, its exact rational catch chance is
+converted to a canonical PPM threshold by `round_half_up(numerator × 1,000,000 / denominator)`.
+The catch/escape roll uses the existing independent `fishing.manual.v1.over_cap_catch` RNG domain;
+the candidate lands iff `draw_ppm < chance_ppm` (same exclusive convention as line break), so a
+0 PPM chance never lands.
+
+**Implementation**
+
+`OverCapCatchChancePolicy::probability_ppm` and `resolve_over_cap_catch_roll_v1` are checked-integer
+pure functions with boundary, tie-rounding, overflow and draw-range tests. This slice adds no
+persistence, wiring or live exposure: the terminal routes still treat `OverCapCatchPending` as
+unsupported, so `/fish` stays unavailable until the stage/terminal owners consume this kernel and the
+remaining blockers (Lure cooldown, Mending, modifier registry) are closed.
