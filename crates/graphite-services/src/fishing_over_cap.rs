@@ -2,6 +2,8 @@ use serde::Serialize;
 use thiserror::Error;
 
 use crate::fishing_capability::{FishingCapabilityClassification, FishingCapabilityRatio};
+use crate::fishing_capability_routing::FishingOverCapCatchRollResolution;
+use crate::fishing_rng::MANUAL_FISHING_RNG_PPM_SCALE;
 
 pub const SHARP_HOOK_MAX_LEVEL: u8 = 10;
 pub const SHARP_HOOK_PERCENTAGE_POINTS_PER_LEVEL: u8 = 2;
@@ -9,6 +11,7 @@ pub const OVER_CAP_CATCH_CHANCE_MIN_PERCENT: u8 = 15;
 pub const OVER_CAP_CATCH_CHANCE_MAX_PERCENT: u8 = 95;
 
 const PERCENT_DENOMINATOR: u128 = 100;
+const PPM_SCALE: u128 = MANUAL_FISHING_RNG_PPM_SCALE as u128;
 const BASE_OVER_CAP_CATCH_PERCENT: u128 = 85;
 const OVER_CAP_PENALTY_PERCENT_PER_EXCESS_RATIO: u128 = 25;
 
@@ -38,6 +41,58 @@ impl OverCapCatchChancePolicy {
     pub const fn denominator(self) -> u128 {
         self.denominator
     }
+
+    /// Owner-approved conversion of the exact rational chance to a canonical PPM threshold:
+    /// `numerator / denominator × 1,000,000`, rounded half-up (ties away from zero).
+    pub fn probability_ppm(self) -> Result<u32, FishingOverCapError> {
+        let scaled = self
+            .numerator
+            .checked_mul(PPM_SCALE)
+            .ok_or(FishingOverCapError::ArithmeticOverflow)?;
+        let quotient = scaled / self.denominator;
+        let remainder = scaled % self.denominator;
+        let doubled = remainder
+            .checked_mul(2)
+            .ok_or(FishingOverCapError::ArithmeticOverflow)?;
+        let rounded = if doubled >= self.denominator {
+            quotient + 1
+        } else {
+            quotient
+        };
+        u32::try_from(rounded).map_err(|_| FishingOverCapError::ArithmeticOverflow)
+    }
+}
+
+/// Resolved over-cap catch/escape roll, valid only after the line survived the line-break roll.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct OverCapCatchRollV1 {
+    pub draw_ppm: u32,
+    pub chance_ppm: u32,
+    pub resolution: FishingOverCapCatchRollResolution,
+}
+
+/// Compares a draw from the independent `OverCapCatch` RNG domain with the PPM chance.
+///
+/// The convention matches the line-break roll: the event occurs iff `draw_ppm < chance_ppm`, so a
+/// 0 PPM chance never lands and a draw is always within `0..1,000,000`.
+pub fn resolve_over_cap_catch_roll_v1(
+    policy: OverCapCatchChancePolicy,
+    draw_ppm: u32,
+) -> Result<OverCapCatchRollV1, FishingOverCapError> {
+    if draw_ppm >= MANUAL_FISHING_RNG_PPM_SCALE {
+        return Err(FishingOverCapError::DrawOutOfRange(draw_ppm));
+    }
+    let chance_ppm = policy.probability_ppm()?;
+    let resolution = if draw_ppm < chance_ppm {
+        FishingOverCapCatchRollResolution::Landed
+    } else {
+        FishingOverCapCatchRollResolution::Escaped
+    };
+    Ok(OverCapCatchRollV1 {
+        draw_ppm,
+        chance_ppm,
+        resolution,
+    })
 }
 
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
@@ -46,6 +101,8 @@ pub enum FishingOverCapError {
     CapabilityRatioNotOverCap,
     #[error("SharpHook level must be between I and X when present; got {0}")]
     SharpHookLevelOutOfRange(u8),
+    #[error("over-cap catch draw must be within 0..1,000,000 PPM; got {0}")]
+    DrawOutOfRange(u32),
     #[error("over-cap catch-chance arithmetic exceeded supported integer bounds")]
     ArithmeticOverflow,
 }
@@ -186,6 +243,54 @@ mod tests {
         let strength =
             manual_fishing_line_strength(EquipmentTier::Wood, true, None, false).unwrap();
         manual_fishing_capability_ratio(load, strength).unwrap()
+    }
+
+    const fn policy(numerator: u128, denominator: u128) -> OverCapCatchChancePolicy {
+        OverCapCatchChancePolicy {
+            sharp_hook_level: None,
+            bound: OverCapCatchChanceBound::Interior,
+            numerator,
+            denominator,
+        }
+    }
+
+    #[test]
+    fn ppm_conversion_is_exact_and_half_up() {
+        assert_eq!(policy(33, 40).probability_ppm().unwrap(), 825_000);
+        assert_eq!(policy(1, 3).probability_ppm().unwrap(), 333_333);
+        assert_eq!(policy(2, 3).probability_ppm().unwrap(), 666_667);
+        // 1/2_000_000 = 0.5 PPM exactly: tie rounds up.
+        assert_eq!(policy(1, 2_000_000).probability_ppm().unwrap(), 1);
+        // 3/2_000_000 = 1.5 PPM exactly: tie rounds up.
+        assert_eq!(policy(3, 2_000_000).probability_ppm().unwrap(), 2);
+        assert_eq!(policy(1, 4_000_000).probability_ppm().unwrap(), 0);
+        assert_eq!(policy(19, 20).probability_ppm().unwrap(), 950_000);
+    }
+
+    #[test]
+    fn ppm_conversion_rejects_overflow_instead_of_wrapping() {
+        assert_eq!(
+            policy(u128::MAX, 1).probability_ppm(),
+            Err(FishingOverCapError::ArithmeticOverflow)
+        );
+    }
+
+    #[test]
+    fn catch_roll_threshold_is_exclusive_and_draw_is_bounded() {
+        let chance = policy(33, 40);
+        let at = |draw| {
+            resolve_over_cap_catch_roll_v1(chance, draw)
+                .unwrap()
+                .resolution
+        };
+        assert_eq!(at(0), FishingOverCapCatchRollResolution::Landed);
+        assert_eq!(at(824_999), FishingOverCapCatchRollResolution::Landed);
+        assert_eq!(at(825_000), FishingOverCapCatchRollResolution::Escaped);
+        assert_eq!(at(999_999), FishingOverCapCatchRollResolution::Escaped);
+        assert_eq!(
+            resolve_over_cap_catch_roll_v1(chance, 1_000_000),
+            Err(FishingOverCapError::DrawOutOfRange(1_000_000))
+        );
     }
 
     #[test]
