@@ -3573,3 +3573,20 @@ Levels outside I–X, Luck (not in the approved list) and dedicated-policy encha
 These are pre-cap, pre-normalization scalars only: composition, caps and weight normalization belong
 to the Modifier Registry slice (blocked on the caps in the Master Spec), so no route or `/fish`
 exposure results.
+
+## Mosaic refund policy (owner decision 2026-12-06)
+
+**Decision — owner-approved, supersedes the earlier UNRESOLVED Mosaic cap-semantics finding**
+
+Each eligible ordinary material unit is refunded independently with probability `1% × level`,
+capped at 10%. The cap therefore bounds the per-unit probability, not the refunded amount.
+Eligibility (ordinary material units only; never Money, EXP, books, Orbs, Runes, equipment or burned
+fuel) and timing (after successful settlement) remain the frozen constraints of the Repair owner.
+
+**Implementation**
+
+`mosaic_refund_policy` returns the exact per-unit PPM (levels I–X, 10,000 PPM per level, max
+100,000) and `resolve_mosaic_refund_units` counts units whose caller-supplied draw satisfies
+`draw < chance` (exclusive, as the other PPM rolls), rejecting out-of-range draws without partial
+results. The per-unit RNG domain/order and the Repair settlement that consumes the count are not
+implemented, so Repair stays unexposed.

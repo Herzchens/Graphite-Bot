@@ -71,6 +71,7 @@ mod mining_operating_cost;
 mod mining_pickaxe_durability;
 mod mining_pressure;
 mod mining_special_proc;
+mod mosaic;
 mod ordinary_forge;
 mod percentage_fee;
 mod repair;
@@ -476,6 +477,10 @@ pub use mining_special_proc::{
     MINING_TRENCH_MAX_PROCS_PER_MANUAL_MINE, MINING_TRENCH_PROC_PPM_PER_LEVEL,
     MiningNukeProcPolicy, MiningSpecialProcPolicyError, MiningTrenchProcPolicy,
     mining_nuke_proc_policy, mining_trench_proc_policy,
+};
+pub use mosaic::{
+    MOSAIC_DRAW_SCALE_PPM, MOSAIC_MAX_LEVEL, MOSAIC_MAX_REFUND_PPM, MOSAIC_REFUND_PPM_PER_LEVEL,
+    MosaicPolicyError, MosaicRefundPolicy, mosaic_refund_policy, resolve_mosaic_refund_units,
 };
 pub use ordinary_forge::{
     FreshForgeOutcomePolicy, FreshForgeOutputLocation, FreshOrdinaryForgePolicyError,
