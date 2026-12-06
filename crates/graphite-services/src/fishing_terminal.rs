@@ -85,6 +85,10 @@ pub enum ManualFishingUnmodifiedOrdinaryTerminalOutcomeV1 {
     LineBroken {
         durability: FishingRodDurabilityMutationReceiptV1,
     },
+    /// A survived over-cap Fish escaped: one ordinary Rod wear event, no Fish and no XP.
+    OverCapEscaped {
+        durability: FishingRodDurabilityMutationReceiptV1,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1707,6 +1711,14 @@ fn validate_unmodified_ordinary_child_integrity(
         }
         ManualFishingUnmodifiedOrdinaryTerminalOutcomeV1::LineBroken { durability } => {
             validate_durability(durability, FishingRodDurabilityResolution::LineBreak)?;
+        }
+        ManualFishingUnmodifiedOrdinaryTerminalOutcomeV1::OverCapEscaped { durability } => {
+            validate_durability(
+                durability,
+                FishingRodDurabilityResolution::CompletedCastAttempt {
+                    ordinary_event_prevented_by_unbreaking: false,
+                },
+            )?;
         }
     }
     Ok(())
