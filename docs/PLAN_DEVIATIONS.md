@@ -3542,3 +3542,17 @@ credited, never discarded. Fail-closed on negative inputs, Pickaxe `NUKE_BURNOUT
 automation slots. No persistence or live wiring is added: the stateful Fishing Mending trigger
 (item lookup, durability writer, AEXP settlement ordering) remains a separate slice, so `/fish`
 stays unavailable.
+
+## Creation Roll generation mapping (owner decision 2026-12-06)
+
+**Decision — owner-approved, closes the earlier "distribution/quantization not frozen" blocker**
+
+A Creation Roll is a discrete uniform value `q ∈ (0, 1]` with resolution 10⁻⁶:
+`q = (draw + 1) / 1,000,000` for a uniform draw in `0..1,000,000`. `q` is never 0 and can equal 1.
+
+**Implementation**
+
+`CreationRoll::from_uniform_ppm_draw` performs only this exact mapping and reduces to the canonical
+lowest-terms rational (e.g. draw 499,999 → 1/2). It adds no RNG domain, persistence or Forge
+lifecycle: the operation-pinned RNG domain label and the Forge settlement that consumes the roll
+remain part of the unfinished Forge slice, so no live Forge exposure results.

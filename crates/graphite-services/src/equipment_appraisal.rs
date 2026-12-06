@@ -40,6 +40,16 @@ impl CreationRoll {
         })
     }
 
+    /// Maps one uniform draw in `0..1,000,000` to the owner-approved Creation Roll
+    /// `q = (draw + 1) / 1,000,000`: a discrete uniform value on `(0, 1]` with 10⁻⁶ resolution.
+    /// The result is reduced to the canonical lowest-terms rational; `q` is never zero.
+    pub fn from_uniform_ppm_draw(draw_ppm: u32) -> Result<Self, CreationRollError> {
+        if draw_ppm >= CREATION_ROLL_RESOLUTION {
+            return Err(CreationRollError::DrawOutOfRange(draw_ppm));
+        }
+        Self::new(u64::from(draw_ppm) + 1, u64::from(CREATION_ROLL_RESOLUTION))
+    }
+
     pub const fn numerator(self) -> u64 {
         self.numerator
     }
@@ -49,8 +59,13 @@ impl CreationRoll {
     }
 }
 
+/// Number of equally likely Creation Roll values (resolution 10⁻⁶).
+pub const CREATION_ROLL_RESOLUTION: u32 = 1_000_000;
+
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
 pub enum CreationRollError {
+    #[error("creation-roll draw must be within 0..{CREATION_ROLL_RESOLUTION}; got {0}")]
+    DrawOutOfRange(u32),
     #[error("creation-roll denominator must be positive")]
     ZeroDenominator,
     #[error("creation roll must be an exact percentile in the inclusive range [0, 1]")]
@@ -240,6 +255,27 @@ const fn map_upgrade_error(error: UpgradeAppraisalError) -> CanonicalEquipmentAp
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn uniform_draw_maps_to_discrete_unit_interval_excluding_zero_including_one() {
+        use super::*;
+        let low = CreationRoll::from_uniform_ppm_draw(0).unwrap();
+        assert_eq!((low.numerator(), low.denominator()), (1, 1_000_000));
+        let mid = CreationRoll::from_uniform_ppm_draw(499_999).unwrap();
+        assert_eq!((mid.numerator(), mid.denominator()), (1, 2));
+        assert_eq!(
+            CreationRoll::from_uniform_ppm_draw(999_999).unwrap(),
+            CreationRoll::ONE
+        );
+        assert_eq!(
+            CreationRoll::from_uniform_ppm_draw(1_000_000),
+            Err(CreationRollError::DrawOutOfRange(1_000_000))
+        );
+        assert_ne!(
+            CreationRoll::from_uniform_ppm_draw(0).unwrap(),
+            CreationRoll::ZERO
+        );
+    }
+
     use super::*;
     use crate::{BaseEquipmentAppraisalSource, EquipmentSlot, EquipmentTier};
 

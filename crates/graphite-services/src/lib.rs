@@ -143,8 +143,8 @@ pub use enchant_remove_resolver::{
     write_exact_enchant_removal_after_removability_check,
 };
 pub use equipment_appraisal::{
-    CanonicalEquipmentAppraisal, CanonicalEquipmentAppraisalError, CreationRoll, CreationRollError,
-    compose_canonical_equipment_appraisal,
+    CREATION_ROLL_RESOLUTION, CanonicalEquipmentAppraisal, CanonicalEquipmentAppraisalError,
+    CreationRoll, CreationRollError, compose_canonical_equipment_appraisal,
 };
 pub use equipment_policy::{
     BaseEquipmentAppraisal, BaseEquipmentAppraisalSource, EquipmentAppraisalError,
