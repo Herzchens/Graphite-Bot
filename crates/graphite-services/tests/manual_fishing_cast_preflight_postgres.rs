@@ -3896,10 +3896,10 @@ async fn bait_rack_only_selected_outcome_keeps_baseline_rng_and_rolls_back() {
             }
             (
                 FishingCatchBranch::Fish,
-                PendingManualFishingBaitRackSelectedOutcomeV1::OverCapCatchPending { line_stage },
+                PendingManualFishingBaitRackSelectedOutcomeV1::OverCapEscaped { durability },
             ) => assert!(matches!(
-                line_stage,
-                ManualFishingUnmodifiedLineStageV1::LineSurvivedOverCapCatchPending { .. }
+                durability,
+                AppliedFishingRodDurabilityState::Ordinary { .. }
             )),
             (
                 FishingCatchBranch::Junk | FishingCatchBranch::Treasure,
