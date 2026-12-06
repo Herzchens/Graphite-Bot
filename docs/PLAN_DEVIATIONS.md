@@ -3610,3 +3610,20 @@ kinds, negative availability and insufficient input fail closed.
 Mixed-fuel Stop/return settlement and residual-heat handling across kinds have no approved rule, so
 no such function exists; Smelting remains unexposed until its terminal owner and Hard Freeze history
 are specified.
+
+## Sturdy Bait route consumes the over-cap catch roll
+
+**Decision — same owner-approved mapping as the ordinary route**
+
+The Sturdy-Bait-only route now resolves a survived over-cap Fish with the independent `OverCapCatch`
+domain and `resolve_over_cap_catch_roll_v1` (Sturdy changes only the line-break chance, not the catch
+chance). Landed reuses the Fish delivery/progression/wear path; an escape stages only the single Rod
+wear event. The shared modifier terminal outcome gains an additive `OVER_CAP_ESCAPED` branch that is
+valid only when the route expects exactly one Fish, so Multicatch/School receipts reject it.
+
+**Still not exposed**
+
+Strengthen, SharpHook, Treasure X, Lure, Bait Rack, Multicatch, Multi Treasure and School Bait keep
+failing closed on `OverCapCatchPending`; `/fish` remains unavailable. The single-Fish-only guard has
+no dedicated negative unit test yet because its receipt fixtures require a PostgreSQL-built
+durability receipt; it is covered only by the type-level route split.
