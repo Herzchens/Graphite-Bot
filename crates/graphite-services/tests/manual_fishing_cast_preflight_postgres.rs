@@ -412,6 +412,183 @@ async fn supported_terminal_router_commits_lure_x_with_exact_cooldown_and_replay
     assert_terminal_once(&store, operation.operation_id).await;
 }
 
+async fn create_pending_request(
+    store: &PgStore,
+    actor: i64,
+    key: &str,
+    area: FishingArea,
+) -> graphite_services::ManualFishingOperationV1 {
+    let mut tx = store.pool().begin().await.unwrap();
+    let operation = graphite_services::lock_or_create_manual_fishing_operation_v1(
+        &mut tx,
+        u64::try_from(actor).unwrap(),
+        key,
+        area,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    operation
+}
+
+#[tokio::test]
+async fn supported_terminal_router_commits_composed_multi_modifier_loadouts_and_replays() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    // The operation root decides the outcome, so many independent casts exercise every branch
+    // (Fish, over-cap, line break, Junk/Treasure, direct Book); each commit self-validates.
+    for round in 0..16 {
+        let nonce = Uuid::now_v7();
+        let actor = positive_snowflake(nonce);
+        let player_id = seed_player(&store, actor).await;
+        set_account_level(&store, player_id, 10).await;
+        let rod_id = seed_ordinary_rod(
+            &store,
+            player_id,
+            nonce,
+            "router-composed",
+            "WOOD",
+            200,
+            600,
+            false,
+            4,
+            3,
+        )
+        .await;
+        // The normal-class slot capacity is four, so alternate two four-enchant rods.
+        let enchants: [(&str, i16); 4] = if round % 2 == 0 {
+            [
+                ("STRENGTHEN", 4),
+                ("UNBREAKING", 10),
+                ("LURE", 10),
+                ("BAIT_RACK", 3),
+            ]
+        } else {
+            [
+                ("MULTICATCH", 10),
+                ("MULTI_TREASURE", 10),
+                ("LURE", 10),
+                ("BAIT_RACK", 3),
+            ]
+        };
+        for (enchant, level) in enchants {
+            seed_enchant(&store, rod_id, enchant, level).await;
+        }
+        let key = format!("test:manual-fishing-request:{nonce}:router-composed-{round}");
+        let operation = create_pending_request(&store, actor, &key, FishingArea::River).await;
+        seed_active_fishing_bait(
+            &store,
+            player_id,
+            operation.operation_id,
+            "SCHOOL",
+            "fishing.bait.school",
+            3,
+        )
+        .await;
+        seed_active_fishing_bait(
+            &store,
+            player_id,
+            operation.operation_id,
+            "STURDY",
+            "fishing.bait.sturdy",
+            3,
+        )
+        .await;
+
+        let first = commit_supported_manual_fishing_cast_request_v1(
+            store.pool().begin().await.unwrap(),
+            u64::try_from(actor).unwrap(),
+            &key,
+            FishingArea::River,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            first.route(),
+            ManualFishingSupportedTerminalRouteV1::Composed
+        );
+        let ManualFishingSupportedTerminalReceiptV1::Composed(receipt) = &first else {
+            panic!("router must select the composed terminal owner");
+        };
+        assert!(receipt.loadout.school_bait && receipt.loadout.sturdy_bait);
+        assert_eq!(receipt.loadout.modifier_count(), 6);
+        assert_eq!(receipt.cooldown_millis, 8_696);
+        assert_eq!(receipt.bait_settlement.plan.consumed_bait_categories, 2);
+        // Treasure payloads may grant bait stacks, so assert the settlement receipts rather
+        // than the live stack quantity.
+        assert_eq!(receipt.bait_settlement.consumption_receipts.len(), 2);
+        for consumption in &receipt.bait_settlement.consumption_receipts {
+            assert_eq!(consumption.quantity_before, 3);
+            assert_eq!(consumption.quantity_after, 2);
+        }
+        assert_eq!(
+            operation_state(&store, operation.operation_id).await,
+            "COMMITTED"
+        );
+
+        let replay = commit_supported_manual_fishing_cast_request_v1(
+            store.pool().begin().await.unwrap(),
+            u64::try_from(actor).unwrap(),
+            &key,
+            FishingArea::River,
+        )
+        .await
+        .unwrap();
+        assert_eq!(replay, first);
+        assert_terminal_once(&store, operation.operation_id).await;
+        assert_eq!(
+            bait_settlement_event_count(&store, operation.operation_id).await,
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn supported_terminal_router_keeps_composed_loadout_with_unsupported_enchant_fail_closed() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let nonce = Uuid::now_v7();
+    let actor = positive_snowflake(nonce);
+    let player_id = seed_player(&store, actor).await;
+    set_account_level(&store, player_id, 10).await;
+    let rod_id = seed_ordinary_rod(
+        &store,
+        player_id,
+        nonce,
+        "router-composed-mending",
+        "WOOD",
+        200,
+        600,
+        false,
+        4,
+        3,
+    )
+    .await;
+    seed_enchant(&store, rod_id, "STRENGTHEN", 4).await;
+    seed_enchant(&store, rod_id, "MENDING", 1).await;
+    let key = format!("test:manual-fishing-request:{nonce}:router-composed-mending");
+    let operation = create_pending_request(&store, actor, &key, FishingArea::River).await;
+
+    let error = commit_supported_manual_fishing_cast_request_v1(
+        store.pool().begin().await.unwrap(),
+        u64::try_from(actor).unwrap(),
+        &key,
+        FishingArea::River,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        ManualFishingCastOwnerError::SupportedTerminalRouteUnavailable
+    ));
+    assert_eq!(
+        operation_state(&store, operation.operation_id).await,
+        "PENDING"
+    );
+}
+
 #[tokio::test]
 async fn request_owned_starter_basic_direct_book_commits_and_replays_exact_item() {
     let Some(store) = test_store().await else {

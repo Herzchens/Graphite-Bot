@@ -11,7 +11,7 @@ use crate::{
     FishingDirectBookDeliveryReceiptV1, FishingFishInstanceDeliveryReceiptV1,
     FishingNonFishOutcomeDeliveryReceiptV1, FishingRodDurabilityMutationReceiptV1,
     FishingRodDurabilityResolution, MANUAL_FISHING_RNG_PPM_SCALE, MULTI_TREASURE_MAX_LEVEL,
-    MULTICATCH_MAX_LEVEL, ManualFishingMulticatchCountV1,
+    MULTICATCH_MAX_LEVEL, ManualFishingLoadoutV1, ManualFishingMulticatchCountV1,
     ManualFishingProgressionSettlementReceiptV1, ManualFishingSchoolBaitQuantityV1,
     ManualFishingSuccessfulProgressionOutcomeV1, ManualFishingUnbreakingXWearPreviewV1,
     MulticatchCount, SHARP_HOOK_MAX_LEVEL, STRENGTHEN_MAX_LEVEL,
@@ -63,6 +63,7 @@ pub enum ManualFishingTerminalReceiptKindV1 {
     MultiTreasure,
     SturdyBait,
     SchoolBait,
+    Composed,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -380,6 +381,25 @@ pub struct ManualFishingSchoolBaitTerminalReceiptV1 {
     pub player_id: Uuid,
     pub area: FishingArea,
     pub bait_settlement: FishingBaitCastSettlementReceipt,
+    pub school_quantity: Option<ManualFishingSchoolBaitQuantityV1>,
+    pub outcome: ManualFishingModifierTerminalOutcomeV1,
+}
+
+/// Terminal receipt of a manual Fishing cast whose locked loadout composes two or more modifiers.
+///
+/// The loadout, bait settlement, cooldown and quantity provenance are all re-validated against
+/// each other at finalize time, so a stored receipt can never claim an effect its loadout lacks.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ManualFishingComposedTerminalReceiptV1 {
+    pub receipt_kind: ManualFishingTerminalReceiptKindV1,
+    pub operation_id: Uuid,
+    pub player_id: Uuid,
+    pub area: FishingArea,
+    pub loadout: ManualFishingLoadoutV1,
+    pub bait_settlement: FishingBaitCastSettlementReceipt,
+    /// Exact manual cooldown (ms) armed by this cast.
+    pub cooldown_millis: u32,
+    pub multicatch_count: Option<ManualFishingMulticatchCountV1>,
     pub school_quantity: Option<ManualFishingSchoolBaitQuantityV1>,
     pub outcome: ManualFishingModifierTerminalOutcomeV1,
 }
@@ -1057,8 +1077,146 @@ pub(crate) async fn finalize_manual_fishing_lure_x_v1(
         &receipt.outcome,
         Some(1),
         Some(1),
+        false,
     )?;
     persist_modifier_terminal_v1(tx, receipt.operation_id, receipt.player_id, receipt).await
+}
+
+pub(crate) async fn finalize_manual_fishing_composed_v1(
+    tx: &mut Transaction<'_, Postgres>,
+    receipt: &ManualFishingComposedTerminalReceiptV1,
+) -> Result<(), ManualFishingModifierTerminalError> {
+    let loadout = receipt.loadout;
+    if loadout.validate().is_err() || loadout.modifier_count() < 2 {
+        return Err(ManualFishingModifierTerminalError::InvalidModifierProvenance);
+    }
+    let cooldown_valid = if loadout.lure_x {
+        (7_500..10_000).contains(&receipt.cooldown_millis)
+    } else {
+        receipt.cooldown_millis == 10_000
+    };
+    if !cooldown_valid {
+        return Err(ManualFishingModifierTerminalError::InvalidModifierProvenance);
+    }
+    validate_composed_bait_settlement_v1(
+        receipt.operation_id,
+        receipt.player_id,
+        &receipt.bait_settlement,
+        loadout,
+    )?;
+
+    let carries_quantity = matches!(
+        receipt.outcome,
+        ManualFishingModifierTerminalOutcomeV1::Fish { .. }
+            | ManualFishingModifierTerminalOutcomeV1::LineBroken { .. }
+            | ManualFishingModifierTerminalOutcomeV1::OverCapEscaped { .. }
+    );
+    let expected_fish_count = if carries_quantity {
+        let multicatch_fish_count = match (loadout.multicatch, receipt.multicatch_count) {
+            (Some(level), Some(count)) => {
+                validate_multicatch_count_v1(level, count)?;
+                count.fish_count
+            }
+            (None, None) => 1,
+            _ => return Err(ManualFishingModifierTerminalError::QuantityIntegrityMismatch),
+        };
+        let final_count = match (loadout.school_bait, receipt.school_quantity) {
+            (true, Some(quantity)) => {
+                validate_school_quantity_v1(quantity, multicatch_fish_count)?;
+                quantity.quantity.final_fish_count()
+            }
+            (false, None) => multicatch_fish_count,
+            _ => return Err(ManualFishingModifierTerminalError::QuantityIntegrityMismatch),
+        };
+        Some(usize::from(final_count))
+    } else {
+        if receipt.multicatch_count.is_some() || receipt.school_quantity.is_some() {
+            return Err(ManualFishingModifierTerminalError::QuantityIntegrityMismatch);
+        }
+        None
+    };
+    validate_modifier_outcome_v1(
+        receipt.operation_id,
+        receipt.player_id,
+        receipt.area,
+        &receipt.outcome,
+        expected_fish_count,
+        if loadout.multi_treasure.is_some() {
+            None
+        } else {
+            Some(1)
+        },
+        loadout.unbreaking_x,
+    )?;
+    persist_modifier_terminal_v1(tx, receipt.operation_id, receipt.player_id, receipt).await
+}
+
+fn validate_composed_bait_settlement_v1(
+    operation_id: Uuid,
+    player_id: Uuid,
+    settlement: &FishingBaitCastSettlementReceipt,
+    loadout: ManualFishingLoadoutV1,
+) -> Result<(), ManualFishingModifierTerminalError> {
+    let expected = loadout.consumed_baits();
+    let plan = &settlement.plan;
+    if settlement.operation_id != operation_id
+        || settlement.player_id != player_id
+        || plan.bait_rack_level != loadout.bait_rack
+        || usize::from(plan.consumed_bait_categories) != expected.len()
+        || usize::from(plan.active_baits_before_cast) != plan.entries.len()
+        || usize::from(plan.auto_detached_bait_categories) != settlement.auto_detached.len()
+        || usize::from(
+            plan.consumed_bait_categories
+                .saturating_add(plan.auto_detached_bait_categories),
+        ) != plan.entries.len()
+        || settlement.consumption_receipts.len() != expected.len()
+    {
+        return Err(ManualFishingModifierTerminalError::BaitSettlementIntegrityMismatch);
+    }
+    let consumed = plan
+        .entries
+        .iter()
+        .filter(|entry| entry.action == FishingBaitCastConsumptionAction::ConsumeForCast)
+        .collect::<Vec<_>>();
+    if consumed.len() != expected.len() {
+        return Err(ManualFishingModifierTerminalError::BaitSettlementIntegrityMismatch);
+    }
+    for bait in expected {
+        let mut entries = consumed.iter().filter(|entry| entry.bait == bait);
+        let (Some(entry), None) = (entries.next(), entries.next()) else {
+            return Err(ManualFishingModifierTerminalError::BaitSettlementIntegrityMismatch);
+        };
+        let key = format!("fishing:bait:consume:{}", expected_bait_key_v1(bait));
+        let mut receipts = settlement
+            .consumption_receipts
+            .iter()
+            .filter(|receipt| receipt.mutation_key == key);
+        let (Some(consumption), None) = (receipts.next(), receipts.next()) else {
+            return Err(ManualFishingModifierTerminalError::BaitSettlementIntegrityMismatch);
+        };
+        if entry.units_consumed != 1
+            || entry.available_units_before <= 0
+            || entry.available_units_after != entry.available_units_before - 1
+            || consumption.operation_id != operation_id
+            || consumption.player_id != player_id
+            || consumption.definition_key != fishing_bait_item_definition_key(bait)
+            || consumption.definition_version != FISHING_BAIT_ITEM_DEFINITION_VERSION
+            || consumption.quantity != 1
+            || consumption.quantity_before != entry.available_units_before
+            || consumption.quantity_after != entry.available_units_after
+        {
+            return Err(ManualFishingModifierTerminalError::BaitSettlementIntegrityMismatch);
+        }
+    }
+    if settlement.auto_detached.iter().any(|bait| {
+        !plan.entries.iter().any(|entry| {
+            entry.bait == *bait
+                && entry.action == FishingBaitCastConsumptionAction::AutoDetachMissingUnit
+        })
+    }) {
+        return Err(ManualFishingModifierTerminalError::BaitSettlementIntegrityMismatch);
+    }
+    Ok(())
 }
 
 pub(crate) async fn finalize_manual_fishing_bait_rack_v1(
@@ -1075,6 +1233,7 @@ pub(crate) async fn finalize_manual_fishing_bait_rack_v1(
         &receipt.outcome,
         Some(1),
         Some(1),
+        false,
     )?;
     persist_modifier_terminal_v1(tx, receipt.operation_id, receipt.player_id, receipt).await
 }
@@ -1110,6 +1269,7 @@ pub(crate) async fn finalize_manual_fishing_multicatch_v1(
         &receipt.outcome,
         expected_fish_count,
         Some(1),
+        false,
     )?;
     persist_modifier_terminal_v1(tx, receipt.operation_id, receipt.player_id, receipt).await
 }
@@ -1128,6 +1288,7 @@ pub(crate) async fn finalize_manual_fishing_multi_treasure_v1(
         &receipt.outcome,
         Some(1),
         None,
+        false,
     )?;
     persist_modifier_terminal_v1(tx, receipt.operation_id, receipt.player_id, receipt).await
 }
@@ -1149,6 +1310,7 @@ pub(crate) async fn finalize_manual_fishing_sturdy_bait_v1(
         &receipt.outcome,
         Some(1),
         Some(1),
+        false,
     )?;
     persist_modifier_terminal_v1(tx, receipt.operation_id, receipt.player_id, receipt).await
 }
@@ -1170,7 +1332,7 @@ pub(crate) async fn finalize_manual_fishing_school_bait_v1(
             | ManualFishingModifierTerminalOutcomeV1::OverCapEscaped { .. },
             Some(quantity),
         ) => {
-            validate_school_quantity_v1(quantity)?;
+            validate_school_quantity_v1(quantity, 1)?;
             Some(usize::from(quantity.quantity.final_fish_count()))
         }
         (
@@ -1187,6 +1349,7 @@ pub(crate) async fn finalize_manual_fishing_school_bait_v1(
         &receipt.outcome,
         expected_fish_count,
         Some(1),
+        false,
     )?;
     persist_modifier_terminal_v1(tx, receipt.operation_id, receipt.player_id, receipt).await
 }
@@ -1198,6 +1361,7 @@ fn validate_modifier_outcome_v1(
     outcome: &ManualFishingModifierTerminalOutcomeV1,
     expected_fish_count: Option<usize>,
     expected_book_count: Option<usize>,
+    allow_unbreaking_prevention: bool,
 ) -> Result<(), ManualFishingModifierTerminalError> {
     let matches = |child_operation_id: Uuid, child_player_id: Uuid| {
         child_operation_id == operation_id && child_player_id == player_id
@@ -1207,7 +1371,15 @@ fn validate_modifier_outcome_v1(
          expected: FishingRodDurabilityResolution| {
             if !matches(durability.operation_id, durability.player_id)
                 || durability.area != area
-                || durability.resolution != expected
+                || !(durability.resolution == expected
+                    || (allow_unbreaking_prevention
+                        && matches!(
+                            (&durability.resolution, &expected),
+                            (
+                                FishingRodDurabilityResolution::CompletedCastAttempt { .. },
+                                FishingRodDurabilityResolution::CompletedCastAttempt { .. }
+                            )
+                        )))
                 || !matches!(
                     &durability.applied,
                     AppliedFishingRodDurabilityState::Ordinary { .. }
@@ -1342,6 +1514,7 @@ fn validate_multicatch_count_v1(
 
 fn validate_school_quantity_v1(
     quantity: ManualFishingSchoolBaitQuantityV1,
+    current_fish_count: u8,
 ) -> Result<(), ManualFishingModifierTerminalError> {
     if quantity.draw_ppm >= MANUAL_FISHING_RNG_PPM_SCALE || quantity.chance_ppm != 80_000 {
         return Err(ManualFishingModifierTerminalError::QuantityIntegrityMismatch);
@@ -1354,9 +1527,12 @@ fn validate_school_quantity_v1(
     if quantity.proc_resolution != expected_proc {
         return Err(ManualFishingModifierTerminalError::QuantityIntegrityMismatch);
     }
-    let expected_quantity =
-        resolve_school_bait_quantity(crate::FishingCatchBranch::Fish, 1, expected_proc)
-            .map_err(|_| ManualFishingModifierTerminalError::QuantityIntegrityMismatch)?;
+    let expected_quantity = resolve_school_bait_quantity(
+        crate::FishingCatchBranch::Fish,
+        current_fish_count,
+        expected_proc,
+    )
+    .map_err(|_| ManualFishingModifierTerminalError::QuantityIntegrityMismatch)?;
     if quantity.quantity != expected_quantity {
         return Err(ManualFishingModifierTerminalError::QuantityIntegrityMismatch);
     }

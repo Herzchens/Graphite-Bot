@@ -2,6 +2,12 @@ use sqlx::{Postgres, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
 
+mod composed;
+
+pub use composed::{
+    ManualFishingComposedFishPlanV1, PendingManualFishingComposedSelectedOutcomeV1,
+};
+
 use crate::fishing_terminal::{
     finalize_manual_fishing_bait_rack_v1, finalize_manual_fishing_lure_x_v1,
     finalize_manual_fishing_multi_treasure_v1, finalize_manual_fishing_multicatch_v1,
@@ -15,6 +21,10 @@ use crate::fishing_unmodified_line_stage::{
 };
 use crate::manual_action_cooldown::{
     ManualActionCooldownError, ManualActionKind, enforce_and_arm_manual_action_cooldown,
+};
+use crate::{
+    ManualFishingComposedTerminalReceiptV1, ManualFishingLoadoutError,
+    preview_manual_composed_fish_capability_v1,
 };
 
 use crate::{
@@ -229,6 +239,10 @@ pub enum ManualFishingCastOwnerError {
         "locked cast does not match a currently supported terminal Fishing route; unresolved or combined modifiers remain fail-closed"
     )]
     SupportedTerminalRouteUnavailable,
+    #[error(transparent)]
+    Loadout(#[from] ManualFishingLoadoutError),
+    #[error("composed Fishing commits require a loadout with at least two modifiers")]
+    ComposedRequiresMultipleModifiers,
 }
 
 /// Provisional Junk or non-book Treasure delivery and reward children in a single
@@ -556,6 +570,7 @@ pub enum ManualFishingCastRequestResolutionV1<'c> {
     CommittedSturdyBait(Box<ManualFishingSturdyBaitTerminalReceiptV1>),
     CommittedSchoolBait(Box<ManualFishingSchoolBaitTerminalReceiptV1>),
     CommittedUnbreakingX(Box<ManualFishingUnbreakingXTerminalReceiptV1>),
+    CommittedComposed(Box<ManualFishingComposedTerminalReceiptV1>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -563,15 +578,27 @@ pub enum ManualFishingSupportedTerminalRouteV1 {
     StarterBase,
     UnmodifiedOrdinary,
     UnbreakingX,
-    Strengthen { level: u8 },
-    SharpHook { level: u8 },
+    Strengthen {
+        level: u8,
+    },
+    SharpHook {
+        level: u8,
+    },
     TreasureX,
-    BaitRack { level: u8 },
+    BaitRack {
+        level: u8,
+    },
     LureX,
-    Multicatch { level: u8 },
-    MultiTreasure { level: u8 },
+    Multicatch {
+        level: u8,
+    },
+    MultiTreasure {
+        level: u8,
+    },
     SturdyBait,
     SchoolBait,
+    /// Two or more modifiers composed through the typed loadout pipeline.
+    Composed,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -588,6 +615,7 @@ pub enum ManualFishingSupportedTerminalReceiptV1 {
     MultiTreasure(Box<ManualFishingMultiTreasureTerminalReceiptV1>),
     SturdyBait(Box<ManualFishingSturdyBaitTerminalReceiptV1>),
     SchoolBait(Box<ManualFishingSchoolBaitTerminalReceiptV1>),
+    Composed(Box<ManualFishingComposedTerminalReceiptV1>),
 }
 
 impl ManualFishingSupportedTerminalReceiptV1 {
@@ -618,8 +646,26 @@ impl ManualFishingSupportedTerminalReceiptV1 {
             },
             Self::SturdyBait(_) => ManualFishingSupportedTerminalRouteV1::SturdyBait,
             Self::SchoolBait(_) => ManualFishingSupportedTerminalRouteV1::SchoolBait,
+            Self::Composed(_) => ManualFishingSupportedTerminalRouteV1::Composed,
         }
     }
+}
+
+fn lure_x_cooldown_policy_v1() -> Result<ManualMineFishCooldownPolicy, ManualFishingCastOwnerError>
+{
+    let policy = fishing_rod_level_x_policy(FishingRodEnchant::Lure)?;
+    let FishingRodLevelXEffect::Lure {
+        action_speed_rating_percent,
+        uses_shared_fishing_speed_bucket,
+    } = policy.effect
+    else {
+        return Err(ManualFishingCastOwnerError::LureXPolicyMismatch);
+    };
+    if !uses_shared_fishing_speed_bucket {
+        return Err(ManualFishingCastOwnerError::LureXPolicyMismatch);
+    }
+    let bonus = ActionSpeedBonus::new(u64::from(action_speed_rating_percent), 100)?;
+    Ok(manual_mine_fish_cooldown_policy(&[bonus])?)
 }
 
 pub struct PendingManualFishingCastV1<'c> {
@@ -668,6 +714,12 @@ impl PendingManualFishingCastV1<'_> {
     /// every other unresolved combination return `None` rather than borrowing a nearby policy.
     #[must_use]
     pub fn supported_terminal_route_v1(&self) -> Option<ManualFishingSupportedTerminalRouteV1> {
+        if self
+            .composed_loadout_v1()
+            .is_ok_and(|loadout| loadout.modifier_count() >= 2)
+        {
+            return Some(ManualFishingSupportedTerminalRouteV1::Composed);
+        }
         let mut consumed = self
             .bait
             .plan
@@ -777,6 +829,10 @@ impl PendingManualFishingCastV1<'_> {
         // the same transaction as the terminal outcome so rollback never consumes it.
         let cooldown = match route {
             ManualFishingSupportedTerminalRouteV1::LureX => self.preview_lure_x_cooldown_v1()?,
+            ManualFishingSupportedTerminalRouteV1::Composed => {
+                let loadout = self.composed_loadout_v1()?;
+                self.composed_cooldown_v1(loadout)?
+            }
             _ => manual_mine_fish_cooldown_policy(&[])?,
         };
         enforce_and_arm_manual_action_cooldown(
@@ -848,6 +904,11 @@ impl PendingManualFishingCastV1<'_> {
                 .await
                 .map(Box::new)
                 .map(ManualFishingSupportedTerminalReceiptV1::SchoolBait),
+            ManualFishingSupportedTerminalRouteV1::Composed => self
+                .commit_composed_v1()
+                .await
+                .map(Box::new)
+                .map(ManualFishingSupportedTerminalReceiptV1::Composed),
         }
     }
 
@@ -1427,19 +1488,7 @@ impl PendingManualFishingCastV1<'_> {
         &self,
     ) -> Result<ManualMineFishCooldownPolicy, ManualFishingCastOwnerError> {
         self.ensure_lure_x_only_cast_v1()?;
-        let policy = fishing_rod_level_x_policy(FishingRodEnchant::Lure)?;
-        let FishingRodLevelXEffect::Lure {
-            action_speed_rating_percent,
-            uses_shared_fishing_speed_bucket,
-        } = policy.effect
-        else {
-            return Err(ManualFishingCastOwnerError::LureXPolicyMismatch);
-        };
-        if !uses_shared_fishing_speed_bucket {
-            return Err(ManualFishingCastOwnerError::LureXPolicyMismatch);
-        }
-        let bonus = ActionSpeedBonus::new(u64::from(action_speed_rating_percent), 100)?;
-        Ok(manual_mine_fish_cooldown_policy(&[bonus])?)
+        lure_x_cooldown_policy_v1()
     }
 
     pub fn preview_lure_x_base_branch_v1(
@@ -4582,6 +4631,14 @@ pub async fn resolve_manual_fishing_cast_request_v1<'c>(
                 receipt,
             ))
         }
+        ManualFishingOperationResolutionV1::CommittedComposed(receipt) => {
+            tx.commit()
+                .await
+                .map_err(ManualFishingOperationError::from)?;
+            Ok(ManualFishingCastRequestResolutionV1::CommittedComposed(
+                receipt,
+            ))
+        }
         ManualFishingOperationResolutionV1::CommittedLureX(receipt) => {
             tx.commit()
                 .await
@@ -4669,6 +4726,9 @@ pub async fn commit_supported_manual_fishing_cast_request_v1<'c>(
         }
         ManualFishingCastRequestResolutionV1::CommittedLureX(receipt) => {
             Ok(ManualFishingSupportedTerminalReceiptV1::LureX(receipt))
+        }
+        ManualFishingCastRequestResolutionV1::CommittedComposed(receipt) => {
+            Ok(ManualFishingSupportedTerminalReceiptV1::Composed(receipt))
         }
         ManualFishingCastRequestResolutionV1::CommittedMulticatch(receipt) => {
             Ok(ManualFishingSupportedTerminalReceiptV1::Multicatch(receipt))
