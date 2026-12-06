@@ -255,8 +255,9 @@ async fn supported_terminal_router_derives_strengthen_level_from_locked_rod() {
     .unwrap();
     assert_eq!(
         pending.supported_terminal_route_v1(),
-        Some(ManualFishingSupportedTerminalRouteV1::Strengthen { level: 4 })
+        Some(ManualFishingSupportedTerminalRouteV1::Composed)
     );
+    assert_eq!(pending.composed_loadout_v1().unwrap().strengthen, Some(4));
     pending.rollback().await.unwrap();
 }
 
@@ -382,10 +383,14 @@ async fn supported_terminal_router_commits_lure_x_with_exact_cooldown_and_replay
     )
     .await
     .unwrap();
-    assert_eq!(first.route(), ManualFishingSupportedTerminalRouteV1::LureX);
-    let ManualFishingSupportedTerminalReceiptV1::LureX(receipt) = &first else {
-        panic!("router must select the Lure X terminal owner");
+    assert_eq!(
+        first.route(),
+        ManualFishingSupportedTerminalRouteV1::Composed
+    );
+    let ManualFishingSupportedTerminalReceiptV1::Composed(receipt) = &first else {
+        panic!("router must select the composed terminal owner");
     };
+    assert!(receipt.loadout.lure_x);
     assert_eq!(receipt.cooldown_millis, 8_696);
     assert_eq!(
         operation_state(&store, operation.operation_id).await,
@@ -542,6 +547,277 @@ async fn supported_terminal_router_commits_composed_multi_modifier_loadouts_and_
             1
         );
     }
+}
+
+type ComposedDifferentialCheck = fn(
+    &graphite_services::PendingManualFishingCastV1<'_>,
+    FishingCatchBranch,
+    Option<&graphite_services::ManualFishingComposedFishPlanV1>,
+);
+
+/// Casts `rounds` independent operations of one single-modifier loadout and hands each pending
+/// cast to `check`, which compares the composed pipeline against the legacy per-route previews.
+async fn run_composed_differential(
+    store: &PgStore,
+    enchants: &[(&str, i16)],
+    baits: &[(&str, &str)],
+    area: FishingArea,
+    check: ComposedDifferentialCheck,
+) {
+    for round in 0..12 {
+        let nonce = Uuid::now_v7();
+        let actor = positive_snowflake(nonce);
+        let player_id = seed_player(store, actor).await;
+        set_account_level(store, player_id, 10).await;
+        let rod_id = seed_ordinary_rod(
+            store,
+            player_id,
+            nonce,
+            "composed-differential",
+            "WOOD",
+            200,
+            600,
+            false,
+            4,
+            3,
+        )
+        .await;
+        for (enchant, level) in enchants {
+            seed_enchant(store, rod_id, enchant, *level).await;
+        }
+        let key = format!("test:manual-fishing-request:{nonce}:composed-diff-{round}");
+        let operation = create_pending_request(store, actor, &key, area).await;
+        for (kind, definition) in baits {
+            seed_active_fishing_bait(
+                store,
+                player_id,
+                operation.operation_id,
+                kind,
+                definition,
+                3,
+            )
+            .await;
+        }
+        let pending = begin_manual_fishing_cast_request_v1(
+            store.pool().begin().await.unwrap(),
+            u64::try_from(actor).unwrap(),
+            &key,
+            area,
+        )
+        .await
+        .unwrap();
+        let loadout = pending.composed_loadout_v1().unwrap();
+        let branch = pending.preview_composed_base_branch_v1(loadout).unwrap();
+        let plan = (branch == FishingCatchBranch::Fish)
+            .then(|| pending.preview_composed_fish_plan_v1(loadout).unwrap());
+        check(&pending, branch, plan.as_ref());
+        pending.rollback().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn composed_pipeline_matches_every_legacy_single_modifier_route() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let area = FishingArea::River;
+    run_composed_differential(
+        &store,
+        &[("STRENGTHEN", 4)],
+        &[],
+        area,
+        |p, branch, plan| {
+            assert_eq!(p.preview_strengthen_base_branch_v1().unwrap(), branch);
+            if let Some(plan) = plan {
+                assert_eq!(
+                    plan.capability,
+                    p.preview_strengthen_fish_capability_v1(0).unwrap()
+                );
+                assert_eq!(
+                    plan.line_stage,
+                    p.preview_strengthen_line_stage_v1(0).unwrap()
+                );
+            }
+        },
+    )
+    .await;
+    run_composed_differential(
+        &store,
+        &[("SHARP_HOOK", 6)],
+        &[],
+        area,
+        |p, branch, plan| {
+            assert_eq!(p.preview_sharp_hook_base_branch_v1().unwrap(), branch);
+            if let Some(plan) = plan {
+                assert_eq!(
+                    plan.capability,
+                    p.preview_sharp_hook_fish_capability_v1(0).unwrap()
+                );
+                assert_eq!(
+                    plan.line_stage,
+                    p.preview_sharp_hook_line_stage_v1(0).unwrap()
+                );
+            }
+        },
+    )
+    .await;
+    run_composed_differential(
+        &store,
+        &[("FISHING_ROD_TREASURE", 10)],
+        &[],
+        area,
+        |p, branch, plan| {
+            assert_eq!(p.preview_treasure_x_branch_v1().unwrap(), branch);
+            if let Some(plan) = plan {
+                assert_eq!(
+                    plan.capability,
+                    p.preview_treasure_x_fish_capability_v1().unwrap()
+                );
+                assert_eq!(
+                    plan.line_stage,
+                    p.preview_treasure_x_line_stage_v1().unwrap()
+                );
+            }
+        },
+    )
+    .await;
+    run_composed_differential(
+        &store,
+        &[("UNBREAKING", 10)],
+        &[],
+        area,
+        |p, branch, plan| {
+            assert_eq!(p.preview_unbreaking_x_base_branch_v1().unwrap(), branch);
+            if let Some(plan) = plan {
+                assert_eq!(
+                    plan.capability,
+                    p.preview_unbreaking_x_fish_capability_v1(0).unwrap()
+                );
+                assert_eq!(
+                    plan.line_stage,
+                    p.preview_unbreaking_x_line_stage_v1(0).unwrap()
+                );
+            }
+        },
+    )
+    .await;
+    run_composed_differential(&store, &[("LURE", 10)], &[], area, |p, branch, plan| {
+        assert_eq!(p.preview_lure_x_base_branch_v1().unwrap(), branch);
+        if let Some(plan) = plan {
+            assert_eq!(
+                plan.capability,
+                p.preview_lure_x_fish_capability_v1(0).unwrap()
+            );
+            assert_eq!(plan.line_stage, p.preview_lure_x_line_stage_v1(0).unwrap());
+        }
+    })
+    .await;
+    run_composed_differential(&store, &[("BAIT_RACK", 3)], &[], area, |p, branch, plan| {
+        assert_eq!(p.preview_bait_rack_base_branch_v1().unwrap(), branch);
+        if let Some(plan) = plan {
+            assert_eq!(
+                plan.line_stage,
+                p.preview_bait_rack_line_stage_v1(0).unwrap()
+            );
+        }
+    })
+    .await;
+    run_composed_differential(
+        &store,
+        &[("MULTICATCH", 10)],
+        &[],
+        area,
+        |p, branch, plan| {
+            assert_eq!(p.preview_multicatch_base_branch_v1().unwrap(), branch);
+            if let Some(plan) = plan {
+                assert_eq!(
+                    plan.multicatch_count,
+                    Some(p.preview_multicatch_count_v1().unwrap())
+                );
+                assert_eq!(
+                    plan.candidates,
+                    p.preview_multicatch_fish_candidates_v1().unwrap()
+                );
+                assert_eq!(
+                    plan.capability,
+                    p.preview_multicatch_fish_capability_v1().unwrap()
+                );
+                assert_eq!(
+                    plan.line_stage,
+                    p.preview_multicatch_line_stage_v1().unwrap()
+                );
+            }
+        },
+    )
+    .await;
+    run_composed_differential(
+        &store,
+        &[("MULTI_TREASURE", 10)],
+        &[],
+        area,
+        |p, branch, plan| {
+            assert_eq!(p.preview_multi_treasure_base_branch_v1().unwrap(), branch);
+            if let Some(plan) = plan {
+                assert_eq!(
+                    plan.capability,
+                    p.preview_multi_treasure_fish_capability_v1().unwrap()
+                );
+                assert_eq!(
+                    plan.line_stage,
+                    p.preview_multi_treasure_line_stage_v1().unwrap()
+                );
+            }
+        },
+    )
+    .await;
+    run_composed_differential(
+        &store,
+        &[],
+        &[("STURDY", "fishing.bait.sturdy")],
+        area,
+        |p, branch, plan| {
+            assert_eq!(p.preview_sturdy_bait_base_branch_v1().unwrap(), branch);
+            if let Some(plan) = plan {
+                assert_eq!(
+                    plan.capability,
+                    p.preview_sturdy_bait_fish_capability_v1(0).unwrap()
+                );
+                assert_eq!(
+                    plan.line_stage,
+                    p.preview_sturdy_bait_line_stage_v1(0).unwrap()
+                );
+            }
+        },
+    )
+    .await;
+    run_composed_differential(
+        &store,
+        &[],
+        &[("SCHOOL", "fishing.bait.school")],
+        area,
+        |p, branch, plan| {
+            assert_eq!(p.preview_school_bait_base_branch_v1().unwrap(), branch);
+            if let Some(plan) = plan {
+                assert_eq!(
+                    plan.school_quantity,
+                    Some(p.preview_school_bait_quantity_v1().unwrap())
+                );
+                assert_eq!(
+                    plan.candidates,
+                    p.preview_school_bait_fish_candidates_v1().unwrap()
+                );
+                assert_eq!(
+                    plan.capability,
+                    p.preview_school_bait_fish_capability_v1().unwrap()
+                );
+                assert_eq!(
+                    plan.line_stage,
+                    p.preview_school_bait_line_stage_v1().unwrap()
+                );
+            }
+        },
+    )
+    .await;
 }
 
 #[tokio::test]

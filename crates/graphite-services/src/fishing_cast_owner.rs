@@ -716,7 +716,7 @@ impl PendingManualFishingCastV1<'_> {
     pub fn supported_terminal_route_v1(&self) -> Option<ManualFishingSupportedTerminalRouteV1> {
         if self
             .composed_loadout_v1()
-            .is_ok_and(|loadout| loadout.modifier_count() >= 2)
+            .is_ok_and(|loadout| loadout.modifier_count() >= 1)
         {
             return Some(ManualFishingSupportedTerminalRouteV1::Composed);
         }
