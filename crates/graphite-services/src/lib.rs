@@ -431,7 +431,8 @@ pub use master_enchant::{
 };
 pub use mending::{
     MENDING_AUTOMATION_AEXP_PER_DURABILITY, MENDING_MANUAL_AEXP_PER_DURABILITY, MendingContext,
-    MendingPolicyError, MendingPreview, preview_mending,
+    MendingNewAexpSettlement, MendingPolicyError, MendingPreview, preview_mending,
+    resolve_mending_from_new_aexp,
 };
 pub use mining_aexp::manual_mining_base_aexp;
 pub use mining_capability::{
