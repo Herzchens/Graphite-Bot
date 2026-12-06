@@ -3642,3 +3642,25 @@ only the single Rod wear event and commits `OVER_CAP_ESCAPED` on the shared modi
 Strengthen, SharpHook, Treasure X, Unbreaking X, Multicatch, Multi Treasure and School Bait keep
 failing closed on `OverCapCatchPending`. Lure has no terminal route yet (persistent cooldown is
 unresolved). `/fish` remains unavailable.
+
+## Versioned exact UpgradeAEXP evaluation (owner decision 2026-12-06)
+
+**Decision — owner-approved, closes the earlier "fractional-power algorithm" blocker**
+
+`UpgradeAEXP(N) = round10(20 × N^1.55)` is evaluated with exact integer arithmetic under the
+algorithm identity `UPGRADE_AEXP_EXACT_INTEGER_POWER_V1`, to be pinned in any future +N job snapshot.
+
+**Implementation**
+
+With `1.55 = 31/20`, the result is `10 × k` where `k` is the largest integer with
+`(2k − 1)^20 ≤ 4^20 × N^31` (nearest-integer rounding of `2 × N^1.55`). The comparison uses a small
+private big-integer and binary search: no floating point, no `powf`, identical on every platform.
+`round10` is interpreted as rounding to the nearest multiple of 10; a tie is impossible for an
+integer `N`. Domain is `1..=u32::MAX`; `+0` is rejected. Tests cover hand-checked levels (+1→20,
++2→60, +5→240, +10→710, +20→2,080), an exact power (`N = 2^20`), monotonicity/rounding over
+`1..=2,000`, and a floating-point cross-check over `1..=5,000`.
+
+**Scope**
+
+Pure evaluator only; no +N attempt settlement or live exposure. The >+20 success continuation and
+Protection Orb magnitudes remain separate owner-approval items.

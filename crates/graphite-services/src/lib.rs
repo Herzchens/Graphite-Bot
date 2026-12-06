@@ -88,6 +88,7 @@ mod soulbind_bind_preflight;
 mod soulbind_state;
 mod soulbind_unbind_lifecycle;
 mod soulbind_unbind_preflight;
+mod upgrade_aexp;
 mod upgrade_appraisal;
 mod upgrade_cost;
 mod upgrade_outcome;
@@ -550,6 +551,9 @@ pub use soulbind_unbind_lifecycle::{
 pub use soulbind_unbind_preflight::{
     OrdinarySoulBindUnbindPreflight, OrdinarySoulBindUnbindPreflightError,
     lock_preview_soulbind_unbind_for_owned_ordinary_equipment,
+};
+pub use upgrade_aexp::{
+    UPGRADE_AEXP_ALGORITHM_VERSION, UpgradeAexp, UpgradeAexpError, upgrade_aexp,
 };
 pub use upgrade_appraisal::{
     ExactUpgradeFactor, UpgradeAppraisalError, UpgradeAppraisalFactors, UpgradeScaledBaseAppraisal,
