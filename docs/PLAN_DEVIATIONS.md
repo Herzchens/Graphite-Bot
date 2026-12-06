@@ -3556,3 +3556,20 @@ A Creation Roll is a discrete uniform value `q ∈ (0, 1]` with resolution 10⁻
 lowest-terms rational (e.g. draw 499,999 → 1/2). It adds no RNG domain, persistence or Forge
 lifecycle: the operation-pinned RNG domain label and the Forge settlement that consumes the roll
 remain part of the unfinished Forge slice, so no live Forge exposure results.
+
+## Linear per-level Fishing enchant scalars (owner decision 2026-12-06)
+
+**Decision — owner-approved**
+
+Unbreaking, Lure, Treasure and Luck of the Sea scale linearly with level I–X: Unbreaking 2% ignore
+chance, Lure 1.5% action speed, Treasure +8% relative branch weight, and Luck of the Sea +6%
+rare-or-better weight with −3% Junk weight, each per level.
+
+**Implementation**
+
+`fishing_rod_linear_level_policy` derives per-mille values from the frozen Level X scalar
+(`percent_at_X × level`), so Level X is reproduced exactly and no second numeric source exists.
+Levels outside I–X, Luck (not in the approved list) and dedicated-policy enchants fail closed.
+These are pre-cap, pre-normalization scalars only: composition, caps and weight normalization belong
+to the Modifier Registry slice (blocked on the caps in the Master Spec), so no route or `/fish`
+exposure results.
