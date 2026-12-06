@@ -49,6 +49,16 @@ pub(crate) fn resolve_manual_sturdy_bait_line_stage_v1(
     resolve_manual_line_stage_v1(rng, preview, true)
 }
 
+/// Resolves the first ordered over-cap line stage for any composed loadout; `sturdy_bait_active`
+/// selects the x0.90 final line-break scaling.
+pub(crate) fn resolve_manual_composed_line_stage_v1(
+    rng: ManualFishingRngContext,
+    preview: ManualFishingUnmodifiedCapabilityPreviewV1,
+    sturdy_bait_active: bool,
+) -> Result<ManualFishingUnmodifiedLineStageV1, ManualFishingUnmodifiedLineStageError> {
+    resolve_manual_line_stage_v1(rng, preview, sturdy_bait_active)
+}
+
 fn resolve_manual_line_stage_v1(
     rng: ManualFishingRngContext,
     preview: ManualFishingUnmodifiedCapabilityPreviewV1,

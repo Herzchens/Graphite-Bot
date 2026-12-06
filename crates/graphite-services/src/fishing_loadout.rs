@@ -154,6 +154,19 @@ impl ManualFishingLoadoutV1 {
         u8::from(self.sturdy_bait) + u8::from(self.school_bait)
     }
 
+    /// The consumed bait categories in canonical order.
+    #[must_use]
+    pub fn consumed_baits(self) -> Vec<FishingBait> {
+        let mut baits = Vec::with_capacity(2);
+        if self.sturdy_bait {
+            baits.push(FishingBait::Sturdy);
+        }
+        if self.school_bait {
+            baits.push(FishingBait::School);
+        }
+        baits
+    }
+
     /// Re-validates a persisted loadout (used by terminal receipt validation).
     pub fn validate(self) -> Result<(), ManualFishingLoadoutError> {
         let mut enchants: Vec<(CanonicalEnchant, u8)> = Vec::new();
