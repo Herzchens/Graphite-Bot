@@ -385,7 +385,7 @@ pub struct ManualFishingSchoolBaitTerminalReceiptV1 {
     pub outcome: ManualFishingModifierTerminalOutcomeV1,
 }
 
-/// Terminal receipt of a manual Fishing cast whose locked loadout composes two or more modifiers.
+/// Terminal receipt of a manual Fishing cast whose locked loadout composes at least one modifier.
 ///
 /// The loadout, bait settlement, cooldown and quantity provenance are all re-validated against
 /// each other at finalize time, so a stored receipt can never claim an effect its loadout lacks.
