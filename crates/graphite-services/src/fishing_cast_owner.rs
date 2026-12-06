@@ -103,8 +103,6 @@ pub enum ManualFishingCastOwnerError {
     ModifierTerminalDurabilityMismatch,
     #[error("survived over-cap Fish cannot commit from the Multicatch terminal path")]
     MulticatchTerminalOverCapPending,
-    #[error("survived over-cap Fish cannot commit from the Multi Treasure terminal path")]
-    MultiTreasureTerminalOverCapPending,
     #[error("survived over-cap Fish cannot commit from the School Bait terminal path")]
     SchoolBaitTerminalOverCapPending,
     #[error(transparent)]
@@ -332,8 +330,8 @@ pub enum PendingManualFishingMultiTreasureSelectedOutcomeV1 {
     LineBroken {
         durability: AppliedFishingRodDurabilityState,
     },
-    OverCapCatchPending {
-        line_stage: ManualFishingUnmodifiedLineStageV1,
+    OverCapEscaped {
+        durability: AppliedFishingRodDurabilityState,
     },
     DirectBook {
         staged: PendingManualFishingDirectBookReceiptV1,
@@ -1160,6 +1158,17 @@ impl PendingManualFishingCastV1<'_> {
             self.preflight.rng,
             self.preflight.area_access.area,
             0,
+        )?)
+    }
+
+    pub fn preview_multi_treasure_fish_capability_v1(
+        &self,
+    ) -> Result<ManualFishingUnmodifiedCapabilityPreviewV1, ManualFishingCastOwnerError> {
+        let candidate = self.preview_multi_treasure_fish_candidate_v1()?;
+        Ok(preview_manual_unmodified_fish_capability_v1(
+            self.preflight.area_access.area,
+            self.preflight.rod.kind,
+            candidate.numeric,
         )?)
     }
 
@@ -2611,6 +2620,37 @@ impl PendingManualFishingCastV1<'_> {
         }
     }
 
+    async fn stage_multi_treasure_landed_fish_v1(
+        &mut self,
+    ) -> Result<PendingManualFishingMultiTreasureSelectedOutcomeV1, ManualFishingCastOwnerError>
+    {
+        let request = self.preview_multi_treasure_fish_candidate_v1()?;
+        let delivery = deliver_fishing_fish_instance_v1(
+            &mut self.tx,
+            self.preflight.operation_id,
+            self.preflight.player_id,
+            request,
+        )
+        .await?;
+        let progression = settle_manual_fishing_successful_progression_v1(
+            &mut self.tx,
+            self.preflight.operation_id,
+            self.preflight.player_id,
+            &ManualFishingSuccessfulProgressionOutcomeV1::Fish {
+                landed_rarities: vec![delivery.rarity],
+            },
+        )
+        .await?;
+        let durability = self.stage_multi_treasure_rod_durability_v1().await?;
+        Ok(
+            PendingManualFishingMultiTreasureSelectedOutcomeV1::LandedFish {
+                delivery,
+                progression,
+                durability,
+            },
+        )
+    }
+
     /// Composes the selected baseline branch for the exact Multi-Treasure-only loadout.
     ///
     /// Multi Treasure never changes the outer branch or Fish identity. Non-book
@@ -2626,49 +2666,48 @@ impl PendingManualFishingCastV1<'_> {
             FishingCatchBranch::Fish => match self.preview_multi_treasure_line_stage_v1()? {
                 ManualFishingUnmodifiedLineStageV1::LineBroken { .. } => {
                     let durability = self.stage_multi_treasure_rod_durability_v1().await?;
-                    Ok(PendingManualFishingMultiTreasureSelectedOutcomeV1::LineBroken {
-                        durability,
-                    })
-                }
-                line_stage @ ManualFishingUnmodifiedLineStageV1::LineSurvivedOverCapCatchPending { .. } => {
-                    Ok(PendingManualFishingMultiTreasureSelectedOutcomeV1::OverCapCatchPending {
-                        line_stage,
-                    })
-                }
-                ManualFishingUnmodifiedLineStageV1::LandedWithoutLineRisk => {
-                    let request = self.preview_multi_treasure_fish_candidate_v1()?;
-                    let delivery = deliver_fishing_fish_instance_v1(
-                        &mut self.tx,
-                        self.preflight.operation_id,
-                        self.preflight.player_id,
-                        request,
-                    )
-                    .await?;
-                    let progression = settle_manual_fishing_successful_progression_v1(
-                        &mut self.tx,
-                        self.preflight.operation_id,
-                        self.preflight.player_id,
-                        &ManualFishingSuccessfulProgressionOutcomeV1::Fish {
-                            landed_rarities: vec![delivery.rarity],
+                    Ok(
+                        PendingManualFishingMultiTreasureSelectedOutcomeV1::LineBroken {
+                            durability,
                         },
                     )
-                    .await?;
-                    let durability = self.stage_multi_treasure_rod_durability_v1().await?;
-                    Ok(PendingManualFishingMultiTreasureSelectedOutcomeV1::LandedFish {
-                        delivery,
-                        progression,
-                        durability,
-                    })
+                }
+                ManualFishingUnmodifiedLineStageV1::LineSurvivedOverCapCatchPending { .. } => {
+                    let ManualFishingUnmodifiedCapabilityPreviewV1::OverCapPending {
+                        catch_chance,
+                        ..
+                    } = self.preview_multi_treasure_fish_capability_v1()?
+                    else {
+                        return Err(ManualFishingCastOwnerError::OverCapStageWithoutOverCapPreview);
+                    };
+                    let draw_ppm = self
+                        .preflight
+                        .rng
+                        .sample_ppm_v1(ManualFishingPpmDrawV1::OverCapCatch)?;
+                    match resolve_over_cap_catch_roll_v1(catch_chance, draw_ppm)?.resolution {
+                        FishingOverCapCatchRollResolution::Landed => {
+                            self.stage_multi_treasure_landed_fish_v1().await
+                        }
+                        FishingOverCapCatchRollResolution::Escaped => {
+                            let durability = self.stage_multi_treasure_rod_durability_v1().await?;
+                            Ok(PendingManualFishingMultiTreasureSelectedOutcomeV1::OverCapEscaped { durability })
+                        }
+                    }
+                }
+                ManualFishingUnmodifiedLineStageV1::LandedWithoutLineRisk => {
+                    self.stage_multi_treasure_landed_fish_v1().await
                 }
             },
             FishingCatchBranch::Junk | FishingCatchBranch::Treasure => {
                 match self.stage_non_fish_candidate_v1(branch).await {
                     Ok(staged) => {
                         let durability = self.stage_multi_treasure_rod_durability_v1().await?;
-                        Ok(PendingManualFishingMultiTreasureSelectedOutcomeV1::NonFish {
-                            staged,
-                            durability,
-                        })
+                        Ok(
+                            PendingManualFishingMultiTreasureSelectedOutcomeV1::NonFish {
+                                staged,
+                                durability,
+                            },
+                        )
                     }
                     Err(ManualFishingCastOwnerError::NonFishRoll(
                         FishingNonFishRollError::EnchantBookRequiresDedicatedResolver,
@@ -2677,10 +2716,12 @@ impl PendingManualFishingCastV1<'_> {
                             self.preview_multi_treasure_selected_direct_books_v1()?;
                         let staged = self.stage_direct_book_candidates_v1(candidates).await?;
                         let durability = self.stage_multi_treasure_rod_durability_v1().await?;
-                        Ok(PendingManualFishingMultiTreasureSelectedOutcomeV1::DirectBook {
-                            staged,
-                            durability,
-                        })
+                        Ok(
+                            PendingManualFishingMultiTreasureSelectedOutcomeV1::DirectBook {
+                                staged,
+                                durability,
+                            },
+                        )
                     }
                     Err(other) => Err(other),
                 }
@@ -3694,8 +3735,10 @@ impl PendingManualFishingCastV1<'_> {
                     durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
                 }
             }
-            PendingManualFishingMultiTreasureSelectedOutcomeV1::OverCapCatchPending { .. } => {
-                return Err(ManualFishingCastOwnerError::MultiTreasureTerminalOverCapPending);
+            PendingManualFishingMultiTreasureSelectedOutcomeV1::OverCapEscaped { durability } => {
+                ManualFishingModifierTerminalOutcomeV1::OverCapEscaped {
+                    durability: self.modifier_terminal_durability_receipt_v1(&durability)?,
+                }
             }
             PendingManualFishingMultiTreasureSelectedOutcomeV1::DirectBook {
                 staged,
