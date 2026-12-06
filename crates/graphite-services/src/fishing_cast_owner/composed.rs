@@ -359,13 +359,13 @@ impl PendingManualFishingCastV1<'_> {
         }
     }
 
-    /// Atomically commits one composed outcome for a loadout of two or more modifiers.
+    /// Atomically commits one composed outcome for a loadout with at least one modifier.
     pub async fn commit_composed_v1(
         mut self,
     ) -> Result<ManualFishingComposedTerminalReceiptV1, ManualFishingCastOwnerError> {
         let loadout = self.composed_loadout_v1()?;
         if loadout.modifier_count() < 1 {
-            return Err(ManualFishingCastOwnerError::ComposedRequiresMultipleModifiers);
+            return Err(ManualFishingCastOwnerError::ComposedRequiresModifier);
         }
         let cooldown = self.composed_cooldown_v1(loadout)?;
         let bait_settlement = self.bait.clone();

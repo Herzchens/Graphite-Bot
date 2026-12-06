@@ -246,7 +246,7 @@ pub enum ManualFishingCastOwnerError {
     #[error(transparent)]
     Leveled(#[from] crate::ManualFishingLeveledKernelError),
     #[error("composed Fishing commits require a loadout with at least two modifiers")]
-    ComposedRequiresMultipleModifiers,
+    ComposedRequiresModifier,
 }
 
 /// Provisional Junk or non-book Treasure delivery and reward children in a single
