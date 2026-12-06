@@ -47,6 +47,7 @@ mod fishing_rod_durability;
 mod fishing_rod_durability_receipt;
 mod fishing_rod_durability_state;
 mod fishing_rod_level_x;
+mod fishing_rod_linear_level;
 mod fishing_rod_state;
 mod fishing_school_bait;
 mod fishing_species;
@@ -355,6 +356,10 @@ pub use fishing_rod_level_x::{
     FishingRodLevelXEffect, FishingRodLevelXPolicy, FishingRodLevelXPolicyError,
     TreasureLevelXBranchWeightPreview, fishing_rod_level_x_policy,
     preview_treasure_level_x_branch_weight,
+};
+pub use fishing_rod_linear_level::{
+    FISHING_ROD_LINEAR_LEVEL_MAX, FISHING_ROD_LINEAR_LEVEL_MIN, FishingRodLinearLevelEffect,
+    FishingRodLinearLevelError, FishingRodLinearLevelPolicy, fishing_rod_linear_level_policy,
 };
 pub use fishing_rod_state::{
     EquippedFishingRodCastSnapshot, EquippedFishingRodCastSnapshotError,
