@@ -291,10 +291,22 @@ mod tests {
             );
         }
         assert_eq!(
-            ManualFishingLoadoutV1::from_locked_state(WOOD, [(CanonicalEnchant::Mending, 1)], []),
+            ManualFishingLoadoutV1::from_locked_state(WOOD, [(CanonicalEnchant::Luck, 1)], []),
             Err(ManualFishingLoadoutError::UnsupportedEnchant(
-                CanonicalEnchant::Mending
+                CanonicalEnchant::Luck
             ))
+        );
+        assert_eq!(
+            ManualFishingLoadoutV1::from_locked_state(WOOD, [(CanonicalEnchant::Mending, 2)], []),
+            Err(ManualFishingLoadoutError::LevelOutOfRange(
+                CanonicalEnchant::Mending,
+                2
+            ))
+        );
+        assert!(
+            ManualFishingLoadoutV1::from_locked_state(WOOD, [(CanonicalEnchant::Mending, 1)], [])
+                .unwrap()
+                .mending
         );
         assert_eq!(
             ManualFishingLoadoutV1::from_locked_state(
