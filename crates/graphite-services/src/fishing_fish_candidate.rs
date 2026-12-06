@@ -20,6 +20,8 @@ pub enum ManualFishingUnmodifiedFishCandidateError {
     EmptyVariantPool,
     #[error("canonical Fishing variant probability cannot be represented on the v1 integer scale")]
     UnsupportedVariantProbability,
+    #[error("Luck of the Sea level is outside the supported I-X range")]
+    UnsupportedLuckOfTheSeaLevel,
 }
 
 /// Previews exactly one *unmodified* fish candidate from the operation's pinned RNG domains.
@@ -37,14 +39,26 @@ pub fn preview_manual_fishing_unmodified_fish_candidate_v1(
     area: FishingArea,
     fish_slot: u8,
 ) -> Result<FishingFishInstanceDeliveryRequestV1, ManualFishingUnmodifiedFishCandidateError> {
+    preview_manual_fishing_fish_candidate_v2(rng, area, fish_slot, None)
+}
+
+/// Fish candidate preview with an optional Luck of the Sea level I-X on the species draw.
+///
+/// With `None` it is exactly the unmodified candidate; a level only reweights the species pool
+/// (rare-or-better rows) before the same pinned `FishSpecies` draw.
+pub fn preview_manual_fishing_fish_candidate_v2(
+    rng: ManualFishingRngContext,
+    area: FishingArea,
+    fish_slot: u8,
+    luck_of_the_sea_level: Option<u8>,
+) -> Result<FishingFishInstanceDeliveryRequestV1, ManualFishingUnmodifiedFishCandidateError> {
     let species_pool = fishing_area_species_pool(area);
     if species_pool.is_empty() {
         return Err(ManualFishingUnmodifiedFishCandidateError::EmptySpeciesPool);
     }
-    let species_weights = species_pool
-        .iter()
-        .map(|row| u64::from(row.pool_weight))
-        .collect::<Vec<_>>();
+    let species_weights =
+        crate::manual_fishing_leveled_species_weights_v2(area, luck_of_the_sea_level)
+            .map_err(|_| ManualFishingUnmodifiedFishCandidateError::UnsupportedLuckOfTheSeaLevel)?;
     let species_index = rng.sample_weighted_v1(
         ManualFishingWeightedDrawV1::FishSpecies { fish_slot },
         &species_weights,

@@ -10,6 +10,10 @@ use crate::ManualFishingLoadoutV1;
 use crate::fishing_mending::apply_manual_fishing_mending_v1;
 use crate::fishing_terminal::finalize_manual_fishing_composed_v1;
 use crate::fishing_unmodified_line_stage::resolve_manual_composed_line_stage_v1;
+use crate::{
+    manual_fishing_leveled_cooldown_v2, preview_manual_fishing_fish_candidate_v2,
+    resolve_manual_fishing_leveled_branch_v2, resolve_manual_fishing_unbreaking_wear_v2,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PendingManualFishingComposedSelectedOutcomeV1 {
@@ -79,11 +83,7 @@ impl PendingManualFishingCastV1<'_> {
         &self,
         loadout: ManualFishingLoadoutV1,
     ) -> Result<ManualMineFishCooldownPolicy, ManualFishingCastOwnerError> {
-        if loadout.lure_x {
-            lure_x_cooldown_policy_v1()
-        } else {
-            Ok(manual_mine_fish_cooldown_policy(&[])?)
-        }
+        Ok(manual_fishing_leveled_cooldown_v2(loadout.lure)?)
     }
 
     /// Treasure X reweights the outer branch; every other modifier keeps the frozen base weights.
@@ -91,11 +91,11 @@ impl PendingManualFishingCastV1<'_> {
         &self,
         loadout: ManualFishingLoadoutV1,
     ) -> Result<FishingCatchBranch, ManualFishingCastOwnerError> {
-        Ok(if loadout.treasure_x {
-            resolve_manual_fishing_treasure_x_branch_v1(self.preflight.rng)?
-        } else {
-            resolve_manual_fishing_unmodified_base_branch_v1(self.preflight.rng)?
-        })
+        Ok(resolve_manual_fishing_leveled_branch_v2(
+            self.preflight.rng,
+            loadout.treasure,
+            loadout.luck_of_the_sea,
+        )?)
     }
 
     /// Resolves quantity (Multicatch, then School Bait on the Multicatch count), candidates,
@@ -117,10 +117,11 @@ impl PendingManualFishingCastV1<'_> {
             school_quantity.map_or(base_count, |quantity| quantity.quantity.final_fish_count());
         let mut candidates = Vec::with_capacity(usize::from(final_count));
         for fish_slot in 0..final_count {
-            candidates.push(preview_manual_fishing_unmodified_fish_candidate_v1(
+            candidates.push(preview_manual_fishing_fish_candidate_v2(
                 self.preflight.rng,
                 self.preflight.area_access.area,
                 fish_slot,
+                loadout.luck_of_the_sea,
             )?);
         }
         let numeric = candidates
@@ -160,10 +161,11 @@ impl PendingManualFishingCastV1<'_> {
         let resolution = if line_broken {
             FishingRodDurabilityResolution::LineBreak
         } else {
-            let prevented = if loadout.unbreaking_x {
-                resolve_manual_fishing_unbreaking_x_wear_v1(self.preflight.rng)?.prevented
-            } else {
-                false
+            let prevented = match loadout.unbreaking {
+                Some(level) => {
+                    resolve_manual_fishing_unbreaking_wear_v2(self.preflight.rng, level)?.prevented
+                }
+                None => false,
             };
             FishingRodDurabilityResolution::CompletedCastAttempt {
                 ordinary_event_prevented_by_unbreaking: prevented,
@@ -425,16 +427,19 @@ impl PendingManualFishingCastV1<'_> {
                 },
             ),
         };
-        let unbreaking_wear = if loadout.unbreaking_x
-            && !matches!(
-                outcome,
-                ManualFishingModifierTerminalOutcomeV1::LineBroken { .. }
-            ) {
-            Some(resolve_manual_fishing_unbreaking_x_wear_v1(
-                self.preflight.rng,
-            )?)
-        } else {
-            None
+        let unbreaking_wear = match loadout.unbreaking {
+            Some(level)
+                if !matches!(
+                    outcome,
+                    ManualFishingModifierTerminalOutcomeV1::LineBroken { .. }
+                ) =>
+            {
+                Some(resolve_manual_fishing_unbreaking_wear_v2(
+                    self.preflight.rng,
+                    level,
+                )?)
+            }
+            _ => None,
         };
         let receipt = ManualFishingComposedTerminalReceiptV1 {
             receipt_kind: ManualFishingTerminalReceiptKindV1::Composed,

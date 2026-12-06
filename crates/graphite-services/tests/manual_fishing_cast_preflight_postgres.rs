@@ -262,7 +262,7 @@ async fn supported_terminal_router_derives_strengthen_level_from_locked_rod() {
 }
 
 #[tokio::test]
-async fn supported_terminal_router_keeps_lure_below_x_fail_closed_and_rolls_back_preflight() {
+async fn supported_terminal_router_keeps_plain_luck_fail_closed_and_rolls_back_preflight() {
     let Some(store) = test_store().await else {
         return;
     };
@@ -283,7 +283,7 @@ async fn supported_terminal_router_keeps_lure_below_x_fail_closed_and_rolls_back
         3,
     )
     .await;
-    seed_enchant(&store, rod_id, "LURE", 9).await;
+    seed_enchant(&store, rod_id, "LUCK", 1).await;
     let key = format!("test:manual-fishing-request:{nonce}:router-lure-ix");
 
     let operation = {
@@ -390,7 +390,7 @@ async fn supported_terminal_router_commits_lure_x_with_exact_cooldown_and_replay
     let ManualFishingSupportedTerminalReceiptV1::Composed(receipt) = &first else {
         panic!("router must select the composed terminal owner");
     };
-    assert!(receipt.loadout.lure_x);
+    assert_eq!(receipt.loadout.lure, Some(10));
     assert_eq!(receipt.cooldown_millis, 8_696);
     assert_eq!(
         operation_state(&store, operation.operation_id).await,
@@ -818,6 +818,83 @@ async fn composed_pipeline_matches_every_legacy_single_modifier_route() {
         },
     )
     .await;
+}
+
+#[tokio::test]
+async fn composed_leveled_enchants_commit_with_level_exact_cooldown_wear_and_luck_of_the_sea() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    // Levels below X for the linear enchants plus Luck of the Sea; four normal-class slots.
+    for round in 0..12 {
+        let nonce = Uuid::now_v7();
+        let actor = positive_snowflake(nonce);
+        let player_id = seed_player(&store, actor).await;
+        set_account_level(&store, player_id, 10).await;
+        let rod_id = seed_ordinary_rod(
+            &store,
+            player_id,
+            nonce,
+            "composed-leveled",
+            "WOOD",
+            200,
+            600,
+            false,
+            4,
+            3,
+        )
+        .await;
+        for (enchant, level) in [
+            ("FISHING_ROD_TREASURE", 3),
+            ("UNBREAKING", 5),
+            ("LURE", 6),
+            ("LUCK_OF_THE_SEA", 4),
+        ] {
+            seed_enchant(&store, rod_id, enchant, level).await;
+        }
+        let key = format!("test:manual-fishing-request:{nonce}:composed-leveled-{round}");
+        create_pending_request(&store, actor, &key, FishingArea::River).await;
+        let first = commit_supported_manual_fishing_cast_request_v1(
+            store.pool().begin().await.unwrap(),
+            u64::try_from(actor).unwrap(),
+            &key,
+            FishingArea::River,
+        )
+        .await
+        .unwrap();
+        let ManualFishingSupportedTerminalReceiptV1::Composed(receipt) = &first else {
+            panic!("router must select the composed terminal owner");
+        };
+        let loadout = receipt.loadout;
+        assert_eq!(
+            (
+                loadout.treasure,
+                loadout.unbreaking,
+                loadout.lure,
+                loadout.luck_of_the_sea
+            ),
+            (Some(3), Some(5), Some(6), Some(4))
+        );
+        assert_eq!(
+            receipt.cooldown_millis,
+            graphite_services::manual_fishing_leveled_cooldown_v2(Some(6))
+                .unwrap()
+                .cooldown_millis
+        );
+        assert!(receipt.cooldown_millis < 10_000 && receipt.cooldown_millis > 8_696);
+        if let Some(wear) = receipt.unbreaking_wear {
+            assert_eq!(wear.chance_ppm, 100_000);
+        }
+        let replay = commit_supported_manual_fishing_cast_request_v1(
+            store.pool().begin().await.unwrap(),
+            u64::try_from(actor).unwrap(),
+            &key,
+            FishingArea::River,
+        )
+        .await
+        .unwrap();
+        assert_eq!(replay, first);
+    }
 }
 
 #[tokio::test]

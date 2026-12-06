@@ -243,6 +243,8 @@ pub enum ManualFishingCastOwnerError {
     Loadout(#[from] ManualFishingLoadoutError),
     #[error(transparent)]
     Mending(#[from] ManualFishingMendingError),
+    #[error(transparent)]
+    Leveled(#[from] crate::ManualFishingLeveledKernelError),
     #[error("composed Fishing commits require a loadout with at least two modifiers")]
     ComposedRequiresMultipleModifiers,
 }

@@ -2,9 +2,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
-    BAIT_RACK_MAX_LEVEL, CanonicalEnchant, EquipmentTier, EquippedFishingRodKind, FishingBait,
-    MULTI_TREASURE_MAX_LEVEL, MULTICATCH_MAX_LEVEL, SHARP_HOOK_MAX_LEVEL, STRENGTHEN_MAX_LEVEL,
-    canonical_enchant_max_resulting_level,
+    BAIT_RACK_MAX_LEVEL, CanonicalEnchant, EquipmentTier, EquippedFishingRodKind,
+    FISHING_ROD_LINEAR_LEVEL_MAX, FishingBait, MULTI_TREASURE_MAX_LEVEL, MULTICATCH_MAX_LEVEL,
+    SHARP_HOOK_MAX_LEVEL, STRENGTHEN_MAX_LEVEL, canonical_enchant_max_resulting_level,
 };
 
 /// Typed, validated modifier loadout of one ordinary manual Fishing cast.
@@ -19,9 +19,14 @@ use crate::{
 pub struct ManualFishingLoadoutV1 {
     pub strengthen: Option<u8>,
     pub sharp_hook: Option<u8>,
-    pub treasure_x: bool,
-    pub unbreaking_x: bool,
-    pub lure_x: bool,
+    /// Fishing Rod Treasure level I-X (+8% relative Treasure branch weight per level).
+    pub treasure: Option<u8>,
+    /// Unbreaking level I-X (2% ordinary-wear prevention per level).
+    pub unbreaking: Option<u8>,
+    /// Lure level I-X (1.5% action speed per level).
+    pub lure: Option<u8>,
+    /// Luck of the Sea level I-X (+6% rare-or-better species, -3% Junk per level).
+    pub luck_of_the_sea: Option<u8>,
     pub multicatch: Option<u8>,
     pub multi_treasure: Option<u8>,
     pub bait_rack: Option<u8>,
@@ -74,13 +79,6 @@ impl ManualFishingLoadoutV1 {
                     Err(ManualFishingLoadoutError::LevelOutOfRange(enchant, level))
                 }
             };
-            let level_x = || {
-                if level == canonical_enchant_max_resulting_level(enchant) {
-                    Ok(())
-                } else {
-                    Err(ManualFishingLoadoutError::LevelOutOfRange(enchant, level))
-                }
-            };
             match enchant {
                 CanonicalEnchant::Strengthen => {
                     loadout.strengthen = Some(ranged(STRENGTHEN_MAX_LEVEL)?);
@@ -98,8 +96,10 @@ impl ManualFishingLoadoutV1 {
                     loadout.bait_rack = Some(ranged(BAIT_RACK_MAX_LEVEL)?);
                 }
                 CanonicalEnchant::FishingRodTreasure => {
-                    level_x()?;
-                    loadout.treasure_x = true;
+                    loadout.treasure = Some(ranged(FISHING_ROD_LINEAR_LEVEL_MAX)?);
+                }
+                CanonicalEnchant::LuckOfTheSea => {
+                    loadout.luck_of_the_sea = Some(ranged(FISHING_ROD_LINEAR_LEVEL_MAX)?);
                 }
                 CanonicalEnchant::Mending => {
                     ranged(canonical_enchant_max_resulting_level(
@@ -108,12 +108,10 @@ impl ManualFishingLoadoutV1 {
                     loadout.mending = true;
                 }
                 CanonicalEnchant::Unbreaking => {
-                    level_x()?;
-                    loadout.unbreaking_x = true;
+                    loadout.unbreaking = Some(ranged(FISHING_ROD_LINEAR_LEVEL_MAX)?);
                 }
                 CanonicalEnchant::Lure => {
-                    level_x()?;
-                    loadout.lure_x = true;
+                    loadout.lure = Some(ranged(FISHING_ROD_LINEAR_LEVEL_MAX)?);
                 }
                 other => return Err(ManualFishingLoadoutError::UnsupportedEnchant(other)),
             }
@@ -138,9 +136,10 @@ impl ManualFishingLoadoutV1 {
     pub fn modifier_count(self) -> u8 {
         u8::from(self.strengthen.is_some())
             + u8::from(self.sharp_hook.is_some())
-            + u8::from(self.treasure_x)
-            + u8::from(self.unbreaking_x)
-            + u8::from(self.lure_x)
+            + u8::from(self.treasure.is_some())
+            + u8::from(self.unbreaking.is_some())
+            + u8::from(self.lure.is_some())
+            + u8::from(self.luck_of_the_sea.is_some())
             + u8::from(self.multicatch.is_some())
             + u8::from(self.multi_treasure.is_some())
             + u8::from(self.bait_rack.is_some())
@@ -196,12 +195,11 @@ impl ManualFishingLoadoutV1 {
         if let Some(level) = self.bait_rack {
             push(CanonicalEnchant::BaitRack, level);
         }
-        let x = |enchant| canonical_enchant_max_resulting_level(enchant);
-        if self.treasure_x {
-            push(
-                CanonicalEnchant::FishingRodTreasure,
-                x(CanonicalEnchant::FishingRodTreasure),
-            );
+        if let Some(level) = self.treasure {
+            push(CanonicalEnchant::FishingRodTreasure, level);
+        }
+        if let Some(level) = self.luck_of_the_sea {
+            push(CanonicalEnchant::LuckOfTheSea, level);
         }
         if self.mending {
             push(
@@ -209,14 +207,11 @@ impl ManualFishingLoadoutV1 {
                 canonical_enchant_max_resulting_level(CanonicalEnchant::Mending),
             );
         }
-        if self.unbreaking_x {
-            push(
-                CanonicalEnchant::Unbreaking,
-                x(CanonicalEnchant::Unbreaking),
-            );
+        if let Some(level) = self.unbreaking {
+            push(CanonicalEnchant::Unbreaking, level);
         }
-        if self.lure_x {
-            push(CanonicalEnchant::Lure, x(CanonicalEnchant::Lure));
+        if let Some(level) = self.lure {
+            push(CanonicalEnchant::Lure, level);
         }
         let mut baits = Vec::new();
         if self.sturdy_bait {
@@ -268,7 +263,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(loadout.strengthen, Some(4));
-        assert!(loadout.unbreaking_x && loadout.school_bait && loadout.sturdy_bait);
+        assert!(loadout.unbreaking == Some(10) && loadout.school_bait && loadout.sturdy_bait);
         assert_eq!(loadout.bait_rack, Some(2));
         assert_eq!(loadout.modifier_count(), 5);
         assert_eq!(loadout.consumed_bait_categories(), 2);
@@ -344,15 +339,15 @@ mod tests {
     }
 
     #[test]
-    fn level_ranges_and_level_x_only_enchants_are_enforced() {
+    fn level_ranges_are_enforced() {
         for (enchant, level) in [
             (CanonicalEnchant::Strengthen, 0),
             (CanonicalEnchant::Strengthen, STRENGTHEN_MAX_LEVEL + 1),
             (CanonicalEnchant::BaitRack, BAIT_RACK_MAX_LEVEL + 1),
             (CanonicalEnchant::Multicatch, 0),
-            (CanonicalEnchant::FishingRodTreasure, 9),
-            (CanonicalEnchant::Unbreaking, 9),
-            (CanonicalEnchant::Lure, 1),
+            (CanonicalEnchant::FishingRodTreasure, 0),
+            (CanonicalEnchant::Unbreaking, 0),
+            (CanonicalEnchant::Lure, FISHING_ROD_LINEAR_LEVEL_MAX + 1),
         ] {
             assert_eq!(
                 ManualFishingLoadoutV1::from_locked_state(WOOD, [(enchant, level)], []),
