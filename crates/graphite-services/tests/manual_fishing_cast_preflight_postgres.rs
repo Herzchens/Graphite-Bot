@@ -3274,11 +3274,11 @@ async fn selected_unmodified_river_attempt_never_issues_unresolved_fish_rewards(
             }
             (
                 FishingCatchBranch::Fish,
-                PendingManualFishingUnmodifiedSelectedOutcomeV1::OverCapCatchPending { line_stage },
+                PendingManualFishingUnmodifiedSelectedOutcomeV1::OverCapEscaped { durability },
             ) => {
                 assert!(matches!(
-                    line_stage,
-                    ManualFishingUnmodifiedLineStageV1::LineSurvivedOverCapCatchPending { .. }
+                    durability,
+                    AppliedFishingRodDurabilityState::Ordinary { .. }
                 ));
             }
             (

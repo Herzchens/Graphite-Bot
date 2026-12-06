@@ -3507,3 +3507,20 @@ pure functions with boundary, tie-rounding, overflow and draw-range tests. This 
 persistence, wiring or live exposure: the terminal routes still treat `OverCapCatchPending` as
 unsupported, so `/fish` stays unavailable until the stage/terminal owners consume this kernel and the
 remaining blockers (Lure cooldown, Mending, modifier registry) are closed.
+
+## Unmodified ordinary route consumes the over-cap catch roll
+
+**Decision — builds on the owner-approved over-cap mapping**
+
+For the zero-modifier ordinary Rod route only, a Fish that survives the line-break roll now draws the
+independent `OverCapCatch` PPM bucket and resolves with `resolve_over_cap_catch_roll_v1`.
+A landed result stages the same Fish delivery, successful progression and single Rod wear event as an
+in-capability catch. An escape stages only the single operation-keyed Rod wear event: no Fish, no XP,
+no AEXP. The terminal receipt gains an additive `OVER_CAP_ESCAPED` branch (JSON-tagged, no schema
+change); COMMITTED replay returns the stored receipt without rerolling or rewearing.
+
+**Still not exposed**
+
+The eleven modifier routes still treat `OverCapCatchPending` as unsupported, and `/fish` stays
+unavailable until Lure cooldown, Mending and shared modifier composition are authoritative.
+Verification: local unit/policy tests and clippy; the PostgreSQL staging/replay test runs in CI.
