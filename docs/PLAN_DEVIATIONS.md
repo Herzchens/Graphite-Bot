@@ -3471,3 +3471,21 @@ general-cast blockers.
 Keep Discord `/fish` unavailable. The next live-command gate still requires authoritative handling
 for every reachable production state, including the unresolved over-cap catch RNG mapping, Lure
 cooldown persistence, manual Mending lifecycle and shared modifier-cap composition.
+
+## Rust 1.100.1 toolchain and direct-dependency refresh
+
+**Decision — owner-approved modernization**
+
+Rust stable was verified as 1.100.1 (2026-11-25) from the official channel manifest. The toolchain,
+workspace `rust-version`, and CI are moved to 1.100.1. Direct pins were refreshed to the latest
+stable releases: anyhow 1.0.105, blake3 1.8.9, serde_json 1.0.154, sha2 0.11.3, sqlx 0.9.1,
+thiserror 2.0.21, tokio 1.54.1, uuid 1.29.3. `Swatinem/rust-cache` moves to v2.9.3. `Cargo.lock` is
+now tracked and CI uses `--locked`, so builds are reproducible. No gameplay, schema, or RNG change.
+
+**Open finding — UNRESOLVED (needs owner decision)**
+
+`cargo audit` reports advisories only through `serenity 0.12.5 -> tokio-tungstenite 0.21 ->
+rustls 0.22.4 / rustls-webpki 0.102.8` (RUSTSEC-2026-0346/0349/0049/0098/0099/0104/0382), plus
+`chrono` flagged unmaintained (RUSTSEC-2026-0543, no fix). No stable serenity release newer than
+0.12.5 exists. Replacing the Discord client library is a material architecture change and is not
+mixed into this slice.

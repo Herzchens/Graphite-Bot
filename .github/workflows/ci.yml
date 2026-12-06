@@ -33,18 +33,18 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: 1.98.1
+          toolchain: 1.100.1
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2.9.2
+      - uses: Swatinem/rust-cache@v2.9.3
 
       - name: Check formatting
         run: cargo fmt --all -- --check
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
       - name: Test
-        run: cargo test --workspace --all-features
+        run: cargo test --locked --workspace --all-features
 
   fishing-determinism:
     name: fishing determinism (${{ matrix.os }})
@@ -58,13 +58,13 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: 1.98.1
-      - uses: Swatinem/rust-cache@v2.9.2
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@v2.9.3
 
       - name: Test deterministic Fishing contracts
         run: |
-          cargo test -p graphite-core rng::tests::
-          cargo test -p graphite-services --lib fishing_rng::tests::
-          cargo test -p graphite-services --test fishing_numeric_policy
-          cargo test -p graphite-services --test fishing_weight_bridge_policy
-          cargo test -p graphite-services --test fishing_balance_regression
+          cargo test --locked -p graphite-core rng::tests::
+          cargo test --locked -p graphite-services --lib fishing_rng::tests::
+          cargo test --locked -p graphite-services --test fishing_numeric_policy
+          cargo test --locked -p graphite-services --test fishing_weight_bridge_policy
+          cargo test --locked -p graphite-services --test fishing_balance_regression
