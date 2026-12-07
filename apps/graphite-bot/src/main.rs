@@ -109,7 +109,7 @@ enum CommandPayload {
     /// `None` means the repair arguments were malformed.
     Repair(Option<RepairAction>),
     /// `(book id, item id)`; `None` means the arguments were malformed.
-    Enchant(Option<(uuid::Uuid, uuid::Uuid)>),
+    Enchant(Option<(uuid::Uuid, uuid::Uuid, i64)>),
     /// `None` means the smelt arguments were malformed.
     Smelt(Option<SmeltAction>),
     /// `None` means the upgrade arguments were malformed.
@@ -1107,7 +1107,7 @@ impl App {
         external_request_key: String,
         payload: CommandPayload,
     ) -> Reply {
-        let CommandPayload::Enchant(Some((book_id, item_id))) = payload else {
+        let CommandPayload::Enchant(Some((book_id, item_id, top_up))) = payload else {
             return Reply::private(ENCHANT_USAGE);
         };
         let tx = match self.store.pool().begin().await {
@@ -1123,6 +1123,7 @@ impl App {
             &external_request_key,
             book_id,
             item_id,
+            top_up,
         )
         .await
         {
@@ -1919,11 +1920,14 @@ fn parse_smelt_request(args: &str) -> Option<SmeltAction> {
     }
 }
 
-const ENCHANT_USAGE: &str = "Usage: `g enchant <book id> <fishing rod id>`.";
+const ENCHANT_USAGE: &str = "Usage: `g enchant <book id> <fishing rod id> [top-up]`.";
 
-fn parse_enchant_request(args: &str) -> Option<(uuid::Uuid, uuid::Uuid)> {
+fn parse_enchant_request(args: &str) -> Option<(uuid::Uuid, uuid::Uuid, i64)> {
     match args.split_ascii_whitespace().collect::<Vec<_>>().as_slice() {
-        [book, item] => Some((book.parse().ok()?, item.parse().ok()?)),
+        [book, item] => Some((book.parse().ok()?, item.parse().ok()?, 0)),
+        [book, item, top_up] => {
+            Some((book.parse().ok()?, item.parse().ok()?, top_up.parse().ok()?))
+        }
         _ => None,
     }
 }

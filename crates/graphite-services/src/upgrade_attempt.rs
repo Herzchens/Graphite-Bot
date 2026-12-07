@@ -25,11 +25,13 @@ use uuid::Uuid;
 use crate::request_operation::{
     RequestOperationError, RequestResolution, finalize_request_operation, lock_request_operation,
 };
+use crate::soulbind_state::is_soulbound;
 use crate::{
-    EquipmentSlot, EquipmentTier, OrdinaryEquipmentEnhancedResolverError,
-    ResolvedUpgradeLevelTransition, UpgradeAexpError, UpgradeAttemptCostError,
-    UpgradeLevelStateWriterError, UpgradeOutcomePolicyError, UpgradeProbability,
-    forge_material_key, lock_owned_ordinary_equipment_enhanced_appraisal,
+    CanonicalEquipmentAppraisalError, EquipmentSlot, EquipmentTier,
+    OrdinaryEquipmentEnhancedResolverError, ResolvedUpgradeLevelTransition, SoulBindPolicyError,
+    UpgradeAexpError, UpgradeAttemptCostError, UpgradeLevelStateWriterError,
+    UpgradeOutcomePolicyError, UpgradeProbability, compose_canonical_equipment_appraisal,
+    forge_material_key, lock_owned_ordinary_equipment_enhanced_appraisal, preview_soulbind_top_up,
     preview_upgrade_attempt_resource_cost, upgrade_aexp, upgrade_base_outcome_policy,
     write_resolved_upgrade_level_transition_to_owned_ordinary_equipment,
 };
@@ -57,10 +59,14 @@ pub enum UpgradeAttemptError {
         units: u64,
         material: &'static str,
     },
-    #[error(
-        "only an unenchanted, unbound ordinary Sword or Pickaxe in the Tool Locker can be upgraded"
-    )]
+    #[error("only an unenchanted ordinary Sword or Pickaxe in the Tool Locker can be upgraded")]
     ItemUnavailable,
+    #[error("you need {needed} Money in your Wallet")]
+    InsufficientMoney { needed: i64 },
+    #[error(transparent)]
+    SoulBind(#[from] SoulBindPolicyError),
+    #[error(transparent)]
+    Composition(#[from] CanonicalEquipmentAppraisalError),
     #[error("+{MAX_LIVE_UPGRADE_LEVEL} is the current upgrade ceiling")]
     AtCeiling,
     #[error("Discord snowflake is outside the signed database range")]
@@ -169,8 +175,6 @@ async fn attempt(
             AND NOT i.is_starter \
             AND NOT EXISTS (SELECT 1 FROM item_instance_embedded_enchants e \
                              WHERE e.item_instance_id = i.id) \
-            AND NOT EXISTS (SELECT 1 FROM item_instance_soulbind_state s \
-                             WHERE s.item_instance_id = i.id AND s.is_soulbound) \
           FOR UPDATE OF i",
     )
     .bind(item_id)
@@ -178,9 +182,8 @@ async fn attempt(
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(UpgradeAttemptError::ItemUnavailable)?;
-    let appraisal = lock_owned_ordinary_equipment_enhanced_appraisal(tx, player_id, item_id)
-        .await?
-        .recraft;
+    let enhanced = lock_owned_ordinary_equipment_enhanced_appraisal(tx, player_id, item_id).await?;
+    let appraisal = enhanced.recraft;
     // Only tiers and slots whose +N stats Mining composes.
     if !matches!(
         appraisal.slot,
@@ -199,30 +202,45 @@ async fn attempt(
         .activity_xp;
     let material = forge_material_key(cost.reinforcement_material)
         .ok_or(UpgradeAttemptError::ItemUnavailable)?;
-    if action.confirmed_target_level != target || action.confirmed_money_cost != cost.money_cost {
+    // A SoulBound item owes the top-up only if the attempt succeeds, but the player must confirm and
+    // be able to pay the maximum, so success can never be rolled back for lack of Money.
+    let top_up = if is_soulbound(tx, item_id).await? {
+        let raised = compose_canonical_equipment_appraisal(
+            appraisal.base_appraisal,
+            appraisal.creation_roll,
+            target,
+            enhanced.embedded_enchant_value,
+        )?;
+        preview_soulbind_top_up(
+            enhanced.enhanced_canonical_appraisal,
+            raised.enhanced_canonical_appraisal,
+        )?
+        .money_charge
+    } else {
+        0
+    };
+    let maximum = cost
+        .money_cost
+        .checked_add(top_up)
+        .ok_or(UpgradeAttemptError::AtCeiling)?;
+    let wallet: i64 = sqlx::query_scalar("SELECT wallet FROM player_balances WHERE player_id = $1")
+        .bind(player_id)
+        .fetch_one(&mut **tx)
+        .await?;
+    if action.confirmed_target_level != target || action.confirmed_money_cost != maximum {
         return Err(UpgradeAttemptError::Quote {
             target,
-            money: cost.money_cost,
+            money: maximum,
             activity_xp: xp,
             units: cost.reinforcement_units,
             material,
         });
     }
 
-    let provenance = json!({"item_id": item_id, "target": target});
-    if cost.money_cost > 0 {
-        apply_wallet_spend(
-            tx,
-            &WalletSpendRequest {
-                operation_id,
-                player_id,
-                amount: cost.money_cost,
-                source: "UPGRADE".to_owned(),
-                provenance: provenance.clone(),
-            },
-        )
-        .await?;
+    if wallet < maximum {
+        return Err(UpgradeAttemptError::InsufficientMoney { needed: maximum });
     }
+    let provenance = json!({"item_id": item_id, "target": target});
     apply_activity_xp_mutation(
         tx,
         &ActivityXpMutationRequest {
@@ -276,6 +294,20 @@ async fn attempt(
         }
         None => current,
     };
+    let money_spent = cost.money_cost + if succeeded { top_up } else { 0 };
+    if money_spent > 0 {
+        apply_wallet_spend(
+            tx,
+            &WalletSpendRequest {
+                operation_id,
+                player_id,
+                amount: money_spent,
+                source: "UPGRADE".to_owned(),
+                provenance: json!({"item_id": item_id, "target": target, "top_up": top_up}),
+            },
+        )
+        .await?;
+    }
     Ok(UpgradeAttemptReceiptV1 {
         operation_id,
         player_id,
@@ -284,7 +316,7 @@ async fn attempt(
         succeeded,
         downgraded,
         new_level,
-        money_spent: cost.money_cost,
+        money_spent,
     })
 }
 

@@ -20,6 +20,7 @@ async fn a_book_enchants_a_rod_once_and_other_targets_are_refused() {
                 &request,
                 book,
                 target,
+                0,
             )
             .await
         }

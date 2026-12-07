@@ -26,9 +26,14 @@ use crate::request_operation::{
     RequestOperationError, RequestResolution, child_operation, close_child_operation,
     finalize_request_operation, lock_request_operation,
 };
+use crate::soulbind_state::is_soulbound;
 use crate::{
-    AdvancedForgePromotion, AdvancedForgeStackRecipe, ForgePolicyError,
-    advanced_forge_promotion_policy, advanced_forge_stack_policy, project_promoted_durability,
+    AdvancedForgePromotion, AdvancedForgeStackRecipe, CanonicalEquipmentAppraisalError,
+    EquipmentAppraisalError, ForgePolicyError, OrdinaryEquipmentEnhancedResolverError,
+    SoulBindPolicyError, advanced_forge_promotion_policy, advanced_forge_stack_policy,
+    base_equipment_appraisal, compose_canonical_equipment_appraisal,
+    lock_owned_ordinary_equipment_enhanced_appraisal, preview_soulbind_top_up,
+    project_promoted_durability,
 };
 
 const SERVICE_KIND: &str = "ADVANCED_FORGE";
@@ -59,10 +64,16 @@ pub enum AdvancedForgeError {
         inputs: String,
         minutes: i64,
     },
-    #[error(
-        "only an unbound ordinary Obsidian or Netherite item in the Tool Locker can be promoted"
-    )]
+    #[error("only an ordinary Obsidian or Netherite item in the Tool Locker can be promoted")]
     ItemUnavailable,
+    #[error(transparent)]
+    Appraisal(#[from] OrdinaryEquipmentEnhancedResolverError),
+    #[error(transparent)]
+    BaseAppraisal(#[from] EquipmentAppraisalError),
+    #[error(transparent)]
+    Composition(#[from] CanonicalEquipmentAppraisalError),
+    #[error(transparent)]
+    SoulBind(#[from] SoulBindPolicyError),
     #[error("no finished advanced Forge job")]
     NothingReady,
     #[error("Discord snowflake is outside the signed database range")]
@@ -223,13 +234,10 @@ async fn promotion_plan(
     player_id: Uuid,
     item_id: Uuid,
 ) -> Result<Plan, AdvancedForgeError> {
-    // SoulBound targets would need the appraisal top-up, so they are rejected.
     let key: String = sqlx::query_scalar(
         "SELECT i.definition_key FROM item_instances i \
           WHERE i.id = $1 AND i.owner_player_id = $2 AND i.location = 'TOOL_LOCKER' \
             AND NOT i.is_starter \
-            AND NOT EXISTS (SELECT 1 FROM item_instance_soulbind_state s \
-                             WHERE s.item_instance_id = i.id AND s.is_soulbound) \
           FOR UPDATE OF i",
     )
     .bind(item_id)
@@ -252,8 +260,25 @@ async fn promotion_plan(
         return Err(AdvancedForgeError::ItemUnavailable);
     };
     let policy = advanced_forge_promotion_policy(promotion);
+    let mut money = policy.money_cost;
+    if is_soulbound(tx, item_id).await? {
+        // The promotion raises appraisal, so the top-up is charged with the confirmation (§41.2).
+        let enhanced =
+            lock_owned_ordinary_equipment_enhanced_appraisal(tx, player_id, item_id).await?;
+        let promoted = compose_canonical_equipment_appraisal(
+            base_equipment_appraisal(policy.to_tier, enhanced.recraft.slot, None)?,
+            enhanced.recraft.creation_roll,
+            enhanced.recraft.upgrade_level,
+            enhanced.embedded_enchant_value,
+        )?;
+        money += preview_soulbind_top_up(
+            enhanced.enhanced_canonical_appraisal,
+            promoted.enhanced_canonical_appraisal,
+        )?
+        .money_charge;
+    }
     Ok(Plan {
-        money: policy.money_cost,
+        money,
         activity_xp: policy.activity_xp_cost,
         seconds: policy.duration_seconds,
         inputs: vec![(
