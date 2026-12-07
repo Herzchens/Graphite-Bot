@@ -3,6 +3,7 @@ mod clan_policy;
 mod combat_armor;
 mod combat_encounter;
 mod combat_monsters;
+mod combat_rewards;
 mod enchant_apply;
 mod enchant_apply_resolver;
 mod enchant_appraisal;
@@ -145,6 +146,11 @@ pub use combat_monsters::{
     creeper_burst_damage, encounter_pool, monster_direct_hit_damage, monster_kill_aexp,
     monster_max_hp, monster_money, monster_reward_multiplier_hundredths, monster_stat_multipliers,
     pack_budget_hundredths,
+};
+pub use combat_rewards::{
+    ChestEntry, ChestFamily, ChestGrade, KillReward, KillRewardError, LootDrop, LootRow,
+    MONEY_ROLL_PERCENT, MobChest, chest_chance_ppm, chest_danger_tier, monster_loot_rows,
+    roll_kill_reward, roll_mob_chest,
 };
 pub use enchant_apply::{
     EnchantApplyAction, EnchantApplyError, EnchantApplyPreview, EnchantSlotCapacity,

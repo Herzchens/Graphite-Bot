@@ -129,15 +129,20 @@ async fn register(store: &PgStore) -> (u64, Uuid) {
     let version = match store.current_tos().await.unwrap() {
         Some(current) => current.version,
         None => {
-            store
+            // Parallel tests may bootstrap the same ToS row; accept losing that race.
+            let _ = store
                 .ensure_tos_document(&TosDocument {
                     version: 1,
                     document_url: "https://example.invalid/tos/v1".to_owned(),
                     document_sha256: [9; 32],
                 })
+                .await;
+            store
+                .current_tos()
                 .await
-                .unwrap();
-            1
+                .unwrap()
+                .expect("ToS bootstrapped")
+                .version
         }
     };
     let uuid = Uuid::now_v7();
