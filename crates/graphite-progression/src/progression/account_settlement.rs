@@ -220,6 +220,25 @@ pub async fn apply_account_xp_settlement(
     tx: &mut Transaction<'_, Postgres>,
     request: &AccountXpSettlementRequest,
 ) -> Result<AccountXpSettlementReceipt, AccountXpSettlementError> {
+    settle(tx, request, true).await
+}
+
+/// Same settlement for an owning operation that also moves Money. The ledger allows one
+/// transaction per operation, so this variant credits the level reward to the Wallet but writes no
+/// ledger row: the caller MUST include `level_money_reward` in its own single balanced leg before
+/// committing.
+pub async fn apply_account_xp_settlement_with_deferred_ledger(
+    tx: &mut Transaction<'_, Postgres>,
+    request: &AccountXpSettlementRequest,
+) -> Result<AccountXpSettlementReceipt, AccountXpSettlementError> {
+    settle(tx, request, false).await
+}
+
+async fn settle(
+    tx: &mut Transaction<'_, Postgres>,
+    request: &AccountXpSettlementRequest,
+    post_level_reward: bool,
+) -> Result<AccountXpSettlementReceipt, AccountXpSettlementError> {
     validate_request(request)?;
 
     let operation = lock_operation(tx, request.operation_id).await?;
@@ -268,7 +287,9 @@ pub async fn apply_account_xp_settlement(
         if updated.rows_affected() != 1 {
             return Err(AccountXpSettlementError::BalanceStateMissing);
         }
+    }
 
+    if post_level_reward && projection.level_money_reward > 0 {
         let ledger = LevelRewardLedger {
             source: &request.source,
             level_before: projection.before.level,

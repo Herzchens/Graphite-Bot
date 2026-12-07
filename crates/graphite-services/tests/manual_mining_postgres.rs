@@ -270,6 +270,64 @@ async fn obsidian_chasm_expeditions_settle_or_die_with_one_balanced_ledger_leg()
     );
 }
 
+#[tokio::test]
+async fn a_level_up_during_a_charged_expedition_commits_one_combined_ledger_leg() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let funded = 1_000_000_i64;
+    let mut level_ups = 0;
+    for _ in 0..10 {
+        let (discord, player) = register(&store).await;
+        sqlx::query("UPDATE player_balances SET wallet = $1 WHERE player_id = $2")
+            .bind(funded)
+            .bind(player)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        // One XP short of the next level, so any surviving expedition levels up.
+        let start = graphite_progression::account_total_xp_for_level(5).unwrap() - 1;
+        sqlx::query("UPDATE player_progression SET account_xp = $1 WHERE player_id = $2")
+            .bind(start)
+            .bind(player)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let receipt = commit_manual_mining_request_v1(
+            store.pool().begin().await.unwrap(),
+            discord,
+            &format!("test:manual-mining:{}", Uuid::now_v7()),
+            MiningDepth::ObsidianChasm,
+        )
+        .await
+        .unwrap();
+        if receipt.outcome != ManualMiningOutcome::Settled {
+            continue;
+        }
+        level_ups += 1;
+        let wallet: i64 =
+            sqlx::query_scalar("SELECT wallet FROM player_balances WHERE player_id = $1")
+                .bind(player)
+                .fetch_one(store.pool())
+                .await
+                .unwrap();
+        let posted: i64 = sqlx::query_scalar(
+            "SELECT p.amount FROM ledger_transactions t JOIN ledger_postings p ON p.transaction_id = t.id WHERE t.operation_id = $1 AND p.player_id = $2",
+        )
+        .bind(receipt.operation_id)
+        .bind(player)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(wallet, funded + posted);
+        assert!(
+            posted > receipt.kill_money - receipt.operating_cost,
+            "level reward must be part of the posted net: {posted}"
+        );
+    }
+    assert!(level_ups > 0, "ten expeditions must include a survival");
+}
+
 async fn register(store: &PgStore) -> (u64, Uuid) {
     let version = match store.current_tos().await.unwrap() {
         Some(current) => current.version,

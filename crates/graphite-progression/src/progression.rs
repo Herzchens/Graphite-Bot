@@ -13,7 +13,7 @@ use account_settlement::{AccountXpGrantProjectionError, project_account_xp_grant
 pub use account_settlement::{
     AccountXpSettlementError, AccountXpSettlementReceipt, AccountXpSettlementRequest,
     LockedAccountXpSettlementContext, apply_account_xp_settlement,
-    lock_account_xp_settlement_context,
+    apply_account_xp_settlement_with_deferred_ledger, lock_account_xp_settlement_context,
 };
 
 const PROGRESSION_POLICY_VERSION: i32 = 1;
