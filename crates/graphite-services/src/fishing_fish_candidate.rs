@@ -39,10 +39,10 @@ pub fn preview_manual_fishing_unmodified_fish_candidate_v1(
     area: FishingArea,
     fish_slot: u8,
 ) -> Result<FishingFishInstanceDeliveryRequestV1, ManualFishingUnmodifiedFishCandidateError> {
-    preview_manual_fishing_fish_candidate_v2(rng, area, fish_slot, None)
+    preview_manual_fishing_fish_candidate_v2(rng, area, fish_slot, None, false)
 }
 
-/// Fish candidate preview with an optional Luck of the Sea level I-X on the species draw.
+/// Fish candidate preview with an optional Luck of the Sea level I-X and Rare Bait on the species draw.
 ///
 /// With `None` it is exactly the unmodified candidate; a level only reweights the species pool
 /// (rare-or-better rows) before the same pinned `FishSpecies` draw.
@@ -51,13 +51,14 @@ pub fn preview_manual_fishing_fish_candidate_v2(
     area: FishingArea,
     fish_slot: u8,
     luck_of_the_sea_level: Option<u8>,
+    rare_bait: bool,
 ) -> Result<FishingFishInstanceDeliveryRequestV1, ManualFishingUnmodifiedFishCandidateError> {
     let species_pool = fishing_area_species_pool(area);
     if species_pool.is_empty() {
         return Err(ManualFishingUnmodifiedFishCandidateError::EmptySpeciesPool);
     }
     let species_weights =
-        crate::manual_fishing_leveled_species_weights_v2(area, luck_of_the_sea_level)
+        crate::manual_fishing_leveled_species_weights_v2(area, luck_of_the_sea_level, rare_bait)
             .map_err(|_| ManualFishingUnmodifiedFishCandidateError::UnsupportedLuckOfTheSeaLevel)?;
     let species_index = rng.sample_weighted_v1(
         ManualFishingWeightedDrawV1::FishSpecies { fish_slot },

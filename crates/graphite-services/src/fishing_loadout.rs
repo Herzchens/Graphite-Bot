@@ -13,8 +13,7 @@ use crate::{
 /// settlement owned by the cast transaction; callers never choose it. Every supported modifier
 /// acts on a different, independently pinned stage (branch, quantity, capability, over-cap, wear,
 /// cooldown, capacity), so any combination of the fields below composes without a new
-/// gameplay rule. Unsupported content (Gold Rod, Luck, Luck of the Sea, Mending, Quality/Rare/
-/// Treasure bait, lower Treasure/Unbreaking/Lure levels) is rejected rather than approximated.
+/// gameplay rule. Unsupported content (Gold Rod, plain Luck, Quality bait) is rejected rather than approximated.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ManualFishingLoadoutV1 {
     pub strengthen: Option<u8>,
@@ -35,6 +34,12 @@ pub struct ManualFishingLoadoutV1 {
     pub mending: bool,
     pub sturdy_bait: bool,
     pub school_bait: bool,
+    /// Treasure Bait (Treasure branch x23/20, Junk x9/10).
+    #[serde(default)]
+    pub treasure_bait: bool,
+    /// Rare Bait (rare-or-better species rows x28/25).
+    #[serde(default)]
+    pub rare_bait: bool,
 }
 
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
@@ -121,6 +126,8 @@ impl ManualFishingLoadoutV1 {
             let flag = match bait {
                 FishingBait::Sturdy => &mut loadout.sturdy_bait,
                 FishingBait::School => &mut loadout.school_bait,
+                FishingBait::Treasure => &mut loadout.treasure_bait,
+                FishingBait::Rare => &mut loadout.rare_bait,
                 other => return Err(ManualFishingLoadoutError::UnsupportedBait(other)),
             };
             if *flag {
@@ -146,6 +153,8 @@ impl ManualFishingLoadoutV1 {
             + u8::from(self.mending)
             + u8::from(self.sturdy_bait)
             + u8::from(self.school_bait)
+            + u8::from(self.treasure_bait)
+            + u8::from(self.rare_bait)
     }
 
     /// Whether the cast consumed this bait category.
@@ -154,24 +163,35 @@ impl ManualFishingLoadoutV1 {
         match bait {
             FishingBait::Sturdy => self.sturdy_bait,
             FishingBait::School => self.school_bait,
-            _ => false,
+            FishingBait::Treasure => self.treasure_bait,
+            FishingBait::Rare => self.rare_bait,
+            FishingBait::Quality => false,
         }
     }
 
     #[must_use]
     pub fn consumed_bait_categories(self) -> u8 {
-        u8::from(self.sturdy_bait) + u8::from(self.school_bait)
+        u8::from(self.sturdy_bait)
+            + u8::from(self.school_bait)
+            + u8::from(self.treasure_bait)
+            + u8::from(self.rare_bait)
     }
 
     /// The consumed bait categories in canonical order.
     #[must_use]
     pub fn consumed_baits(self) -> Vec<FishingBait> {
-        let mut baits = Vec::with_capacity(2);
+        let mut baits = Vec::with_capacity(4);
         if self.sturdy_bait {
             baits.push(FishingBait::Sturdy);
         }
         if self.school_bait {
             baits.push(FishingBait::School);
+        }
+        if self.treasure_bait {
+            baits.push(FishingBait::Treasure);
+        }
+        if self.rare_bait {
+            baits.push(FishingBait::Rare);
         }
         baits
     }
@@ -219,6 +239,12 @@ impl ManualFishingLoadoutV1 {
         }
         if self.school_bait {
             baits.push(FishingBait::School);
+        }
+        if self.treasure_bait {
+            baits.push(FishingBait::Treasure);
+        }
+        if self.rare_bait {
+            baits.push(FishingBait::Rare);
         }
         Self::from_locked_state(
             EquippedFishingRodKind::Ordinary {
@@ -316,16 +342,23 @@ mod tests {
                 CanonicalEnchant::Strengthen
             ))
         );
-        for bait in [
-            FishingBait::Quality,
-            FishingBait::Rare,
-            FishingBait::Treasure,
-        ] {
-            assert_eq!(
-                ManualFishingLoadoutV1::from_locked_state(WOOD, [], [bait]),
-                Err(ManualFishingLoadoutError::UnsupportedBait(bait))
-            );
-        }
+        assert_eq!(
+            ManualFishingLoadoutV1::from_locked_state(WOOD, [], [FishingBait::Quality]),
+            Err(ManualFishingLoadoutError::UnsupportedBait(
+                FishingBait::Quality
+            ))
+        );
+        let baited = ManualFishingLoadoutV1::from_locked_state(
+            WOOD,
+            [],
+            [FishingBait::Treasure, FishingBait::Rare],
+        )
+        .unwrap();
+        assert!(baited.treasure_bait && baited.rare_bait);
+        assert_eq!(baited.modifier_count(), 2);
+        assert_eq!(baited.consumed_bait_categories(), 2);
+        assert!(baited.consumes(FishingBait::Treasure) && !baited.consumes(FishingBait::Quality));
+        baited.validate().unwrap();
         assert_eq!(
             ManualFishingLoadoutV1::from_locked_state(
                 WOOD,

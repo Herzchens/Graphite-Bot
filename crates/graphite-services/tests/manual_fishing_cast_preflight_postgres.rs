@@ -899,6 +899,118 @@ async fn composed_leveled_enchants_commit_with_level_exact_cooldown_wear_and_luc
 }
 
 #[tokio::test]
+async fn composed_treasure_and_rare_bait_commit_replay_and_quality_bait_stays_fail_closed() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    for round in 0..12 {
+        let nonce = Uuid::now_v7();
+        let actor = positive_snowflake(nonce);
+        let player_id = seed_player(&store, actor).await;
+        set_account_level(&store, player_id, 10).await;
+        let rod_id = seed_ordinary_rod(
+            &store,
+            player_id,
+            nonce,
+            "composed-treasure-rare-bait",
+            "WOOD",
+            200,
+            600,
+            false,
+            4,
+            3,
+        )
+        .await;
+        seed_enchant(&store, rod_id, "LUCK_OF_THE_SEA", 5).await;
+        let key = format!("test:manual-fishing-request:{nonce}:treasure-rare-{round}");
+        let operation = create_pending_request(&store, actor, &key, FishingArea::River).await;
+        for (kind, definition) in [
+            ("TREASURE", "fishing.bait.treasure"),
+            ("RARE", "fishing.bait.rare"),
+        ] {
+            seed_active_fishing_bait(
+                &store,
+                player_id,
+                operation.operation_id,
+                kind,
+                definition,
+                3,
+            )
+            .await;
+        }
+        let first = commit_supported_manual_fishing_cast_request_v1(
+            store.pool().begin().await.unwrap(),
+            u64::try_from(actor).unwrap(),
+            &key,
+            FishingArea::River,
+        )
+        .await
+        .unwrap();
+        let ManualFishingSupportedTerminalReceiptV1::Composed(receipt) = &first else {
+            panic!("router must select the composed terminal owner");
+        };
+        assert!(receipt.loadout.treasure_bait && receipt.loadout.rare_bait);
+        assert_eq!(receipt.bait_settlement.plan.consumed_bait_categories, 2);
+        assert_eq!(receipt.bait_settlement.consumption_receipts.len(), 2);
+        let replay = commit_supported_manual_fishing_cast_request_v1(
+            store.pool().begin().await.unwrap(),
+            u64::try_from(actor).unwrap(),
+            &key,
+            FishingArea::River,
+        )
+        .await
+        .unwrap();
+        assert_eq!(replay, first);
+    }
+
+    // Quality Bait has no composed semantics yet: the cast is rejected and rolls back.
+    let nonce = Uuid::now_v7();
+    let actor = positive_snowflake(nonce);
+    let player_id = seed_player(&store, actor).await;
+    set_account_level(&store, player_id, 10).await;
+    seed_ordinary_rod(
+        &store,
+        player_id,
+        nonce,
+        "composed-quality-bait",
+        "WOOD",
+        200,
+        600,
+        false,
+        4,
+        3,
+    )
+    .await;
+    let key = format!("test:manual-fishing-request:{nonce}:quality");
+    let operation = create_pending_request(&store, actor, &key, FishingArea::River).await;
+    seed_active_fishing_bait(
+        &store,
+        player_id,
+        operation.operation_id,
+        "QUALITY",
+        "fishing.bait.quality",
+        3,
+    )
+    .await;
+    let error = commit_supported_manual_fishing_cast_request_v1(
+        store.pool().begin().await.unwrap(),
+        u64::try_from(actor).unwrap(),
+        &key,
+        FishingArea::River,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        ManualFishingCastOwnerError::SupportedTerminalRouteUnavailable
+    ));
+    assert_eq!(
+        operation_state(&store, operation.operation_id).await,
+        "PENDING"
+    );
+}
+
+#[tokio::test]
 async fn composed_mending_spends_only_newly_earned_aexp_and_restores_whole_durability() {
     let Some(store) = test_store().await else {
         return;

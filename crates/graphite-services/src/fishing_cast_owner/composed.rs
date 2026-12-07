@@ -95,6 +95,7 @@ impl PendingManualFishingCastV1<'_> {
             self.preflight.rng,
             loadout.treasure,
             loadout.luck_of_the_sea,
+            loadout.treasure_bait,
         )?)
     }
 
@@ -122,6 +123,7 @@ impl PendingManualFishingCastV1<'_> {
                 self.preflight.area_access.area,
                 fish_slot,
                 loadout.luck_of_the_sea,
+                loadout.rare_bait,
             )?);
         }
         let numeric = candidates

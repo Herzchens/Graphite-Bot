@@ -96,6 +96,7 @@ pub fn manual_fishing_leveled_cooldown_v2(
 pub fn manual_fishing_leveled_branch_weights_v2(
     treasure_level: Option<u8>,
     luck_of_sea_level: Option<u8>,
+    treasure_bait: bool,
 ) -> Result<[u64; 3], ManualFishingLeveledKernelError> {
     let treasure_permille = match treasure_level {
         Some(level) => {
@@ -134,6 +135,13 @@ pub fn manual_fishing_leveled_branch_weights_v2(
         };
         weights[index] = base * factor_permille;
     }
+    if treasure_bait {
+        // Treasure Bait multiplies Fish x1, Junk x9/10, Treasure x23/20 on its own axis; scaling
+        // every row by the common denominator 20 keeps the weights integral (PROPOSED: no shared cap).
+        weights[0] *= 20;
+        weights[1] *= 18;
+        weights[2] *= 23;
+    }
     reduce_by_gcd(&mut weights);
     Ok(weights)
 }
@@ -143,8 +151,10 @@ pub fn resolve_manual_fishing_leveled_branch_v2(
     rng: ManualFishingRngContext,
     treasure_level: Option<u8>,
     luck_of_sea_level: Option<u8>,
+    treasure_bait: bool,
 ) -> Result<FishingCatchBranch, ManualFishingLeveledKernelError> {
-    let weights = manual_fishing_leveled_branch_weights_v2(treasure_level, luck_of_sea_level)?;
+    let weights =
+        manual_fishing_leveled_branch_weights_v2(treasure_level, luck_of_sea_level, treasure_bait)?;
     let selected = rng.sample_weighted_v1(ManualFishingWeightedDrawV1::CatchBranch, &weights)?;
     Ok(BRANCHES[selected])
 }
@@ -153,6 +163,7 @@ pub fn resolve_manual_fishing_leveled_branch_v2(
 pub fn manual_fishing_leveled_species_weights_v2(
     area: FishingArea,
     luck_of_sea_level: Option<u8>,
+    rare_bait: bool,
 ) -> Result<Vec<u64>, ManualFishingLeveledKernelError> {
     let rare_permille = match luck_of_sea_level {
         Some(level) => {
@@ -178,12 +189,18 @@ pub fn manual_fishing_leveled_species_weights_v2(
                     | FishingRarity::Mythic
             );
             let factor = 1_000 + if boosted { u64::from(rare_permille) } else { 0 };
-            u64::from(row.pool_weight) * factor
+            // Rare Bait multiplies the same rare-or-better rows by 28/25 (scaled by 25 per row).
+            let bait = match (rare_bait, boosted) {
+                (true, true) => 28,
+                (true, false) => 25,
+                (false, _) => 1,
+            };
+            u64::from(row.pool_weight) * factor * bait
         })
         .collect::<Vec<_>>();
     // Without Luck of the Sea keep the canonical pool weights verbatim so the pinned FishSpecies
     // draw maps exactly like the legacy path; only a boosted pool is gcd-reduced.
-    if rare_permille != 0 {
+    if rare_permille != 0 || rare_bait {
         reduce_by_gcd(&mut weights);
     } else {
         weights = fishing_area_species_pool(area)
@@ -209,12 +226,12 @@ mod tests {
     #[test]
     fn no_modifier_weights_equal_the_baseline_branch_weights() {
         assert_eq!(
-            manual_fishing_leveled_branch_weights_v2(None, None).unwrap(),
+            manual_fishing_leveled_branch_weights_v2(None, None, false).unwrap(),
             [176, 17, 7]
         );
         for rng in contexts() {
             assert_eq!(
-                resolve_manual_fishing_leveled_branch_v2(rng, None, None).unwrap(),
+                resolve_manual_fishing_leveled_branch_v2(rng, None, None, false).unwrap(),
                 resolve_manual_fishing_unmodified_base_branch_v1(rng).unwrap()
             );
         }
@@ -223,12 +240,12 @@ mod tests {
     #[test]
     fn treasure_level_x_equals_the_frozen_exact_x_branch_selection() {
         assert_eq!(
-            manual_fishing_leveled_branch_weights_v2(Some(10), None).unwrap(),
+            manual_fishing_leveled_branch_weights_v2(Some(10), None, false).unwrap(),
             [880, 85, 63]
         );
         for rng in contexts() {
             assert_eq!(
-                resolve_manual_fishing_leveled_branch_v2(rng, Some(10), None).unwrap(),
+                resolve_manual_fishing_leveled_branch_v2(rng, Some(10), None, false).unwrap(),
                 resolve_manual_fishing_treasure_x_branch_v1(rng).unwrap()
             );
         }
@@ -237,10 +254,10 @@ mod tests {
     #[test]
     fn luck_of_sea_x_junk_weight_is_exactly_seven_tenths() {
         assert_eq!(
-            manual_fishing_leveled_branch_weights_v2(None, Some(10)).unwrap(),
+            manual_fishing_leveled_branch_weights_v2(None, Some(10), false).unwrap(),
             [1_760, 119, 70]
         );
-        let combined = manual_fishing_leveled_branch_weights_v2(Some(10), Some(10)).unwrap();
+        let combined = manual_fishing_leveled_branch_weights_v2(Some(10), Some(10), false).unwrap();
         assert!(
             combined[1] * 176 < combined[0] * 17,
             "Junk shrinks relative to Fish"
@@ -255,14 +272,14 @@ mod tests {
     fn species_weights_with_no_luck_equal_the_canonical_pool_and_boost_only_rare_rows() {
         for area in [FishingArea::River, FishingArea::DeepSea, FishingArea::Abyss] {
             let pool = fishing_area_species_pool(area);
-            let plain = manual_fishing_leveled_species_weights_v2(area, None).unwrap();
+            let plain = manual_fishing_leveled_species_weights_v2(area, None, false).unwrap();
             assert_eq!(
                 plain,
                 pool.iter()
                     .map(|row| u64::from(row.pool_weight))
                     .collect::<Vec<_>>()
             );
-            let boosted = manual_fishing_leveled_species_weights_v2(area, Some(10)).unwrap();
+            let boosted = manual_fishing_leveled_species_weights_v2(area, Some(10), false).unwrap();
             let rare_index = |index: usize| {
                 matches!(
                     fishing_species_policy(pool[index].species).rarity,
@@ -323,6 +340,50 @@ mod tests {
                 .cooldown_millis;
             assert!(cooldown < previous && cooldown >= 7_500);
             previous = cooldown;
+        }
+    }
+
+    #[test]
+    fn treasure_bait_scales_branch_weights_by_its_exact_frozen_ratios() {
+        // 176 x 20 : 17 x 18 : 7 x 23, already coprime.
+        assert_eq!(
+            manual_fishing_leveled_branch_weights_v2(None, None, true).unwrap(),
+            [3520, 306, 161]
+        );
+        // Composes multiplicatively with Treasure X (+80% Treasure) without a shared cap.
+        let combined = manual_fishing_leveled_branch_weights_v2(Some(10), None, true).unwrap();
+        assert_eq!(combined[2] * 176 * 20 * 1000, combined[0] * 7 * 1800 * 23);
+    }
+
+    #[test]
+    fn rare_bait_boosts_only_rare_or_better_species_rows() {
+        for area in [FishingArea::River, FishingArea::DeepSea] {
+            let plain = manual_fishing_leveled_species_weights_v2(area, None, false).unwrap();
+            let baited = manual_fishing_leveled_species_weights_v2(area, None, true).unwrap();
+            for (index, row) in fishing_area_species_pool(area).iter().enumerate() {
+                let boosted = matches!(
+                    fishing_species_policy(row.species).rarity,
+                    FishingRarity::Rare
+                        | FishingRarity::Epic
+                        | FishingRarity::Legendary
+                        | FishingRarity::Mythic
+                );
+                // baited/plain cross-ratio against the first row is 28/25 for boosted rows.
+                let lhs = u128::from(baited[index]) * u128::from(plain[0]);
+                let rhs = u128::from(baited[0]) * u128::from(plain[index]);
+                let first_boosted = matches!(
+                    fishing_species_policy(fishing_area_species_pool(area)[0].species).rarity,
+                    FishingRarity::Rare
+                        | FishingRarity::Epic
+                        | FishingRarity::Legendary
+                        | FishingRarity::Mythic
+                );
+                match (boosted, first_boosted) {
+                    (true, false) => assert_eq!(lhs * 25, rhs * 28),
+                    (false, true) => assert_eq!(lhs * 28, rhs * 25),
+                    _ => assert_eq!(lhs, rhs),
+                }
+            }
         }
     }
 }
