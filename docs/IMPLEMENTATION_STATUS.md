@@ -56,10 +56,10 @@ The executable currently registers:
 - `/autominer`
 - `/autofisher`
 - `/unbind`
-- `/forge`
+- `/forge` (including advanced components and Netherite/Graphite promotion)
 - `/repair`
 - `/smelt`
-- `/upgrade` (ordinary Sword/Pickaxe, up to +20)
+- `/upgrade` (ordinary non-Gold Sword/Pickaxe, up to +20)
 - `/enchant` (Fishing Rods only)
 
 Text commands use the existing `g`, `graphite`, or bot-mention prefixes. SoulBind removal also accepts the canonical text token `unbind` and alias `ub`.
@@ -265,7 +265,7 @@ The following must not be inferred from nearby policy code:
 
 - `/bind` is unavailable until the full binding lifecycle and production resource authorities are complete.
 - `/enchant` is unavailable until book/Orb/economy/RNG/operation settlement is complete and unresolved numeric rules are frozen.
-- +N is unavailable for armor, Rods, Gold/Netherite/Graphite, enchanted or SoulBound gear and above +20.
+- +N is unavailable for armor, Rods, Gold, enchanted or SoulBound gear and above +20.
 - `/fish` is unavailable despite substantial Fishing policy, permanent area-access state, progression settlement prelocks, pinned operation RNG context, and transaction-composable Rod-durability state work.
 - Manual Fishing RNG/preflight now rejects operations whose persisted `kind`/`policy_version` are not the canonical `MANUAL_FISHING_CAST` v1 contract, preventing a pending operation from another gameplay domain from being reused as Fishing RNG authority.
 - Services can now create or resume the canonical PENDING manual-Fishing operation from `(Discord actor, external request key, area)`: request hashing is domain-separated and area-scoped, player/kind/version/provenance conflicts fail closed, RNG root creation is one-time, and the caller transaction still owns rollback. COMMITTED replay remains intentionally blocked until a typed terminal Fishing receipt exists.

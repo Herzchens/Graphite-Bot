@@ -1,4 +1,5 @@
 mod action_speed;
+mod advanced_forge_jobs;
 mod automation;
 mod catch_sale;
 mod clan;
@@ -135,6 +136,10 @@ pub use action_speed::{
     MIN_MINE_FISH_COOLDOWN_MILLIS, ManualMineFishCooldownPolicy, SharedActionSpeedBonusPolicy,
     cap_shared_action_speed_bonus, compose_shared_action_speed_bonus,
     manual_mine_fish_cooldown_policy, max_shared_action_speed_bonus,
+};
+pub use advanced_forge_jobs::{
+    AdvancedForgeAction, AdvancedForgeError, AdvancedForgeReceiptV1,
+    commit_advanced_forge_request_v1,
 };
 pub use automation::{
     AutomationError, AutomationPurchase, AutomationQuote, AutomationReceiptV1, AutomationTrack,

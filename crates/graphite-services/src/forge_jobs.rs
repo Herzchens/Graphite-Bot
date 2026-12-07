@@ -152,6 +152,8 @@ pub fn forge_material_key(material: EquipmentMaterial) -> Option<&'static str> {
         EquipmentMaterial::IronIngot => "resource.ingot.iron",
         EquipmentMaterial::Diamond => "resource.gem.diamond",
         EquipmentMaterial::Obsidian => "resource.obsidian",
+        EquipmentMaterial::NetheriteScrap => "resource.netherite_scrap",
+        EquipmentMaterial::GraphiteLayer => "material.graphite_layer",
         _ => return None,
     })
 }

@@ -227,8 +227,14 @@ async fn start(
             material,
         });
     }
-    // Tiers without a fresh Forge recipe have no duration basis and fail closed.
-    let forge_seconds = preview_fresh_ordinary_forge(appraisal.tier, crate::EquipmentSlot::Sword)
+    // PROPOSED: promoted tiers have no fresh recipe and reuse Obsidian's duration basis.
+    let duration_tier = match appraisal.tier {
+        crate::EquipmentTier::Netherite | crate::EquipmentTier::Graphite => {
+            crate::EquipmentTier::Obsidian
+        }
+        tier => tier,
+    };
+    let forge_seconds = preview_fresh_ordinary_forge(duration_tier, crate::EquipmentSlot::Sword)
         .map_err(|_| RepairError::ItemUnavailable)?
         .duration_seconds;
     let seconds =

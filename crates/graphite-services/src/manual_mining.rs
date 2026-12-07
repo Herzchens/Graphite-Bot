@@ -588,6 +588,8 @@ fn ordinary_tool_stats(tier: &str) -> Option<(EquipmentTier, (u8, u8), u32)> {
         "IRON" => (T::Iron, (6, 10), 7),
         "DIAMOND" => (T::Diamond, (9, 14), 10),
         "OBSIDIAN" => (T::Obsidian, (12, 18), 14),
+        "NETHERITE" => (T::Netherite, (15, 22), 19),
+        "GRAPHITE" => (T::Graphite, (18, 26), 25),
         _ => return None,
     })
 }
