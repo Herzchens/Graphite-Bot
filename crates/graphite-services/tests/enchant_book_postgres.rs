@@ -1,4 +1,7 @@
-use graphite_services::{EnchantBookError, commit_enchant_book_request_v1};
+use graphite_services::{
+    EnchantBookError, EnchantCombineError, commit_enchant_book_request_v1,
+    commit_enchant_combine_request_v1,
+};
 use graphite_store::{PgStore, TosDocument};
 use uuid::Uuid;
 
@@ -76,6 +79,64 @@ async fn tools_take_only_composed_enchants() {
             "{definition} {enchant}: {result:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn combining_charges_once_and_yields_the_next_level() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (discord, player) = register(&store).await;
+    sqlx::query("UPDATE player_balances SET wallet = 10000 WHERE player_id = $1")
+        .bind(player)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE player_progression SET activity_xp_points = 1000 WHERE player_id = $1")
+        .bind(player)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let first = book(&store, player, "LURE", 1).await;
+    let second = book(&store, player, "LURE", 1).await;
+    let other = book(&store, player, "LURE", 2).await;
+    let combine = |request: String, a: Uuid, b: Uuid, fee: i64| {
+        let store = store.clone();
+        async move {
+            let tx = store.pool().begin().await.unwrap();
+            commit_enchant_combine_request_v1(tx, discord, &request, a, b, fee).await
+        }
+    };
+    assert!(matches!(
+        combine(key(), first, first, 2000).await,
+        Err(EnchantCombineError::BookUnavailable)
+    ));
+    assert!(matches!(
+        combine(key(), first, other, 2000).await,
+        Err(EnchantCombineError::Mismatch)
+    ));
+    assert!(matches!(
+        combine(key(), first, second, 0).await,
+        Err(EnchantCombineError::ConfirmationRequired { money: 2000, .. })
+    ));
+    // Level II has no failure path.
+    let request = key();
+    let receipt = combine(request.clone(), first, second, 2000).await.unwrap();
+    assert!(receipt.result_book_id.is_some());
+    assert_eq!(receipt.destroyed_book_ids.len(), 2);
+    assert_eq!(
+        combine(request, first, second, 2000).await.unwrap(),
+        receipt
+    );
+    let balances: (i64, i64) = sqlx::query_as(
+        "SELECT b.wallet, p.activity_xp_points FROM player_balances b \
+         JOIN player_progression p USING (player_id) WHERE b.player_id = $1",
+    )
+    .bind(player)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(balances, (8000, 900));
 }
 
 async fn item(store: &PgStore, player: Uuid, definition: &str, location: &str) -> Uuid {

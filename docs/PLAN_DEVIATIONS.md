@@ -3882,3 +3882,7 @@ Evidence: the combat engine already implements the frozen Protection curve and p
 ## Sharpness, Efficiency and tool Unbreaking in manual Mining (frozen Level X values; PROPOSED curves)
 
 Evidence: the spec fixes the Level X values (Sharpness +25% main damage, Efficiency +50% roll range and +15% action-speed rating, Unbreaking 20% ignore). PROPOSED: Levels I-IX scale linearly (the curve already used for armor and Fishing enchants); roll range and damage multipliers apply half-up after +N; Unbreaking draws once per durability event on its own RNG domain. `/enchant` accepts only these on Swords and Pickaxes, so no tool becomes unusable, and `/upgrade` now accepts tools carrying them. Other Sword/Pickaxe/armor enchants stay unavailable. Not smoke-tested on real Discord.
+
+## Live `/combine` with the base table only (frozen table; PROPOSED readings)
+
+Evidence: spec fixes success, fees and failure consumption per target level. PROPOSED: Level II keeps its 100%/no-failure row (the 95% absolute cap applies to boosted attempts); Master is excluded because II is upgrade-only; a result book inherits the stricter transfer flags of its inputs. Extra Activity EXP and Enchant Catalyst boosts stay unavailable until a deterministic fixed-point rule for the exponential is chosen, and the Day Walker + Night Walker mutation is not composed. Not smoke-tested on real Discord.

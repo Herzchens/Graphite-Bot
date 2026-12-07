@@ -30,6 +30,7 @@ pub enum CommandId {
     Forge,
     Repair,
     Enchant,
+    Combine,
     Smelt,
     Upgrade,
     Bind,
@@ -47,6 +48,8 @@ impl CommandId {
             Some(Self::Upgrade)
         } else if token.eq_ignore_ascii_case("smelt") {
             Some(Self::Smelt)
+        } else if token.eq_ignore_ascii_case("combine") {
+            Some(Self::Combine)
         } else if token.eq_ignore_ascii_case("enchant") {
             Some(Self::Enchant)
         } else if token.eq_ignore_ascii_case("repair") {
