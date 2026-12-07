@@ -70,11 +70,13 @@ mod mending;
 mod mining_aexp;
 mod mining_capability;
 mod mining_depth;
+mod mining_geology;
 mod mining_natural_roll;
 mod mining_nuke_collapse;
 mod mining_operating_cost;
 mod mining_pickaxe_durability;
 mod mining_pressure;
+mod mining_pressure_state;
 mod mining_special_proc;
 mod mosaic;
 mod ordinary_forge;
@@ -470,6 +472,11 @@ pub use mining_depth::{
     ALL_MINING_DEPTHS, MINING_DEPTH_COUNT, MiningDepth, MiningDepthRiskPolicy, MiningWorld,
     mining_depth_risk_policy,
 };
+pub use mining_geology::{
+    MINING_GEOLOGICAL_PRESSURE_SCALE_V1, MINING_PRESSURE_BANDS_V1, MINING_PRESSURE_RECOVERY_MILLIS,
+    MiningGeologicalPressure, MiningGeologyError, MiningNaturalRowClass, MiningPressureBand,
+    MiningPressureWeightedRow, mining_natural_row_class, mining_pressure_weighted_natural_rows,
+};
 pub use mining_natural_roll::{
     MINING_NATURAL_ROLL_WEIGHT_SCALE, MiningNaturalRollDrop, mining_natural_roll_drops,
 };
@@ -491,6 +498,9 @@ pub use mining_pressure::{
     fortune_extra_material_pressure_contribution, mining_pressure_increment_ratio,
     nuke_blast_block_pressure_contribution, physical_block_pressure_contribution,
     trench_extra_block_pressure_contribution,
+};
+pub use mining_pressure_state::{
+    MiningPressureStateError, apply_mining_disturbance, lock_recovered_mining_pressure,
 };
 pub use mining_special_proc::{
     MINING_NUKE_CHECKS_PER_MANUAL_MINE, MINING_NUKE_PROC_PPM_PER_LEVEL,
