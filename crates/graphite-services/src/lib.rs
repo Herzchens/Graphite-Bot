@@ -74,6 +74,7 @@ mod integrity_policy;
 mod manual_action_cooldown;
 mod manual_mining;
 mod manual_mining_combat;
+mod market;
 mod master_enchant;
 mod mending;
 mod mining_aexp;
@@ -522,6 +523,13 @@ pub use manual_mining_combat::{
     CHEST_AEXP_MONEY_PER_POINT, ExpeditionCombat, ExpeditionCombatError, KillRewardTotals,
     KitInput, ManualMiningEncounterV1, ManualMiningOutcome, run_expedition_combat,
     settle_kill_rewards,
+};
+pub use market::{
+    MARKET_LISTING_DURATION_HOURS, MARKET_LISTING_FEE_BP, MARKET_MAX_ACTIVE_LISTINGS,
+    MARKET_MAX_PRICE_APPRAISAL_MULTIPLE, MARKET_OPERATION_POLICY_VERSION, MarketBuyReceiptV1,
+    MarketCancelReceiptV1, MarketError, MarketListReceiptV1, MarketListingView, browse_market,
+    commit_market_buy_request_v1, commit_market_cancel_request_v1, commit_market_list_request_v1,
+    market_cancel_fee_bp,
 };
 pub use master_enchant::{
     MASTER_I_PURCHASE_AEXP, MASTER_II_UPGRADE_AEXP, MasterAcquisitionSource,
