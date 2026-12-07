@@ -24,6 +24,8 @@ pub enum CommandId {
     Leaderboard,
     Market,
     Trade,
+    AutoMiner,
+    AutoFisher,
 }
 
 impl CommandId {
@@ -95,6 +97,10 @@ impl CommandId {
             Some(Self::Market)
         } else if token.eq_ignore_ascii_case("trade") || token.eq_ignore_ascii_case("tr") {
             Some(Self::Trade)
+        } else if token.eq_ignore_ascii_case("autominer") || token.eq_ignore_ascii_case("am") {
+            Some(Self::AutoMiner)
+        } else if token.eq_ignore_ascii_case("autofisher") || token.eq_ignore_ascii_case("af") {
+            Some(Self::AutoFisher)
         } else {
             None
         }

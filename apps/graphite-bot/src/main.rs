@@ -15,9 +15,9 @@ use graphite_economy::{
 };
 use graphite_items::{ItemError, ItemService, ItemView};
 use graphite_services::{
-    FishingArea, ManualFishingCastSummaryOutcomeV1, ManualFishingCastSummaryV1,
-    OrdinarySoulBindUnbindPreflightError, QuestBoard, SoulBindUnbindLifecycleError,
-    SoulBindUnbindService, TradeAction,
+    AutomationPurchase, FishingArea, Machine, ManualFishingCastSummaryOutcomeV1,
+    ManualFishingCastSummaryV1, OrdinarySoulBindUnbindPreflightError, QuestBoard,
+    SoulBindUnbindLifecycleError, SoulBindUnbindService, TradeAction,
 };
 use graphite_services::{
     ManualMiningReceiptV1, MiningDepth, commit_manual_mining_request_v1, commit_pay_request_v1,
@@ -98,6 +98,18 @@ enum CommandPayload {
     Market(Option<MarketRequest>),
     /// `None` means the trade arguments were malformed.
     Trade(Option<TradeRequest>),
+    /// `None` means the automation arguments were malformed.
+    Automation(Option<AutomationRequest>),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AutomationRequest {
+    Status,
+    /// `confirm` is the exact previewed AEXP price; `None` previews.
+    Buy {
+        purchase: AutomationPurchase,
+        confirm: Option<i64>,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -162,7 +174,7 @@ impl App {
     async fn execute(&self, request: CommandRequest) -> Reply {
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
+                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher (upgrades only), /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -212,6 +224,20 @@ impl App {
                 self.fish_reply(
                     request.discord_user_id,
                     request.external_request_key,
+                    request.payload,
+                )
+                .await
+            }
+            CommandId::AutoMiner | CommandId::AutoFisher => {
+                let machine = if request.id == CommandId::AutoMiner {
+                    Machine::Miner
+                } else {
+                    Machine::Fisher
+                };
+                self.automation_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
+                    machine,
                     request.payload,
                 )
                 .await
@@ -769,6 +795,63 @@ impl App {
         }
     }
 
+    async fn automation_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        machine: Machine,
+        payload: CommandPayload,
+    ) -> Reply {
+        let CommandPayload::Automation(Some(request)) = payload else {
+            return Reply::private(AUTOMATION_USAGE);
+        };
+        let AutomationRequest::Buy { purchase, confirm } = request else {
+            return match graphite_services::load_machine(
+                self.store.pool(),
+                discord_user_id,
+                machine,
+            )
+            .await
+            {
+                Ok(view) => Reply::private(render_machine(machine, &view)),
+                Err(error) => Reply::private(format!("Automation unavailable: {error}")),
+            };
+        };
+        let tx = match self.store.pool().begin().await {
+            Ok(tx) => tx,
+            Err(error) => {
+                error!(%error, "failed to begin the automation transaction");
+                return Reply::private("Automation is unavailable right now.");
+            }
+        };
+        // A preview confirms price 0, which never matches, so nothing is committed.
+        match graphite_services::commit_automation_purchase_v1(
+            tx,
+            discord_user_id,
+            &external_request_key,
+            machine,
+            purchase,
+            confirm.unwrap_or(0),
+        )
+        .await
+        {
+            Ok(receipt) => Reply::private(format!(
+                "Purchased for {} AEXP (level {} -> {}). AEXP left: {}.",
+                receipt.quote.cost,
+                receipt.quote.level_before,
+                receipt.quote.level_after,
+                receipt.activity_xp_after
+            )),
+            Err(graphite_services::AutomationError::CostChanged { cost }) => Reply::private(
+                format!("Price: {cost} AEXP. Repeat the command with confirm = {cost} to buy."),
+            ),
+            Err(error) => {
+                warn!(%error, "automation purchase rejected");
+                Reply::private(format!("Purchase failed: {error}"))
+            }
+        }
+    }
+
     async fn trade_reply(
         &self,
         discord_user_id: u64,
@@ -1307,6 +1390,66 @@ fn render_stats(stats: &graphite_services::PlayerStats) -> String {
     )
 }
 
+const AUTOMATION_USAGE: &str = "Usage: `g am` / `g af`, `unlock [confirm <price>]`, `up <trait> [levels|all] [confirm <price>]`.";
+
+fn parse_automation_request(args: &str) -> Option<AutomationRequest> {
+    let lower = args.to_ascii_lowercase();
+    let mut words: Vec<&str> = lower.split_ascii_whitespace().collect();
+    let mut confirm = None;
+    if let [.., "confirm", price] = words.as_slice() {
+        confirm = Some(price.parse::<i64>().ok().filter(|price| *price > 0)?);
+        words.truncate(words.len() - 2);
+    }
+    let purchase = match words.as_slice() {
+        [] | ["status"] if confirm.is_none() => return Some(AutomationRequest::Status),
+        ["unlock"] => AutomationPurchase::Unlock,
+        ["up" | "upgrade", name, rest @ ..] => {
+            let track = Machine::Miner
+                .tracks()
+                .iter()
+                .chain(Machine::Fisher.tracks())
+                .copied()
+                .find(|track| track.code() == *name)?;
+            let levels = match rest {
+                [] => Some(1),
+                ["all"] => None,
+                [count] => Some(count.parse().ok()?),
+                _ => return None,
+            };
+            AutomationPurchase::Upgrade { track, levels }
+        }
+        _ => return None,
+    };
+    Some(AutomationRequest::Buy { purchase, confirm })
+}
+
+fn render_machine(machine: Machine, view: &graphite_services::MachineView) -> String {
+    let name = match machine {
+        Machine::Miner => "Auto Miner",
+        Machine::Fisher => "Auto Fisher",
+    };
+    if !view.unlocked {
+        return format!(
+            "{name} is locked. Unlock: {} AEXP (you have {}).",
+            machine.unlock_cost(),
+            view.activity_xp_points
+        );
+    }
+    let mut content = format!("**{name}** | AEXP: {}", view.activity_xp_points);
+    for (track, level) in &view.levels {
+        let next = track
+            .level_cost(level + 1)
+            .map_or_else(|| "max".to_owned(), |cost| format!("next {cost} AEXP"));
+        content.push_str(&format!(
+            "\n{}: {level}/{} ({next})",
+            track.code(),
+            track.curve().0
+        ));
+    }
+    content.push_str("\nTrips are not available yet.");
+    content
+}
+
 const TRADE_USAGE: &str = "Usage: `g trade open @user`, `money <amount>`, `item <name> <quantity>`, `lock`, `confirm <revision>`, `cancel`.";
 
 fn parse_trade_request(args: &str) -> Option<TradeRequest> {
@@ -1542,6 +1685,30 @@ fn parse_mining_depth(token: &str) -> Option<MiningDepth> {
     graphite_services::ALL_MINING_DEPTHS
         .into_iter()
         .find(|depth| format!("{depth:?}").to_ascii_lowercase() == normalized)
+}
+
+fn automation_command(name: &str, description: &str, machine: Machine) -> CreateCommand {
+    let mut upgrade = CreateCommandOption::new(CommandOptionType::String, "trait", "Upgrade track");
+    for track in machine.tracks() {
+        upgrade = upgrade.add_string_choice(track.code(), track.code());
+    }
+    CreateCommand::new(name)
+        .description(description)
+        .add_option(
+            CreateCommandOption::new(CommandOptionType::String, "action", "Default: status")
+                .add_string_choice("Status", "status")
+                .add_string_choice("Unlock", "unlock")
+                .add_string_choice("Upgrade", "upgrade"),
+        )
+        .add_option(upgrade)
+        .add_option(
+            CreateCommandOption::new(CommandOptionType::Integer, "levels", "Levels; 0 = all")
+                .min_int_value(0),
+        )
+        .add_option(
+            CreateCommandOption::new(CommandOptionType::Integer, "confirm", "Previewed price")
+                .min_int_value(1),
+        )
 }
 
 fn mining_depth_option() -> CreateCommandOption {
@@ -1865,6 +2032,39 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
             }
             CommandPayload::Pay { recipient, amount }
         }
+        CommandId::AutoMiner | CommandId::AutoFisher => {
+            let mut action = "status".to_owned();
+            let mut upgrade = String::new();
+            let (mut levels, mut confirm) = (None, None);
+            for option in options {
+                match (option.name.as_str(), &option.value) {
+                    ("action", CommandDataOptionValue::String(value)) => action.clone_from(value),
+                    ("trait", CommandDataOptionValue::String(value)) => upgrade.clone_from(value),
+                    ("levels", CommandDataOptionValue::Integer(value)) => levels = Some(*value),
+                    ("confirm", CommandDataOptionValue::Integer(value)) => confirm = Some(*value),
+                    _ => {}
+                }
+            }
+            let confirm = confirm.map_or_else(String::new, |price| format!("confirm {price}"));
+            let args = match action.as_str() {
+                "unlock" => format!("unlock {confirm}"),
+                "upgrade" => format!(
+                    "up {upgrade} {} {confirm}",
+                    levels.map_or_else(
+                        || "1".to_owned(),
+                        |count| {
+                            if count == 0 {
+                                "all".to_owned()
+                            } else {
+                                count.to_string()
+                            }
+                        }
+                    )
+                ),
+                other => other.to_owned(),
+            };
+            CommandPayload::Automation(parse_automation_request(&args))
+        }
         CommandId::Trade => {
             let mut action = "status".to_owned();
             let mut item = String::new();
@@ -2009,6 +2209,9 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
         CommandId::Quests => CommandPayload::Quests(parse_quest_request(args)),
         CommandId::Market => CommandPayload::Market(parse_market_request(args)),
         CommandId::Trade => CommandPayload::Trade(parse_trade_request(args)),
+        CommandId::AutoMiner | CommandId::AutoFisher => {
+            CommandPayload::Automation(parse_automation_request(args))
+        }
         CommandId::Leaderboard => CommandPayload::Leaderboard(parse_leaderboard_request(args)),
         CommandId::Buy => match parse_text_sell(args) {
             CommandPayload::Sell { item, quantity } => CommandPayload::Buy { item, quantity },
@@ -2155,6 +2358,16 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                 .required(true)
                 .min_int_value(1),
             ),
+        automation_command(
+            "autominer",
+            "Auto Miner unlock and upgrades",
+            Machine::Miner,
+        ),
+        automation_command(
+            "autofisher",
+            "Auto Fisher unlock and upgrades",
+            Machine::Fisher,
+        ),
         CreateCommand::new("trade")
             .description("Trade Money and resources directly with another player")
             .add_option(
@@ -2530,6 +2743,36 @@ mod fish_tests {
         );
         for bad in ["confirm", "open x", "item 3", "steal"] {
             assert_eq!(parse_trade_request(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn automation_arguments_parse_preview_confirm_and_all() {
+        use super::{AutomationRequest, parse_automation_request};
+        use graphite_services::{AutomationPurchase, AutomationTrack};
+        assert_eq!(
+            parse_automation_request(""),
+            Some(AutomationRequest::Status)
+        );
+        assert_eq!(
+            parse_automation_request("up radar all confirm 500"),
+            Some(AutomationRequest::Buy {
+                purchase: AutomationPurchase::Upgrade {
+                    track: AutomationTrack::Radar,
+                    levels: None
+                },
+                confirm: Some(500)
+            })
+        );
+        assert_eq!(
+            parse_automation_request("unlock"),
+            Some(AutomationRequest::Buy {
+                purchase: AutomationPurchase::Unlock,
+                confirm: None
+            })
+        );
+        for bad in ["up", "up wheels", "unlock confirm 0", "start"] {
+            assert_eq!(parse_automation_request(bad), None, "{bad}");
         }
     }
 
