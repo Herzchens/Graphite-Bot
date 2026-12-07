@@ -79,6 +79,11 @@ enum CommandPayload {
         recipient: Option<u64>,
         amount: Option<i64>,
     },
+    /// Empty `item` means the item text was missing; `quantity` `None` sells the whole stack.
+    Sell {
+        item: String,
+        quantity: Option<i64>,
+    },
 }
 
 struct CommandRequest {
@@ -113,7 +118,7 @@ impl App {
     async fn execute(&self, request: CommandRequest) -> Reply {
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine (Surface only), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
+                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /sell, /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -161,6 +166,14 @@ impl App {
             }
             CommandId::Fish => {
                 self.fish_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
+                    request.payload,
+                )
+                .await
+            }
+            CommandId::Sell => {
+                self.sell_reply(
                     request.discord_user_id,
                     request.external_request_key,
                     request.payload,
@@ -663,6 +676,53 @@ impl App {
         }
     }
 
+    async fn sell_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        payload: CommandPayload,
+    ) -> Reply {
+        let CommandPayload::Sell { item, quantity } = payload else {
+            return Reply::private(
+                "Usage: `/sell <item> [quantity]` or `g sell <item> [quantity|all]`.",
+            );
+        };
+        if item.trim().is_empty() {
+            return Reply::private(
+                "Usage: `/sell <item> [quantity]` or `g sell <item> [quantity|all]`.",
+            );
+        }
+        let tx = match self.store.pool().begin().await {
+            Ok(tx) => tx,
+            Err(error) => {
+                error!(%error, "failed to begin the NPC sale transaction");
+                return Reply::private("Unable to sell right now.");
+            }
+        };
+        match graphite_services::commit_npc_sale_request_v1(
+            tx,
+            discord_user_id,
+            &external_request_key,
+            &item,
+            quantity,
+        )
+        .await
+        {
+            Ok(receipt) => Reply::public(format!(
+                "Sold {} x{} at {} Money each for {} Money. Wallet: {}.",
+                receipt.content_key,
+                receipt.quantity,
+                receipt.unit_price,
+                receipt.total,
+                receipt.wallet_after
+            )),
+            Err(error) => {
+                warn!(%error, "NPC sale rejected");
+                Reply::private(format!("You cannot sell that: {error}"))
+            }
+        }
+    }
+
     async fn mine_reply(
         &self,
         discord_user_id: u64,
@@ -788,6 +848,24 @@ fn render_mine_receipt(receipt: &ManualMiningReceiptV1) -> String {
     )
     .expect("writing to a String cannot fail");
     text
+}
+
+/// `g sell <item words...> [quantity|all]`; a trailing number or `all` is the quantity.
+fn parse_text_sell(args: &str) -> CommandPayload {
+    let mut words: Vec<&str> = args.split_ascii_whitespace().collect();
+    let mut quantity = None;
+    if let Some(last) = words.last().copied() {
+        if last.eq_ignore_ascii_case("all") {
+            words.pop();
+        } else if let Ok(value) = last.parse::<i64>() {
+            words.pop();
+            quantity = Some(value);
+        }
+    }
+    CommandPayload::Sell {
+        item: words.join(" "),
+        quantity,
+    }
 }
 
 fn parse_mining_depth(token: &str) -> Option<MiningDepth> {
@@ -1123,6 +1201,18 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
             }
             CommandPayload::Pay { recipient, amount }
         }
+        CommandId::Sell => {
+            let mut item = String::new();
+            let mut quantity = None;
+            for option in options {
+                match (option.name.as_str(), &option.value) {
+                    ("item", CommandDataOptionValue::String(value)) => item.clone_from(value),
+                    ("quantity", CommandDataOptionValue::Integer(value)) => quantity = Some(*value),
+                    _ => {}
+                }
+            }
+            CommandPayload::Sell { item, quantity }
+        }
         CommandId::Mine => CommandPayload::Mine(parse_mining_depth(
             options
                 .iter()
@@ -1169,6 +1259,7 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
         CommandId::Fish => CommandPayload::Fish(parse_fishing_area(args)),
         CommandId::Mine => CommandPayload::Mine(parse_mining_depth(args)),
         CommandId::Pay => parse_text_pay(args),
+        CommandId::Sell => parse_text_sell(args),
         _ => CommandPayload::None,
     }
 }
@@ -1308,6 +1399,21 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                     "Whole Money amount",
                 )
                 .required(true)
+                .min_int_value(1),
+            ),
+        CreateCommand::new("sell")
+            .description("Sell Item Bag resources to the NPC")
+            .add_option(
+                CreateCommandOption::new(CommandOptionType::String, "item", "Item name or key")
+                    .required(true),
+            )
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::Integer,
+                    "quantity",
+                    "Quantity (omit to sell the whole stack)",
+                )
+                .required(false)
                 .min_int_value(1),
             ),
         CreateCommand::new("mine")
@@ -1501,6 +1607,18 @@ mod fish_tests {
             panic!("expected pay payload");
         };
         assert_eq!((recipient, amount), (None, None));
+    }
+
+    #[test]
+    fn sell_text_parses_item_words_and_quantity() {
+        let parse = |text: &str| match super::parse_text_sell(text) {
+            super::CommandPayload::Sell { item, quantity } => (item, quantity),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(parse("coal 5"), ("coal".to_owned(), Some(5)));
+        assert_eq!(parse("iron ore all"), ("iron ore".to_owned(), None));
+        assert_eq!(parse("Wood Log"), ("Wood Log".to_owned(), None));
+        assert_eq!(parse(""), (String::new(), None));
     }
 
     #[test]
