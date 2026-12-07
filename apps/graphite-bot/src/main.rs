@@ -19,7 +19,7 @@ use graphite_services::{
     OrdinarySoulBindUnbindPreflightError, SoulBindUnbindLifecycleError, SoulBindUnbindService,
 };
 use graphite_services::{
-    ManualMiningReceiptV1, MiningDepth, commit_manual_mining_request_v1,
+    ManualMiningReceiptV1, MiningDepth, commit_manual_mining_request_v1, commit_pay_request_v1,
     commit_supported_manual_fishing_cast_request_v1,
 };
 use graphite_store::{PgStore, StoreError, TosDocument};
@@ -72,6 +72,11 @@ enum CommandPayload {
     ItemId(Option<Uuid>),
     /// `None` means the area text was not recognized.
     Fish(Option<FishingArea>),
+    /// `None` fields mean the recipient or amount was missing or malformed.
+    Pay {
+        recipient: Option<u64>,
+        amount: Option<i64>,
+    },
 }
 
 struct CommandRequest {
@@ -106,7 +111,7 @@ impl App {
     async fn execute(&self, request: CommandRequest) -> Reply {
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine (Surface only). Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
+                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine (Surface only), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -154,6 +159,14 @@ impl App {
             }
             CommandId::Fish => {
                 self.fish_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
+                    request.payload,
+                )
+                .await
+            }
+            CommandId::Pay => {
+                self.pay_reply(
                     request.discord_user_id,
                     request.external_request_key,
                     request.payload,
@@ -602,6 +615,48 @@ impl App {
         }
     }
 
+    async fn pay_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        payload: CommandPayload,
+    ) -> Reply {
+        let CommandPayload::Pay {
+            recipient: Some(recipient),
+            amount: Some(amount),
+        } = payload
+        else {
+            return Reply::private(
+                "Usage: /pay <user> <amount> (amount is a positive whole number).",
+            );
+        };
+        let tx = match self.store.pool().begin().await {
+            Ok(tx) => tx,
+            Err(error) => {
+                error!(%error, "failed to begin the pay transaction");
+                return Reply::private("Unable to pay right now.");
+            }
+        };
+        match commit_pay_request_v1(
+            tx,
+            discord_user_id,
+            &external_request_key,
+            recipient,
+            amount,
+        )
+        .await
+        {
+            Ok(receipt) => Reply::public(format!(
+                "You paid <@{recipient}> {} Money. Wallet: {}.",
+                receipt.amount, receipt.sender_wallet_after
+            )),
+            Err(error) => {
+                warn!(%error, "pay rejected");
+                Reply::private(format!("You cannot pay right now: {error}"))
+            }
+        }
+    }
+
     async fn mine_reply(&self, discord_user_id: u64, external_request_key: String) -> Reply {
         let tx = match self.store.pool().begin().await {
             Ok(tx) => tx,
@@ -962,6 +1017,18 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
             });
             CommandPayload::ItemId(item_id)
         }
+        CommandId::Pay => {
+            let mut recipient = None;
+            let mut amount = None;
+            for option in options {
+                match (option.name.as_str(), &option.value) {
+                    ("user", CommandDataOptionValue::User(id)) => recipient = Some(id.get()),
+                    ("amount", CommandDataOptionValue::Integer(value)) => amount = Some(*value),
+                    _ => {}
+                }
+            }
+            CommandPayload::Pay { recipient, amount }
+        }
         CommandId::Fish => CommandPayload::Fish(parse_fishing_area(
             options
                 .iter()
@@ -998,6 +1065,7 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
         }
         CommandId::Fish => CommandPayload::Fish(parse_fishing_area(args)),
         CommandId::Mine => CommandPayload::None,
+        CommandId::Pay => parse_text_pay(args),
         _ => CommandPayload::None,
     }
 }
@@ -1021,6 +1089,27 @@ fn parse_text_bank_request(args: &str) -> BankRequest {
     } else {
         BankRequest::Invalid
     }
+}
+
+fn parse_text_pay(args: &str) -> CommandPayload {
+    let mut parts = args.split_ascii_whitespace();
+    let recipient = parts.next().and_then(parse_user_mention);
+    let amount = parts.next().and_then(|value| value.parse::<i64>().ok());
+    if parts.next().is_some() {
+        return CommandPayload::Pay {
+            recipient: None,
+            amount: None,
+        };
+    }
+    CommandPayload::Pay { recipient, amount }
+}
+
+fn parse_user_mention(token: &str) -> Option<u64> {
+    let digits = token
+        .strip_prefix("<@")
+        .and_then(|rest| rest.strip_suffix('>'))
+        .map_or(token, |inner| inner.strip_prefix('!').unwrap_or(inner));
+    digits.parse::<u64>().ok().filter(|id| *id > 0)
 }
 
 fn parse_single_uuid(args: &str) -> Option<Uuid> {
@@ -1102,6 +1191,21 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                     .add_string_choice("Coast", "coast")
                     .add_string_choice("Deep Sea", "deep_sea")
                     .add_string_choice("Abyss", "abyss"),
+            ),
+        CreateCommand::new("pay")
+            .description("Send Money from your Wallet to another registered player")
+            .add_option(
+                CreateCommandOption::new(CommandOptionType::User, "user", "Recipient")
+                    .required(true),
+            )
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::Integer,
+                    "amount",
+                    "Whole Money amount",
+                )
+                .required(true)
+                .min_int_value(1),
             ),
         CreateCommand::new("mine").description("Mine at the Surface with your equipped kit"),
         item_id_command(
@@ -1273,6 +1377,27 @@ async fn main() -> Result<()> {
 
 #[cfg(test)]
 mod fish_tests {
+    #[test]
+    fn pay_text_arguments_parse_mentions_ids_and_reject_garbage() {
+        use super::{CommandPayload, parse_text_pay};
+        let CommandPayload::Pay { recipient, amount } = parse_text_pay("<@!123> 500") else {
+            panic!("expected pay payload");
+        };
+        assert_eq!((recipient, amount), (Some(123), Some(500)));
+        let CommandPayload::Pay { recipient, amount } = parse_text_pay("456 7") else {
+            panic!("expected pay payload");
+        };
+        assert_eq!((recipient, amount), (Some(456), Some(7)));
+        let CommandPayload::Pay { recipient, amount } = parse_text_pay("<@9> abc") else {
+            panic!("expected pay payload");
+        };
+        assert_eq!((recipient, amount), (Some(9), None));
+        let CommandPayload::Pay { recipient, amount } = parse_text_pay("1 2 3") else {
+            panic!("expected pay payload");
+        };
+        assert_eq!((recipient, amount), (None, None));
+    }
+
     #[test]
     fn mine_receipt_renders_drops_xp_and_cooldown() {
         let receipt = graphite_services::ManualMiningReceiptV1 {
