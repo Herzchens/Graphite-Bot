@@ -139,6 +139,44 @@ async fn pay_enforces_gates_moves_money_replays_and_limits() {
     ));
 }
 
+#[tokio::test]
+async fn simultaneous_opposite_pays_both_commit() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    // Fresh pairs each round: the per-sender cooldown forbids repeating one pair.
+    for _ in 0..10 {
+        let (first, first_id) = register(&store).await;
+        let (second, second_id) = register(&store).await;
+        for id in [first_id, second_id] {
+            sqlx::query("UPDATE players SET created_at = now() - interval '5 days' WHERE id = $1")
+                .bind(id)
+                .execute(store.pool())
+                .await
+                .unwrap();
+            sqlx::query("UPDATE player_progression SET account_xp = 20000 WHERE player_id = $1")
+                .bind(id)
+                .execute(store.pool())
+                .await
+                .unwrap();
+            sqlx::query("UPDATE player_balances SET wallet = 1000 WHERE player_id = $1")
+                .bind(id)
+                .execute(store.pool())
+                .await
+                .unwrap();
+        }
+        let (a_key, b_key) = (key(), key());
+        let (a, b) = tokio::join!(
+            pay(&store, first, &a_key, second, 5),
+            pay(&store, second, &b_key, first, 7),
+        );
+        a.unwrap();
+        b.unwrap();
+        assert_eq!(wallet(&store, first_id).await, 1_002);
+        assert_eq!(wallet(&store, second_id).await, 998);
+    }
+}
+
 async fn seed_history(store: &PgStore, sender: Uuid, recipient: Uuid, count: usize) -> usize {
     for index in 0..count {
         let operation_id = Uuid::now_v7();
