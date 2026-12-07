@@ -1233,4 +1233,43 @@ mod fish_tests {
         assert_eq!(parse_fishing_area("river"), Some(FishingArea::River));
         assert_eq!(parse_fishing_area("moon"), None);
     }
+
+    fn summary(outcome: ManualFishingCastSummaryOutcomeV1) -> ManualFishingCastSummaryV1 {
+        ManualFishingCastSummaryV1 {
+            operation_id: Uuid::nil(),
+            area: FishingArea::River,
+            outcome,
+            account_xp_granted: 2,
+            activity_xp_granted: 4,
+            cooldown_millis: 8_696,
+            mending_restored_durability: Some(3),
+        }
+    }
+
+    #[test]
+    fn fish_summary_renders_catch_xp_mending_and_cooldown() {
+        let text = render_fish_summary(&summary(ManualFishingCastSummaryOutcomeV1::Fish(vec![
+            graphite_services::ManualFishingCastSummaryFishV1 {
+                species: "Salmon".to_owned(),
+                rarity: "Uncommon".to_owned(),
+                weight_grams: 4_266,
+            },
+        ])));
+        assert!(text.contains("caught Salmon [Uncommon] 4.27 kg."));
+        assert!(text.contains("+2 XP, +4 Fishing EXP."));
+        assert!(text.contains("Mending restored 3 durability."));
+        assert!(text.contains("Next cast in 8.7s."));
+    }
+
+    #[test]
+    fn fish_summary_hides_xp_for_outcomes_that_earn_none() {
+        let mut line_broken = summary(ManualFishingCastSummaryOutcomeV1::LineBroken);
+        line_broken.account_xp_granted = 0;
+        line_broken.activity_xp_granted = 0;
+        line_broken.mending_restored_durability = None;
+        let text = render_fish_summary(&line_broken);
+        assert!(text.contains("the line broke."));
+        assert!(!text.contains("XP"));
+        assert!(!text.contains("Mending"));
+    }
 }
