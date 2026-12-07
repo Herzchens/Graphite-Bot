@@ -7,7 +7,7 @@
 //! values. Cancel and timeout return escrow. A locked side blocks death-risk mining.
 
 use blake3::Hasher;
-use graphite_core::{Money, OperationId, RootSeed};
+use graphite_core::{Money, OperationId};
 use graphite_items::{
     StackConsumptionMutationError, StackConsumptionMutationRequest, StackDeliveryMutationError,
     StackDeliveryMutationRequest, apply_stack_consumption_mutation, apply_stack_delivery_mutation,
@@ -20,7 +20,8 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::request_operation::{
-    RequestOperationError, RequestResolution, finalize_request_operation, lock_request_operation,
+    RequestOperationError, RequestResolution, child_operation, close_child_operation,
+    finalize_request_operation, lock_request_operation,
 };
 use crate::{PAY_MIN_ACCOUNT_AGE_SECONDS, PAY_MIN_ACCOUNT_LEVEL};
 
@@ -251,41 +252,6 @@ async fn items(
     .await?)
 }
 
-/// A system-owned operation for the other side of a settlement: the item primitives require the
-/// operation to belong to the player they mutate, and allow one pending delivery per operation.
-async fn child_operation(
-    tx: &mut Transaction<'_, Postgres>,
-    player_id: Uuid,
-    key: &str,
-) -> Result<Uuid, TradeError> {
-    let operation_id = OperationId::new().as_uuid();
-    sqlx::query(
-        "INSERT INTO operations (id, external_request_key, actor_discord_user_id, player_id, kind, \
-         state, policy_version, request_hash, rng_root) \
-         SELECT $1, $2, discord_user_id, id, 'TRADE_SETTLEMENT', 'PENDING', $4, $5, $6 \
-           FROM players WHERE id = $3",
-    )
-    .bind(operation_id)
-    .bind(key)
-    .bind(player_id)
-    .bind(POLICY_VERSION)
-    .bind(blake3::hash(key.as_bytes()).as_bytes().as_slice())
-    .bind(RootSeed::generate().as_bytes().as_slice())
-    .execute(&mut **tx)
-    .await?;
-    Ok(operation_id)
-}
-
-async fn close_child(
-    tx: &mut Transaction<'_, Postgres>,
-    operation_id: Uuid,
-    player_id: Uuid,
-) -> Result<(), TradeError> {
-    let receipt = json!({"operation_id": operation_id, "player_id": player_id});
-    finalize_request_operation(tx, operation_id, player_id, "trade.settled", &receipt).await?;
-    Ok(())
-}
-
 async fn deliver(
     tx: &mut Transaction<'_, Postgres>,
     player_id: Uuid,
@@ -294,7 +260,7 @@ async fn deliver(
     definition_version: i32,
     quantity: i64,
 ) -> Result<(), TradeError> {
-    let operation_id = child_operation(tx, player_id, &key).await?;
+    let operation_id = child_operation(tx, player_id, "TRADE_SETTLEMENT", &key).await?;
     apply_stack_delivery_mutation(
         tx,
         &StackDeliveryMutationRequest {
@@ -309,7 +275,8 @@ async fn deliver(
         },
     )
     .await?;
-    close_child(tx, operation_id, player_id).await
+    close_child_operation(tx, operation_id, player_id, "trade.settled").await?;
+    Ok(())
 }
 
 async fn post_ledger(
@@ -371,7 +338,8 @@ async fn release(tx: &mut Transaction<'_, Postgres>, session: &Session) -> Resul
         }
         let key = format!("trade:{}:release:{nonce}:{}", session.id, offer.player_id);
         if offer.money > 0 {
-            let operation_id = child_operation(tx, offer.player_id, &key).await?;
+            let operation_id =
+                child_operation(tx, offer.player_id, "TRADE_SETTLEMENT", &key).await?;
             add_wallet(tx, offer.player_id, offer.money).await?;
             post_ledger(
                 tx,
@@ -383,7 +351,7 @@ async fn release(tx: &mut Transaction<'_, Postgres>, session: &Session) -> Resul
                 ],
             )
             .await?;
-            close_child(tx, operation_id, offer.player_id).await?;
+            close_child_operation(tx, operation_id, offer.player_id, "trade.settled").await?;
         }
         for (definition_key, version, quantity, _) in items(tx, session.id, offer.player_id).await?
         {

@@ -3,6 +3,7 @@ mod automation;
 mod catch_sale;
 mod clan;
 mod clan_policy;
+mod clan_settlement;
 mod combat_armor;
 mod combat_encounter;
 mod combat_monsters;
@@ -153,6 +154,7 @@ pub use clan_policy::{
     clan_reroll_votes_required, clan_top_contributor_count, clan_week_is_active,
     clan_weekly_member_reward, clan_weekly_progress_gain,
 };
+pub use clan_settlement::settle_due_clan_weeks;
 pub use combat_armor::{
     ARMOR_UNBREAKING_MAX_LEVEL, ARMOR_UNBREAKING_REDUCTION_PPM_PER_LEVEL, ArmorAllocationError,
     ArmorDamageAllocation, ArmorPieceIntegrity, ArmorUnbreakingError, ArmorUnbreakingOutcome,
