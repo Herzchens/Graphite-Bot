@@ -1,6 +1,7 @@
 mod action_speed;
 mod automation;
 mod catch_sale;
+mod clan;
 mod clan_policy;
 mod combat_armor;
 mod combat_encounter;
@@ -136,6 +137,10 @@ pub use automation::{
 pub use catch_sale::{
     CATCH_SALE_OPERATION_KIND, CATCH_SALE_OPERATION_POLICY_VERSION, CatchSaleError,
     CatchSaleReceiptV1, catch_sale_request_hash_v1, commit_catch_sale_request_v1,
+};
+pub use clan::{
+    ClanAction, ClanError, ClanJoinMode, ClanMemberView, ClanReceiptV1, ClanView,
+    commit_clan_request_v1, load_clan,
 };
 pub use clan_policy::{
     CLAN_ACTIVE_WEEKLY_XP, CLAN_CREATE_ACTIVITY_EXP, CLAN_CREATE_MIN_ACCOUNT_LEVEL,

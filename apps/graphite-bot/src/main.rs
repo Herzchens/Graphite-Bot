@@ -15,9 +15,10 @@ use graphite_economy::{
 };
 use graphite_items::{ItemError, ItemService, ItemView};
 use graphite_services::{
-    AutomationPurchase, FishingArea, Machine, ManualFishingCastSummaryOutcomeV1,
-    ManualFishingCastSummaryV1, OrdinarySoulBindUnbindPreflightError, QuestBoard,
-    SoulBindUnbindLifecycleError, SoulBindUnbindService, TradeAction,
+    AutomationPurchase, ClanAction, ClanJoinMode, FishingArea, Machine,
+    ManualFishingCastSummaryOutcomeV1, ManualFishingCastSummaryV1,
+    OrdinarySoulBindUnbindPreflightError, QuestBoard, SoulBindUnbindLifecycleError,
+    SoulBindUnbindService, TradeAction,
 };
 use graphite_services::{
     ManualMiningReceiptV1, MiningDepth, commit_manual_mining_request_v1, commit_pay_request_v1,
@@ -100,6 +101,14 @@ enum CommandPayload {
     Trade(Option<TradeRequest>),
     /// `None` means the automation arguments were malformed.
     Automation(Option<AutomationRequest>),
+    /// `None` means the clan arguments were malformed.
+    Clan(Option<ClanRequest>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum ClanRequest {
+    Info,
+    Act(ClanAction),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -174,7 +183,7 @@ impl App {
     async fn execute(&self, request: CommandRequest) -> Reply {
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher (upgrades only), /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
+                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher (upgrades only), /clan, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -238,6 +247,14 @@ impl App {
                     request.discord_user_id,
                     request.external_request_key,
                     machine,
+                    request.payload,
+                )
+                .await
+            }
+            CommandId::Clan => {
+                self.clan_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
                     request.payload,
                 )
                 .await
@@ -852,6 +869,46 @@ impl App {
         }
     }
 
+    async fn clan_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        payload: CommandPayload,
+    ) -> Reply {
+        let CommandPayload::Clan(Some(request)) = payload else {
+            return Reply::private(CLAN_USAGE);
+        };
+        let ClanRequest::Act(action) = request else {
+            return match graphite_services::load_clan(self.store.pool(), discord_user_id).await {
+                Ok(Some(view)) => Reply::private(render_clan(&view)),
+                Ok(None) => Reply::private(format!("You are not in a clan. {CLAN_USAGE}")),
+                Err(error) => Reply::private(format!("Clan unavailable: {error}")),
+            };
+        };
+        let tx = match self.store.pool().begin().await {
+            Ok(tx) => tx,
+            Err(error) => {
+                error!(%error, "failed to begin the clan transaction");
+                return Reply::private("Clans are unavailable right now.");
+            }
+        };
+        match graphite_services::commit_clan_request_v1(
+            tx,
+            discord_user_id,
+            &external_request_key,
+            &action,
+        )
+        .await
+        {
+            Ok(receipt) if receipt.pending => Reply::private("Sent; waiting for the other side."),
+            Ok(_) => Reply::private("Clan updated."),
+            Err(error) => {
+                warn!(%error, "clan request rejected");
+                Reply::private(format!("Clan request failed: {error}"))
+            }
+        }
+    }
+
     async fn trade_reply(
         &self,
         discord_user_id: u64,
@@ -1447,6 +1504,67 @@ fn render_machine(machine: Machine, view: &graphite_services::MachineView) -> St
         ));
     }
     content.push_str("\nTrips are not available yet.");
+    content
+}
+
+const CLAN_USAGE: &str = "Usage: `g clan`, `create <tag> <name>`, `join <tag>`, `invite|approve|kick|promote|demote|transfer @user`, `mode <open|application|invite>`, `leave`, `disband confirm`.";
+
+fn parse_clan_request(args: &str) -> Option<ClanRequest> {
+    let words: Vec<&str> = args.split_ascii_whitespace().collect();
+    let Some((action, rest)) = words.split_first() else {
+        return Some(ClanRequest::Info);
+    };
+    let user = |text: &str| {
+        text.trim_start_matches("<@")
+            .trim_start_matches('!')
+            .trim_end_matches('>')
+            .parse::<u64>()
+            .ok()
+    };
+    let action = match (action.to_ascii_lowercase().as_str(), rest) {
+        ("info", []) => return Some(ClanRequest::Info),
+        ("create", [tag, name @ ..]) if !name.is_empty() => ClanAction::Create {
+            tag: (*tag).to_owned(),
+            name: name.join(" "),
+        },
+        ("join", [tag]) => ClanAction::Join {
+            tag: (*tag).to_owned(),
+        },
+        ("invite", [target]) => ClanAction::Invite(user(target)?),
+        ("approve", [target]) => ClanAction::Approve(user(target)?),
+        ("kick", [target]) => ClanAction::Kick(user(target)?),
+        ("promote", [target]) => ClanAction::SetOfficer(user(target)?, true),
+        ("demote", [target]) => ClanAction::SetOfficer(user(target)?, false),
+        ("transfer", [target]) => ClanAction::Transfer(user(target)?),
+        ("mode", [mode]) => ClanAction::SetMode(match mode.to_ascii_lowercase().as_str() {
+            "open" => ClanJoinMode::Open,
+            "application" => ClanJoinMode::Application,
+            "invite" => ClanJoinMode::InviteOnly,
+            _ => return None,
+        }),
+        ("leave", []) => ClanAction::Leave,
+        ("disband", ["confirm"]) => ClanAction::Disband,
+        _ => return None,
+    };
+    Some(ClanRequest::Act(action))
+}
+
+fn render_clan(view: &graphite_services::ClanView) -> String {
+    let mut content = format!(
+        "**[{}] {}** | {} | {}/40 members | Weekly XP: {}",
+        view.tag,
+        view.name,
+        view.join_mode,
+        view.members.len(),
+        view.weekly_xp
+    );
+    // 40 lines of at most ~60 characters could exceed Discord's limit, so show the top 20.
+    for member in view.members.iter().take(20) {
+        content.push_str(&format!(
+            "\n<@{}> {} — {}",
+            member.discord_user_id, member.role, member.weekly_xp
+        ));
+    }
     content
 }
 
@@ -2065,6 +2183,21 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
             };
             CommandPayload::Automation(parse_automation_request(&args))
         }
+        CommandId::Clan => {
+            let mut action = "info".to_owned();
+            let mut text = String::new();
+            let mut user = None;
+            for option in options {
+                match (option.name.as_str(), &option.value) {
+                    ("action", CommandDataOptionValue::String(value)) => action.clone_from(value),
+                    ("text", CommandDataOptionValue::String(value)) => text.clone_from(value),
+                    ("user", CommandDataOptionValue::User(id)) => user = Some(id.get()),
+                    _ => {}
+                }
+            }
+            let user = user.map(|id| id.to_string()).unwrap_or_default();
+            CommandPayload::Clan(parse_clan_request(&format!("{action} {user} {text}")))
+        }
         CommandId::Trade => {
             let mut action = "status".to_owned();
             let mut item = String::new();
@@ -2209,6 +2342,7 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
         CommandId::Quests => CommandPayload::Quests(parse_quest_request(args)),
         CommandId::Market => CommandPayload::Market(parse_market_request(args)),
         CommandId::Trade => CommandPayload::Trade(parse_trade_request(args)),
+        CommandId::Clan => CommandPayload::Clan(parse_clan_request(args)),
         CommandId::AutoMiner | CommandId::AutoFisher => {
             CommandPayload::Automation(parse_automation_request(args))
         }
@@ -2368,6 +2502,29 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
             "Auto Fisher unlock and upgrades",
             Machine::Fisher,
         ),
+        CreateCommand::new("clan")
+            .description("Graphite Clan membership")
+            .add_option({
+                let mut option =
+                    CreateCommandOption::new(CommandOptionType::String, "action", "Default: info");
+                for action in [
+                    "info", "create", "join", "invite", "approve", "kick", "promote", "demote",
+                    "transfer", "mode", "leave", "disband",
+                ] {
+                    option = option.add_string_choice(action, action);
+                }
+                option
+            })
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::User,
+                "user",
+                "Target member",
+            ))
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::String,
+                "text",
+                "Tag and name, mode, or `confirm`",
+            )),
         CreateCommand::new("trade")
             .description("Trade Money and resources directly with another player")
             .add_option(
@@ -2773,6 +2930,27 @@ mod fish_tests {
         );
         for bad in ["up", "up wheels", "unlock confirm 0", "start"] {
             assert_eq!(parse_automation_request(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn clan_arguments_parse_and_disband_needs_confirm() {
+        use super::{ClanRequest, parse_clan_request};
+        use graphite_services::ClanAction;
+        assert_eq!(parse_clan_request("info  "), Some(ClanRequest::Info));
+        assert_eq!(
+            parse_clan_request("create GR Graphite Miners"),
+            Some(ClanRequest::Act(ClanAction::Create {
+                tag: "GR".to_owned(),
+                name: "Graphite Miners".to_owned()
+            }))
+        );
+        assert_eq!(
+            parse_clan_request("kick <@!7>"),
+            Some(ClanRequest::Act(ClanAction::Kick(7)))
+        );
+        for bad in ["disband", "create GR", "mode closed", "kick x"] {
+            assert_eq!(parse_clan_request(bad), None, "{bad}");
         }
     }
 

@@ -3814,3 +3814,7 @@ Evidence: spec §57 gives one open session per player, per-side lock into escrow
 ## Automation unlock and track upgrades (exact frozen costs; PROPOSED confirm surface)
 
 Evidence: spec §43 gives unlock fees, track maxima and `ceil100(B x L^P)`; the implementation reproduces every cumulative track total and both machine totals. Purchases are atomic request-keyed AEXP spends (migration 0036). PROPOSED: confirmation is by repeating the command with the exact previewed price; "all" buys the longest affordable consecutive run. Not implemented: trips (they require CAPTCHA/risk verification first), tool slots, fuel, bait, storage, AEXP pool and collection. Not smoke-tested on real Discord.
+
+## Clan membership lifecycle (exact costs and cooldowns; PROPOSED surface)
+
+Evidence: spec §59 gives the Level 50 + 500,000 Money + 25,000 Activity EXP creation cost, global case-insensitive name/tag, three join modes, 40 members, Owner/Officer/Member powers, 48h cooldown on leave/disband (none on kick) and frozen management when the owner is not active. §60 counts manual Activity EXP; it is derived from committed manual operations since the later of week start and joining. PROPOSED: tag 2-5 and name 3-32 ASCII alphanumerics (names allow spaces); new clans default to APPLICATION; an invitation lets the player join in any mode; disbanding frees the name and tag; only the owner changes mode. Not implemented: rename (its fee is unnumbered), weekly settlement, levels, quests, rerolls, rewards, chat contribution. Not smoke-tested on real Discord.

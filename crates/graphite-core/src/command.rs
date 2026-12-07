@@ -26,6 +26,7 @@ pub enum CommandId {
     Trade,
     AutoMiner,
     AutoFisher,
+    Clan,
 }
 
 impl CommandId {
@@ -101,6 +102,8 @@ impl CommandId {
             Some(Self::AutoMiner)
         } else if token.eq_ignore_ascii_case("autofisher") || token.eq_ignore_ascii_case("af") {
             Some(Self::AutoFisher)
+        } else if token.eq_ignore_ascii_case("clan") || token.eq_ignore_ascii_case("cl") {
+            Some(Self::Clan)
         } else {
             None
         }
