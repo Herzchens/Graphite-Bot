@@ -530,3 +530,27 @@ async fn upgraded_pickaxe_scales_its_roll_range() {
         receipt.roll_count
     );
 }
+
+#[tokio::test]
+async fn gold_pickaxe_mines_faster_with_its_own_roll_range() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (discord, player) = register(&store).await;
+    equip_ordinary(&store, player, "PICKAXE", "equipment.pickaxe.gold").await;
+    equip_ordinary(&store, player, "SWORD", "equipment.sword.gold").await;
+    let receipt = commit_manual_mining_request_v1(
+        store.pool().begin().await.unwrap(),
+        discord,
+        &format!("test:mine:{}", Uuid::now_v7()),
+        MiningDepth::Surface,
+    )
+    .await
+    .unwrap();
+    assert!((12..=18).contains(&receipt.roll_count));
+    assert!(
+        receipt.cooldown_millis < 30_000,
+        "{}",
+        receipt.cooldown_millis
+    );
+}

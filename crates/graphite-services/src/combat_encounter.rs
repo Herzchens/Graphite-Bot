@@ -81,6 +81,8 @@ pub struct PlayerCombatProfile {
     pub crit_damage_hundredths: u32,
     pub protection_ppm: u32,
     pub dodge_ppm: u32,
+    /// Gold Sword Petrify: chance per direct hit for one non-recursive bonus hit. 0 otherwise.
+    pub petrify_ppm: u32,
     pub armor: Vec<ArmorPieceState>,
 }
 
@@ -127,6 +129,7 @@ pub struct EncounterState {
     pub mobs: Vec<MobState>,
     turn: u32,
     player_attacks: u32,
+    bonus_hits: u32,
     consecutive_denied: u8,
     mob_cursor: usize,
     slow_until: u32,
@@ -188,6 +191,7 @@ impl EncounterState {
             mobs,
             turn: 0,
             player_attacks: 0,
+            bonus_hits: 0,
             consecutive_denied: 0,
             mob_cursor: 0,
             slow_until: 0,
@@ -199,6 +203,11 @@ impl EncounterState {
     }
 
     #[must_use]
+    /// Petrify bonus hits; each consumes Sword durability like a normal turn.
+    pub fn bonus_hits(&self) -> u32 {
+        self.bonus_hits
+    }
+
     pub fn turn(&self) -> u32 {
         self.turn
     }
@@ -294,6 +303,19 @@ impl EncounterState {
             return Ok(());
         }
         self.consecutive_denied = 0;
+        self.strike(target, rng)?;
+        // No draw without the effect, so other Swords keep their replayed streams.
+        if self.player.petrify_ppm > 0
+            && self.mobs[target].alive
+            && chance(rng, self.player.petrify_ppm)?
+        {
+            self.bonus_hits += 1;
+            self.strike(target, rng)?;
+        }
+        Ok(())
+    }
+
+    fn strike(&mut self, target: usize, rng: &mut DomainRng) -> Result<(), EncounterError> {
         let mut damage = u64::from(self.player.sword_damage);
         if chance(rng, self.player.crit_rate_ppm)? {
             damage = damage * u64::from(self.player.crit_damage_hundredths) / 100;
@@ -614,8 +636,30 @@ mod tests {
             crit_damage_hundredths: 150,
             protection_ppm: 0,
             dodge_ppm: 0,
+            petrify_ppm: 0,
             armor,
         }
+    }
+
+    #[test]
+    fn petrify_adds_a_bonus_hit_without_changing_other_swords() {
+        let fight = |petrify_ppm: u32| {
+            let mut profile = player(1, leather(1_000));
+            profile.petrify_ppm = petrify_ppm;
+            let mut state = EncounterState::new(
+                Uuid::nil(),
+                MiningDepth::Shallow,
+                profile,
+                &[Monster::Zombie],
+            )
+            .unwrap();
+            state.run(&mut rng(7)).unwrap();
+            (state.turn(), state.bonus_hits())
+        };
+        let (plain_turns, plain_bonus) = fight(0);
+        let (gold_turns, gold_bonus) = fight(1_000_000);
+        assert_eq!(plain_bonus, 0);
+        assert!(gold_bonus > 0 && gold_turns < plain_turns);
     }
 
     #[test]

@@ -27,11 +27,11 @@ use crate::request_operation::{
 };
 use crate::soulbind_state::is_soulbound;
 use crate::{
-    CanonicalEquipmentAppraisalError, EquipmentSlot, EquipmentTier,
-    OrdinaryEquipmentEnhancedResolverError, ResolvedUpgradeLevelTransition, SoulBindPolicyError,
-    UpgradeAexpError, UpgradeAttemptCostError, UpgradeLevelStateWriterError,
-    UpgradeOutcomePolicyError, UpgradeProbability, compose_canonical_equipment_appraisal,
-    forge_material_key, lock_owned_ordinary_equipment_enhanced_appraisal, preview_soulbind_top_up,
+    CanonicalEquipmentAppraisalError, EquipmentSlot, OrdinaryEquipmentEnhancedResolverError,
+    ResolvedUpgradeLevelTransition, SoulBindPolicyError, UpgradeAexpError, UpgradeAttemptCostError,
+    UpgradeLevelStateWriterError, UpgradeOutcomePolicyError, UpgradeProbability,
+    compose_canonical_equipment_appraisal, forge_material_key,
+    lock_owned_ordinary_equipment_enhanced_appraisal, preview_soulbind_top_up,
     preview_upgrade_attempt_resource_cost, upgrade_aexp, upgrade_base_outcome_policy,
     write_resolved_upgrade_level_transition_to_owned_ordinary_equipment,
 };
@@ -188,8 +188,7 @@ async fn attempt(
     if !matches!(
         appraisal.slot,
         EquipmentSlot::Sword | EquipmentSlot::Pickaxe
-    ) || appraisal.tier == EquipmentTier::Gold
-    {
+    ) {
         return Err(UpgradeAttemptError::ItemUnavailable);
     }
     let current = appraisal.upgrade_level;
