@@ -1,0 +1,482 @@
+//! Auto Miner / Auto Fisher unlock and track upgrades (Spec Part IX §43).
+//!
+//! Machines are permanent per-account entities bought with spendable Activity EXP. Each track level
+//! costs `ceil100(B * L^P)`; the frozen constants are far enough from any rounding boundary that
+//! `f64` evaluation is exact (the tests pin the spec's cumulative totals). A purchase is confirmed
+//! with the exact previewed cost. Trips are not implemented: starting one requires CAPTCHA/risk
+//! verification, which does not exist yet.
+
+use blake3::Hasher;
+use graphite_progression::{
+    ActivityXpError, ActivityXpMutationKind, ActivityXpMutationRequest, apply_activity_xp_mutation,
+    lock_activity_xp_settlement_context,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sqlx::{PgPool, Postgres, Row, Transaction};
+use thiserror::Error;
+use uuid::Uuid;
+
+use crate::request_operation::{
+    RequestOperationError, RequestResolution, finalize_request_operation, lock_request_operation,
+};
+
+const POLICY_VERSION: i32 = 1;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Machine {
+    Miner,
+    Fisher,
+}
+
+impl Machine {
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Miner => "MINER",
+            Self::Fisher => "FISHER",
+        }
+    }
+
+    #[must_use]
+    pub const fn unlock_cost(self) -> i64 {
+        match self {
+            Self::Miner => 15_000,
+            Self::Fisher => 12_000,
+        }
+    }
+
+    #[must_use]
+    pub const fn tracks(self) -> &'static [AutomationTrack] {
+        use AutomationTrack::*;
+        match self {
+            Self::Miner => &[Storage, Radar, ExperiencePool, Fuel, Drill, DeepSeek],
+            Self::Fisher => &[BaitStorage, Storage, Radar, ExperiencePool, Fuel, Strength],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AutomationTrack {
+    BaitStorage,
+    Storage,
+    Radar,
+    ExperiencePool,
+    Fuel,
+    Strength,
+    Drill,
+    DeepSeek,
+}
+
+impl AutomationTrack {
+    /// Command spelling and stored code.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::BaitStorage => "bait",
+            Self::Storage => "storage",
+            Self::Radar => "radar",
+            Self::ExperiencePool => "pool",
+            Self::Fuel => "fuel",
+            Self::Strength => "strength",
+            Self::Drill => "drill",
+            Self::DeepSeek => "deepseek",
+        }
+    }
+
+    /// `(max level, B, P)`.
+    #[must_use]
+    pub const fn curve(self) -> (u16, f64, f64) {
+        match self {
+            Self::BaitStorage => (80, 15.0003, 1.45),
+            Self::Storage => (100, 28.1935, 1.45),
+            Self::Radar => (200, 21.6674, 1.60),
+            Self::ExperiencePool => (100, 28.2631, 1.50),
+            Self::Fuel | Self::Strength => (100, 33.9019, 1.55),
+            Self::Drill => (100, 57.6073, 1.65),
+            Self::DeepSeek => (50, 133.4964, 1.60),
+        }
+    }
+
+    /// Cost of buying `level` (from `level - 1`); `None` outside `1..=max`.
+    #[must_use]
+    pub fn level_cost(self, level: u16) -> Option<i64> {
+        let (max, base, power) = self.curve();
+        if level == 0 || level > max {
+            return None;
+        }
+        Some((base * f64::from(level).powf(power) / 100.0).ceil() as i64 * 100)
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum AutomationError {
+    #[error("your account does not exist")]
+    PlayerNotFound,
+    #[error("that machine is not unlocked yet")]
+    NotUnlocked,
+    #[error("that machine is already unlocked")]
+    AlreadyUnlocked,
+    #[error("that machine has no such upgrade")]
+    UnknownTrack,
+    #[error("that upgrade is already at its maximum or the level count is invalid")]
+    LevelOutOfRange,
+    #[error("you cannot afford a level: {required} AEXP needed, {available} available")]
+    InsufficientActivityXp { available: i64, required: i64 },
+    #[error("the price is {cost} AEXP; confirm that exact amount")]
+    CostChanged { cost: i64 },
+    #[error("Discord snowflake is outside the signed database range")]
+    SnowflakeOutOfRange,
+    #[error("stored automation state is invalid")]
+    InvalidStoredState,
+    #[error(transparent)]
+    Operation(#[from] RequestOperationError),
+    #[error(transparent)]
+    ActivityXp(#[from] ActivityXpError),
+    #[error("serialization failed: {0}")]
+    Serde(#[from] serde_json::Error),
+    #[error("database error: {0}")]
+    Database(Box<sqlx::Error>),
+}
+
+impl From<sqlx::Error> for AutomationError {
+    fn from(value: sqlx::Error) -> Self {
+        Self::Database(Box::new(value))
+    }
+}
+
+/// What to buy: the machine itself, or levels of one track (`None` = as many as affordable).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AutomationPurchase {
+    Unlock,
+    Upgrade {
+        track: AutomationTrack,
+        levels: Option<u16>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct AutomationQuote {
+    pub level_before: u16,
+    pub level_after: u16,
+    pub cost: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct AutomationReceiptV1 {
+    pub operation_id: Uuid,
+    pub player_id: Uuid,
+    pub quote: AutomationQuote,
+    pub activity_xp_after: i64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MachineView {
+    pub unlocked: bool,
+    pub activity_xp_points: i64,
+    pub levels: Vec<(AutomationTrack, u16)>,
+}
+
+/// Prices a purchase from the current level and budget. `levels = None` takes every consecutive
+/// level the budget covers.
+pub fn quote_purchase(
+    machine: Machine,
+    purchase: AutomationPurchase,
+    unlocked: bool,
+    current_level: u16,
+    budget: i64,
+) -> Result<AutomationQuote, AutomationError> {
+    let quote = match purchase {
+        AutomationPurchase::Unlock => {
+            if unlocked {
+                return Err(AutomationError::AlreadyUnlocked);
+            }
+            AutomationQuote {
+                level_before: 0,
+                level_after: 0,
+                cost: machine.unlock_cost(),
+            }
+        }
+        AutomationPurchase::Upgrade { track, levels } => {
+            if !machine.tracks().contains(&track) {
+                return Err(AutomationError::UnknownTrack);
+            }
+            if !unlocked {
+                return Err(AutomationError::NotUnlocked);
+            }
+            let max = track.curve().0;
+            let target = match levels {
+                Some(0) => return Err(AutomationError::LevelOutOfRange),
+                Some(count) => current_level
+                    .checked_add(count)
+                    .filter(|target| *target <= max)
+                    .ok_or(AutomationError::LevelOutOfRange)?,
+                None if current_level >= max => return Err(AutomationError::LevelOutOfRange),
+                None => max,
+            };
+            let (mut level_after, mut cost) = (current_level, 0_i64);
+            for level in current_level + 1..=target {
+                let next = cost
+                    + track
+                        .level_cost(level)
+                        .ok_or(AutomationError::LevelOutOfRange)?;
+                if levels.is_none() && next > budget && level_after > current_level {
+                    break;
+                }
+                cost = next;
+                level_after = level;
+                if levels.is_none() && cost > budget {
+                    break;
+                }
+            }
+            AutomationQuote {
+                level_before: current_level,
+                level_after,
+                cost,
+            }
+        }
+    };
+    if quote.cost > budget {
+        return Err(AutomationError::InsufficientActivityXp {
+            available: budget,
+            required: quote.cost,
+        });
+    }
+    Ok(quote)
+}
+
+fn track_of(purchase: AutomationPurchase) -> Option<AutomationTrack> {
+    match purchase {
+        AutomationPurchase::Unlock => None,
+        AutomationPurchase::Upgrade { track, .. } => Some(track),
+    }
+}
+
+async fn state(
+    tx: &mut Transaction<'_, Postgres>,
+    player_id: Uuid,
+    machine: Machine,
+    track: Option<AutomationTrack>,
+) -> Result<(bool, u16), AutomationError> {
+    let row = sqlx::query(
+        "SELECT COALESCE((levels->>$3)::INT, 0) AS level FROM automation_machines \
+          WHERE player_id = $1 AND machine = $2 FOR UPDATE",
+    )
+    .bind(player_id)
+    .bind(machine.code())
+    .bind(track.map_or("", AutomationTrack::code))
+    .fetch_optional(&mut **tx)
+    .await?;
+    match row {
+        None => Ok((false, 0)),
+        Some(row) => Ok((
+            true,
+            u16::try_from(row.try_get::<i32, _>("level")?)
+                .map_err(|_| AutomationError::InvalidStoredState)?,
+        )),
+    }
+}
+
+/// Buys `purchase`. Without `confirmed_cost` nothing is changed and the quote is returned as
+/// `CostChanged`; a confirmation succeeds only for the exact current price.
+pub async fn commit_automation_purchase_v1(
+    mut tx: Transaction<'_, Postgres>,
+    discord_user_id: u64,
+    external_request_key: &str,
+    machine: Machine,
+    purchase: AutomationPurchase,
+    confirmed_cost: i64,
+) -> Result<AutomationReceiptV1, AutomationError> {
+    let actor = i64::try_from(discord_user_id).map_err(|_| AutomationError::SnowflakeOutOfRange)?;
+    let mut hasher = Hasher::new();
+    hasher.update(b"graphite.operation.automation.v1\0");
+    hasher.update(format!("{machine:?}/{purchase:?}/{confirmed_cost}").as_bytes());
+    let (operation_id, player_id) = match lock_request_operation::<AutomationReceiptV1>(
+        &mut tx,
+        actor,
+        external_request_key,
+        "AUTOMATION_PURCHASE",
+        POLICY_VERSION,
+        hasher.finalize().as_bytes(),
+    )
+    .await?
+    {
+        RequestResolution::Replay(receipt) => {
+            tx.commit().await?;
+            return Ok(receipt);
+        }
+        RequestResolution::Pending {
+            operation_id,
+            player_id,
+        } => (operation_id, player_id),
+    };
+    // The progression lock serializes concurrent purchases before machine rows are read.
+    let context = lock_activity_xp_settlement_context(&mut tx, operation_id, player_id).await?;
+    let (unlocked, level) = state(&mut tx, player_id, machine, track_of(purchase)).await?;
+    let quote = quote_purchase(
+        machine,
+        purchase,
+        unlocked,
+        level,
+        context.activity_xp_points,
+    )?;
+    if quote.cost != confirmed_cost {
+        return Err(AutomationError::CostChanged { cost: quote.cost });
+    }
+    let spent = apply_activity_xp_mutation(
+        &mut tx,
+        &ActivityXpMutationRequest {
+            operation_id,
+            player_id,
+            mutation_key: "automation:purchase".to_owned(),
+            kind: ActivityXpMutationKind::Spend,
+            amount: quote.cost,
+            source: "AUTOMATION".to_owned(),
+            provenance: json!({"machine": machine.code(), "purchase": format!("{purchase:?}")}),
+        },
+    )
+    .await?;
+    match track_of(purchase) {
+        None => {
+            sqlx::query("INSERT INTO automation_machines (player_id, machine) VALUES ($1, $2)")
+                .bind(player_id)
+                .bind(machine.code())
+                .execute(&mut *tx)
+                .await?;
+        }
+        Some(track) => {
+            sqlx::query(
+                "UPDATE automation_machines SET levels = jsonb_set(levels, ARRAY[$3], to_jsonb($4::INT)) \
+                  WHERE player_id = $1 AND machine = $2",
+            )
+            .bind(player_id)
+            .bind(machine.code())
+            .bind(track.code())
+            .bind(i32::from(quote.level_after))
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+    let receipt = AutomationReceiptV1 {
+        operation_id,
+        player_id,
+        quote,
+        activity_xp_after: spent.after.points,
+    };
+    finalize_request_operation(
+        &mut tx,
+        operation_id,
+        player_id,
+        "automation.purchased",
+        &serde_json::to_value(&receipt)?,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(receipt)
+}
+
+pub async fn load_machine(
+    pool: &PgPool,
+    discord_user_id: u64,
+    machine: Machine,
+) -> Result<MachineView, AutomationError> {
+    let actor = i64::try_from(discord_user_id).map_err(|_| AutomationError::SnowflakeOutOfRange)?;
+    let row = sqlx::query(
+        "SELECT g.activity_xp_points, m.levels FROM players p \
+           JOIN player_progression g ON g.player_id = p.id \
+           LEFT JOIN automation_machines m ON m.player_id = p.id AND m.machine = $2 \
+          WHERE p.discord_user_id = $1 AND p.status <> 'DELETED'",
+    )
+    .bind(actor)
+    .bind(machine.code())
+    .fetch_optional(pool)
+    .await?
+    .ok_or(AutomationError::PlayerNotFound)?;
+    let levels: Option<serde_json::Value> = row.try_get("levels")?;
+    Ok(MachineView {
+        unlocked: levels.is_some(),
+        activity_xp_points: row.try_get("activity_xp_points")?,
+        levels: machine
+            .tracks()
+            .iter()
+            .map(|track| {
+                let level = levels
+                    .as_ref()
+                    .and_then(|levels| levels.get(track.code()))
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|level| u16::try_from(level).ok())
+                    .unwrap_or(0);
+                (*track, level)
+            })
+            .collect(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_investment_matches_the_frozen_totals() {
+        let total = |track: AutomationTrack| {
+            (1..=track.curve().0)
+                .map(|level| track.level_cost(level).unwrap())
+                .sum::<i64>()
+        };
+        use AutomationTrack::*;
+        let expected = [
+            (BaitStorage, 290_000),
+            (Storage, 930_000),
+            (Radar, 8_070_000),
+            (ExperiencePool, 1_150_000),
+            (Fuel, 1_700_000),
+            (Strength, 1_700_000),
+            (Drill, 4_400_000),
+            (DeepSeek, 1_380_000),
+        ];
+        for (track, sum) in expected {
+            assert_eq!(total(track), sum, "{track:?}");
+        }
+        for (machine, sum) in [(Machine::Fisher, 13_852_000), (Machine::Miner, 17_645_000)] {
+            let all: i64 = machine.tracks().iter().map(|track| total(*track)).sum();
+            assert_eq!(all + machine.unlock_cost(), sum);
+        }
+    }
+
+    #[test]
+    fn quotes_buy_exact_counts_or_everything_affordable() {
+        let upgrade = |levels| AutomationPurchase::Upgrade {
+            track: AutomationTrack::Radar,
+            levels,
+        };
+        let first = AutomationTrack::Radar.level_cost(1).unwrap();
+        let two = first + AutomationTrack::Radar.level_cost(2).unwrap();
+        let all = quote_purchase(Machine::Miner, upgrade(None), true, 0, two + 50).unwrap();
+        assert_eq!((all.level_after, all.cost), (2, two));
+        assert!(matches!(
+            quote_purchase(Machine::Miner, upgrade(None), true, 0, first - 1),
+            Err(AutomationError::InsufficientActivityXp { .. })
+        ));
+        assert!(matches!(
+            quote_purchase(Machine::Miner, upgrade(Some(1)), true, 200, i64::MAX),
+            Err(AutomationError::LevelOutOfRange)
+        ));
+        assert!(matches!(
+            quote_purchase(Machine::Fisher, upgrade(Some(1)), false, 0, i64::MAX),
+            Err(AutomationError::NotUnlocked)
+        ));
+        assert!(matches!(
+            quote_purchase(
+                Machine::Fisher,
+                AutomationPurchase::Upgrade {
+                    track: AutomationTrack::Drill,
+                    levels: Some(1)
+                },
+                true,
+                0,
+                i64::MAX
+            ),
+            Err(AutomationError::UnknownTrack)
+        ));
+    }
+}

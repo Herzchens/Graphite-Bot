@@ -1,4 +1,5 @@
 mod action_speed;
+mod automation;
 mod catch_sale;
 mod clan_policy;
 mod combat_armor;
@@ -127,6 +128,10 @@ pub use action_speed::{
     MIN_MINE_FISH_COOLDOWN_MILLIS, ManualMineFishCooldownPolicy, SharedActionSpeedBonusPolicy,
     cap_shared_action_speed_bonus, compose_shared_action_speed_bonus,
     manual_mine_fish_cooldown_policy, max_shared_action_speed_bonus,
+};
+pub use automation::{
+    AutomationError, AutomationPurchase, AutomationQuote, AutomationReceiptV1, AutomationTrack,
+    Machine, MachineView, commit_automation_purchase_v1, load_machine, quote_purchase,
 };
 pub use catch_sale::{
     CATCH_SALE_OPERATION_KIND, CATCH_SALE_OPERATION_POLICY_VERSION, CatchSaleError,

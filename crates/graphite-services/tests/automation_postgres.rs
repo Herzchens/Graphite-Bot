@@ -1,0 +1,137 @@
+use graphite_services::{
+    AutomationError, AutomationPurchase, AutomationTrack, Machine, commit_automation_purchase_v1,
+    load_machine,
+};
+use graphite_store::{PgStore, TosDocument};
+use uuid::Uuid;
+
+#[tokio::test]
+async fn unlock_and_upgrade_spend_activity_xp_once_at_the_confirmed_price() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (discord, player) = register(&store).await;
+    sqlx::query("UPDATE player_progression SET activity_xp_points = 20000 WHERE player_id = $1")
+        .bind(player)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let key = || format!("test:automation:{}", Uuid::now_v7());
+    let begin = || async { store.pool().begin().await.unwrap() };
+    let miner = Machine::Miner;
+
+    let preview = commit_automation_purchase_v1(
+        begin().await,
+        discord,
+        &key(),
+        miner,
+        AutomationPurchase::Unlock,
+        0,
+    )
+    .await;
+    assert!(matches!(
+        preview,
+        Err(AutomationError::CostChanged { cost: 15_000 })
+    ));
+    assert!(
+        !load_machine(store.pool(), discord, miner)
+            .await
+            .unwrap()
+            .unlocked
+    );
+
+    let unlock_key = key();
+    let unlocked = commit_automation_purchase_v1(
+        begin().await,
+        discord,
+        &unlock_key,
+        miner,
+        AutomationPurchase::Unlock,
+        15_000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(unlocked.activity_xp_after, 5_000);
+    let replay = commit_automation_purchase_v1(
+        begin().await,
+        discord,
+        &unlock_key,
+        miner,
+        AutomationPurchase::Unlock,
+        15_000,
+    )
+    .await
+    .unwrap();
+    assert_eq!(replay, unlocked);
+
+    let upgrade = AutomationPurchase::Upgrade {
+        track: AutomationTrack::Radar,
+        levels: Some(3),
+    };
+    let cost: i64 = (1..=3)
+        .map(|level| AutomationTrack::Radar.level_cost(level).unwrap())
+        .sum();
+    let bought =
+        commit_automation_purchase_v1(begin().await, discord, &key(), miner, upgrade, cost)
+            .await
+            .unwrap();
+    assert_eq!(bought.quote.level_after, 3);
+    assert_eq!(bought.activity_xp_after, 5_000 - cost);
+    let view = load_machine(store.pool(), discord, miner).await.unwrap();
+    assert!(view.levels.contains(&(AutomationTrack::Radar, 3)));
+    assert!(view.levels.contains(&(AutomationTrack::Drill, 0)));
+    // The same confirmation no longer matches: the next three levels cost more.
+    assert!(matches!(
+        commit_automation_purchase_v1(begin().await, discord, &key(), miner, upgrade, cost).await,
+        Err(AutomationError::CostChanged { .. } | AutomationError::InsufficientActivityXp { .. })
+    ));
+}
+
+async fn register(store: &PgStore) -> (u64, Uuid) {
+    let version = match store.current_tos().await.unwrap() {
+        Some(current) => current.version,
+        None => {
+            // Parallel tests may bootstrap the same ToS row; accept losing that race.
+            let _ = store
+                .ensure_tos_document(&TosDocument {
+                    version: 1,
+                    document_url: "https://example.invalid/tos/v1".to_owned(),
+                    document_sha256: [9; 32],
+                })
+                .await;
+            store
+                .current_tos()
+                .await
+                .unwrap()
+                .expect("ToS bootstrapped")
+                .version
+        }
+    };
+    let uuid = Uuid::now_v7();
+    let raw = u64::from_be_bytes(uuid.as_bytes()[8..16].try_into().unwrap());
+    let discord = (raw % 8_000_000_000_000_000_000_u64).max(1);
+    store
+        .register_player(
+            discord,
+            version,
+            &[7_u8; 32],
+            &format!("test:register:{uuid}"),
+        )
+        .await
+        .unwrap();
+    let player = sqlx::query_scalar("SELECT id FROM players WHERE discord_user_id = $1")
+        .bind(i64::try_from(discord).unwrap())
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    (discord, player)
+}
+async fn test_store() -> Option<PgStore> {
+    let Ok(database_url) = std::env::var("DATABASE_URL") else {
+        eprintln!("DATABASE_URL is not set; skipping PostgreSQL integration test");
+        return None;
+    };
+    let store = PgStore::connect(&database_url).await.unwrap();
+    store.migrate().await.unwrap();
+    Some(store)
+}
