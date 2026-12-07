@@ -22,7 +22,7 @@ Status sync baseline: runtime/code state through the manual-Fishing RNG-context 
 | 12 | Clan | **Started (policy kernels only).** Progression cost/gain/decay, reroll costs/allocation/escalation, milestone rewards and multipliers. No membership, contribution, settlement, quests or command yet. |
 | 13 | Automation | Pending. |
 | 14 | Events / modifier registry | **Started (policy kernel only).** Canonical caps, applicability matrix, snapshot semantics and capped same-axis combination. No event scheduler, downtime clock or persistence, and existing Fishing/Mining bonus code is not yet routed through it. |
-| 15 | Anti-cheat / CAPTCHA / operator case tools | Pending. |
+| 15 | Anti-cheat / CAPTCHA | **Started (policy kernel only).** Enforcement ladder rules, detector lifecycle, challenge-token binding and verdict presentation. No risk engine, CAPTCHA, sanctions storage or embed yet. |
 | 16 | Dedicated design-gated systems | Not active implementation work until their design gate is cleared. Casino and Warden are currently Deferred by explicit owner correction; Deferred systems do not block non-deferred implementation work. |
 
 ## Live Discord surface
