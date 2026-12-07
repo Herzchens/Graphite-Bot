@@ -15,8 +15,8 @@ use graphite_economy::{
 };
 use graphite_items::{ItemError, ItemService, ItemView};
 use graphite_services::{
-    AutomationPurchase, ClanAction, ClanJoinMode, FishingArea, Machine,
-    ManualFishingCastSummaryOutcomeV1, ManualFishingCastSummaryV1,
+    AutomationPurchase, ClanAction, ClanJoinMode, EquipmentSlot, EquipmentTier, FishingArea,
+    Machine, ManualFishingCastSummaryOutcomeV1, ManualFishingCastSummaryV1,
     OrdinarySoulBindUnbindPreflightError, QuestBoard, SoulBindUnbindLifecycleError,
     SoulBindUnbindService, TradeAction,
 };
@@ -103,6 +103,19 @@ enum CommandPayload {
     Automation(Option<AutomationRequest>),
     /// `None` means the clan arguments were malformed.
     Clan(Option<ClanRequest>),
+    /// `None` means the forge arguments were malformed.
+    Forge(Option<ForgeRequest>),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ForgeRequest {
+    Claim,
+    /// `confirm` is the exact previewed Money cost; `None` previews.
+    Craft {
+        tier: EquipmentTier,
+        slot: EquipmentSlot,
+        confirm: Option<i64>,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -183,7 +196,7 @@ impl App {
     async fn execute(&self, request: CommandRequest) -> Reply {
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher (upgrades only), /clan, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
+                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher (upgrades only), /clan, /forge, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -247,6 +260,14 @@ impl App {
                     request.discord_user_id,
                     request.external_request_key,
                     machine,
+                    request.payload,
+                )
+                .await
+            }
+            CommandId::Forge => {
+                self.forge_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
                     request.payload,
                 )
                 .await
@@ -869,6 +890,84 @@ impl App {
         }
     }
 
+    async fn forge_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        payload: CommandPayload,
+    ) -> Reply {
+        let CommandPayload::Forge(Some(request)) = payload else {
+            return Reply::private(FORGE_USAGE);
+        };
+        if let ForgeRequest::Craft {
+            tier,
+            slot,
+            confirm: None,
+        } = request
+        {
+            return match graphite_services::forge_recipe(tier, slot) {
+                Ok(recipe) => Reply::private(render_forge_preview(&recipe)),
+                Err(error) => Reply::private(format!("Forge: {error}")),
+            };
+        }
+        let tx = match self.store.pool().begin().await {
+            Ok(tx) => tx,
+            Err(error) => {
+                error!(%error, "failed to begin the forge transaction");
+                return Reply::private("The Forge is unavailable right now.");
+            }
+        };
+        let result = match request {
+            ForgeRequest::Claim => graphite_services::commit_forge_claim_request_v1(
+                tx,
+                discord_user_id,
+                &external_request_key,
+            )
+            .await
+            .map(|receipt| {
+                receipt
+                    .items
+                    .iter()
+                    .map(|item| {
+                        format!(
+                            "Forged `{}` (roll {:.1}%) -> Tool Locker, id `{}`",
+                            item.definition_key,
+                            f64::from(item.creation_roll) / 10_000.0,
+                            item.item_instance_id
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }),
+            ForgeRequest::Craft {
+                tier,
+                slot,
+                confirm,
+            } => graphite_services::commit_forge_start_request_v1(
+                tx,
+                discord_user_id,
+                &external_request_key,
+                tier,
+                slot,
+                confirm.unwrap_or(0),
+            )
+            .await
+            .map(|receipt| {
+                format!(
+                    "Forging `{}`. Ready <t:{}:R>; then use `forge claim`.",
+                    receipt.definition_key, receipt.ready_at_unix
+                )
+            }),
+        };
+        match result {
+            Ok(text) => Reply::private(text),
+            Err(error) => {
+                warn!(%error, "forge request rejected");
+                Reply::private(format!("Forge failed: {error}"))
+            }
+        }
+    }
+
     async fn clan_reply(
         &self,
         discord_user_id: u64,
@@ -1448,6 +1547,64 @@ fn render_stats(stats: &graphite_services::PlayerStats) -> String {
 }
 
 const AUTOMATION_USAGE: &str = "Usage: `g am` / `g af`, `unlock [confirm <price>]`, `up <trait> [levels|all] [confirm <price>]`.";
+
+const FORGE_USAGE: &str = "Usage: `g forge <wood|stone|copper|gold|iron|diamond|obsidian> <pickaxe|sword|rod|helmet|chest|legs|boots> [confirm <cost>]` or `g forge claim`.";
+
+fn parse_forge_request(args: &str) -> Option<ForgeRequest> {
+    use EquipmentSlot as S;
+    use EquipmentTier as T;
+    let lower = args.to_ascii_lowercase();
+    let mut words: Vec<&str> = lower.split_ascii_whitespace().collect();
+    let mut confirm = None;
+    if let [.., "confirm", cost] = words.as_slice() {
+        confirm = Some(cost.parse::<i64>().ok().filter(|cost| *cost > 0)?);
+        words.truncate(words.len() - 2);
+    }
+    match words.as_slice() {
+        ["claim"] if confirm.is_none() => Some(ForgeRequest::Claim),
+        [tier, slot] => Some(ForgeRequest::Craft {
+            tier: match *tier {
+                "wood" => T::Wood,
+                "stone" => T::Stone,
+                "copper" => T::Copper,
+                "gold" => T::Gold,
+                "iron" => T::Iron,
+                "diamond" => T::Diamond,
+                "obsidian" => T::Obsidian,
+                _ => return None,
+            },
+            slot: match *slot {
+                "pickaxe" => S::Pickaxe,
+                "sword" => S::Sword,
+                "rod" => S::FishingRod,
+                "helmet" => S::Helmet,
+                "chest" | "chestplate" => S::Chestplate,
+                "legs" | "leggings" => S::Leggings,
+                "boots" => S::Boots,
+                _ => return None,
+            },
+            confirm,
+        }),
+        _ => None,
+    }
+}
+
+fn render_forge_preview(recipe: &graphite_services::ForgeRecipe) -> String {
+    let materials = recipe
+        .materials
+        .iter()
+        .map(|(item, quantity)| format!("{quantity} x `{item}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "`{}`: {} Money, {} AEXP, {materials}, {} minutes. It cannot be cancelled. Repeat with `confirm {}` to start.",
+        recipe.definition_key,
+        recipe.cost.money_cost,
+        recipe.cost.activity_xp_cost,
+        recipe.cost.duration_seconds / 60,
+        recipe.cost.money_cost
+    )
+}
 
 fn parse_automation_request(args: &str) -> Option<AutomationRequest> {
     let lower = args.to_ascii_lowercase();
@@ -2185,6 +2342,13 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
             };
             CommandPayload::Automation(parse_automation_request(&args))
         }
+        CommandId::Forge => {
+            let request = options.iter().find_map(|option| match &option.value {
+                CommandDataOptionValue::String(value) => Some(value.as_str()),
+                _ => None,
+            });
+            CommandPayload::Forge(parse_forge_request(request.unwrap_or_default()))
+        }
         CommandId::Clan => {
             let mut action = "info".to_owned();
             let mut text = String::new();
@@ -2345,6 +2509,7 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
         CommandId::Market => CommandPayload::Market(parse_market_request(args)),
         CommandId::Trade => CommandPayload::Trade(parse_trade_request(args)),
         CommandId::Clan => CommandPayload::Clan(parse_clan_request(args)),
+        CommandId::Forge => CommandPayload::Forge(parse_forge_request(args)),
         CommandId::AutoMiner | CommandId::AutoFisher => {
             CommandPayload::Automation(parse_automation_request(args))
         }
@@ -2504,6 +2669,16 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
             "Auto Fisher unlock and upgrades",
             Machine::Fisher,
         ),
+        CreateCommand::new("forge")
+            .description("Forge new equipment or claim finished jobs")
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "request",
+                    "`copper rod`, `copper rod confirm <cost>` or `claim`",
+                )
+                .required(true),
+            ),
         CreateCommand::new("clan")
             .description("Graphite Clan membership")
             .add_option({
@@ -3060,5 +3235,25 @@ mod fish_tests {
         assert!(text.contains("the line broke."));
         assert!(!text.contains("XP"));
         assert!(!text.contains("Mending"));
+    }
+}
+
+#[cfg(test)]
+mod forge_command_tests {
+    use super::{EquipmentSlot, EquipmentTier, ForgeRequest, parse_forge_request};
+
+    #[test]
+    fn forge_arguments_parse_preview_confirm_and_claim() {
+        assert_eq!(parse_forge_request("Claim"), Some(ForgeRequest::Claim));
+        assert_eq!(
+            parse_forge_request("copper rod confirm 5000"),
+            Some(ForgeRequest::Craft {
+                tier: EquipmentTier::Copper,
+                slot: EquipmentSlot::FishingRod,
+                confirm: Some(5000),
+            })
+        );
+        assert_eq!(parse_forge_request("netherite sword"), None);
+        assert_eq!(parse_forge_request("claim confirm 5"), None);
     }
 }

@@ -173,6 +173,20 @@ async fn weekly_limited_stock_is_capped_per_player_even_when_concurrent() {
     assert_eq!(wallet, 10_000_000 - cap * price);
 }
 
+#[tokio::test]
+async fn every_shop_listing_has_a_deliverable_item_definition() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let missing: Vec<String> = sqlx::query_scalar(
+        "SELECT p.content_key FROM active_content_registry a            JOIN npc_price_entries p ON p.policy_version = a.version           WHERE p.normal_shop_allowed AND NOT EXISTS (SELECT 1 FROM item_definition_versions d                 WHERE d.key = p.content_key AND d.version = 1 AND d.stackable) ORDER BY 1",
+    )
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    assert!(missing.is_empty(), "unbuyable Shop listings: {missing:?}");
+}
+
 async fn register(store: &PgStore) -> (u64, Uuid) {
     let version = match store.current_tos().await.unwrap() {
         Some(current) => current.version,
