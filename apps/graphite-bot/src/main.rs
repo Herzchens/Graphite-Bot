@@ -17,8 +17,8 @@ use graphite_items::{ItemError, ItemService, ItemView};
 use graphite_services::{
     AutomationPurchase, ClanAction, ClanJoinMode, EquipmentSlot, EquipmentTier, FishingArea,
     Machine, ManualFishingCastSummaryOutcomeV1, ManualFishingCastSummaryV1,
-    OrdinarySoulBindUnbindPreflightError, QuestBoard, RepairAction, SoulBindUnbindLifecycleError,
-    SoulBindUnbindService, TradeAction,
+    OrdinarySoulBindUnbindPreflightError, QuestBoard, RepairAction, SmeltAction, SmeltFuelKind,
+    SoulBindUnbindLifecycleError, SoulBindUnbindService, TradeAction,
 };
 use graphite_services::{
     ManualMiningReceiptV1, MiningDepth, commit_manual_mining_request_v1, commit_pay_request_v1,
@@ -109,6 +109,8 @@ enum CommandPayload {
     Repair(Option<RepairAction>),
     /// `(book id, item id)`; `None` means the arguments were malformed.
     Enchant(Option<(uuid::Uuid, uuid::Uuid)>),
+    /// `None` means the smelt arguments were malformed.
+    Smelt(Option<SmeltAction>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -200,7 +202,7 @@ impl App {
     async fn execute(&self, request: CommandRequest) -> Reply {
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher (upgrades only), /clan, /forge, /repair, /enchant (rods), /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
+                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher (upgrades only), /clan, /forge, /repair, /smelt, /enchant (rods), /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -264,6 +266,14 @@ impl App {
                     request.discord_user_id,
                     request.external_request_key,
                     machine,
+                    request.payload,
+                )
+                .await
+            }
+            CommandId::Smelt => {
+                self.smelt_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
                     request.payload,
                 )
                 .await
@@ -1072,6 +1082,51 @@ impl App {
         }
     }
 
+    async fn smelt_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        payload: CommandPayload,
+    ) -> Reply {
+        let CommandPayload::Smelt(Some(action)) = payload else {
+            return Reply::private(SMELT_USAGE);
+        };
+        let tx = match self.store.pool().begin().await {
+            Ok(tx) => tx,
+            Err(error) => {
+                error!(%error, "failed to begin the smelt transaction");
+                return Reply::private("Smelting is unavailable right now.");
+            }
+        };
+        match graphite_services::commit_smelt_request_v1(
+            tx,
+            discord_user_id,
+            &external_request_key,
+            &action,
+        )
+        .await
+        {
+            Ok(receipt) => Reply::private(match receipt.ready_at_unix {
+                Some(ready) => format!(
+                    "Smelting {} x `{}`. Ready <t:{ready}:R>; then use `smelt claim`.",
+                    receipt.units, receipt.output_key
+                ),
+                None => format!(
+                    "Received {} x `{}` and {} AEXP. Returned: {} raw, {} fuel.",
+                    receipt.units,
+                    receipt.output_key,
+                    receipt.activity_xp,
+                    receipt.returned_raw,
+                    receipt.returned_fuel
+                ),
+            }),
+            Err(error) => {
+                warn!(%error, "smelt request rejected");
+                Reply::private(format!("Smelting failed: {error}"))
+            }
+        }
+    }
+
     async fn clan_reply(
         &self,
         discord_user_id: u64,
@@ -1651,6 +1706,31 @@ fn render_stats(stats: &graphite_services::PlayerStats) -> String {
 }
 
 const AUTOMATION_USAGE: &str = "Usage: `g am` / `g af`, `unlock [confirm <price>]`, `up <trait> [levels|all] [confirm <price>]`.";
+
+const SMELT_USAGE: &str =
+    "Usage: `g smelt <ore item key> <quantity> <coal|wood>`, `g smelt claim` or `g smelt stop`.";
+
+fn parse_smelt_request(args: &str) -> Option<SmeltAction> {
+    let lower = args.to_ascii_lowercase();
+    match lower
+        .split_ascii_whitespace()
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["claim"] => Some(SmeltAction::Claim),
+        ["stop"] => Some(SmeltAction::Stop),
+        [input, quantity, fuel] => Some(SmeltAction::Start {
+            input_key: (*input).to_owned(),
+            units: quantity.parse().ok()?,
+            fuel: match *fuel {
+                "coal" => SmeltFuelKind::Coal,
+                "wood" => SmeltFuelKind::WoodLog,
+                _ => return None,
+            },
+        }),
+        _ => None,
+    }
+}
 
 const ENCHANT_USAGE: &str = "Usage: `g enchant <book id> <fishing rod id>`.";
 
@@ -2478,6 +2558,13 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
             };
             CommandPayload::Automation(parse_automation_request(&args))
         }
+        CommandId::Smelt => {
+            let request = options.iter().find_map(|option| match &option.value {
+                CommandDataOptionValue::String(value) => Some(value.as_str()),
+                _ => None,
+            });
+            CommandPayload::Smelt(parse_smelt_request(request.unwrap_or_default()))
+        }
         CommandId::Enchant => {
             let request = options.iter().find_map(|option| match &option.value {
                 CommandDataOptionValue::String(value) => Some(value.as_str()),
@@ -2662,6 +2749,7 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
         CommandId::Forge => CommandPayload::Forge(parse_forge_request(args)),
         CommandId::Repair => CommandPayload::Repair(parse_repair_request(args)),
         CommandId::Enchant => CommandPayload::Enchant(parse_enchant_request(args)),
+        CommandId::Smelt => CommandPayload::Smelt(parse_smelt_request(args)),
         CommandId::AutoMiner | CommandId::AutoFisher => {
             CommandPayload::Automation(parse_automation_request(args))
         }
@@ -2848,6 +2936,16 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                     CommandOptionType::String,
                     "request",
                     "`<book id> <fishing rod id>`",
+                )
+                .required(true),
+            ),
+        CreateCommand::new("smelt")
+            .description("Smelt ore into ingots, claim or stop")
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "request",
+                    "`<ore key> <quantity> <coal|wood>`, `claim` or `stop`",
                 )
                 .required(true),
             ),

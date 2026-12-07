@@ -3846,3 +3846,7 @@ Evidence: the Repair kernel fixes Money, material, Gold AEXP and the 80% materia
 ## Live `/enchant` for Fishing Rods
 
 Evidence: spec equipment rules make applying a valid finished book guaranteed, with no fee stated. The existing placement/conflict writer is composed with request-keyed replay and book consumption (location DESTROYED). Scope is ordinary non-Gold unbound Rods: Mining does not compose enchants yet, so enchanting other gear would make it unusable there; SoulBound targets need the appraisal top-up. Book combining, removal and Slot Orbs remain unavailable. Not smoke-tested on real Discord.
+
+## Live ordinary Smelting (frozen math; PROPOSED lifecycle)
+
+Evidence: spec §40 fixes 20 s per input, fuel heat, partial processing, stop returns and 1 AEXP per 8 completed units. Migration 0041 adds missing ore/ingot definitions and `smelt_jobs`. PROPOSED: one fuel kind per job (mixed-fuel stop return is undefined), at most 64 units per job, only fuel-covered raw is accepted, claim/stop settle the oldest matching job. No Smelt enchant bypass, speed modifiers or Hard Freeze pause (no freeze transitions exist; this must be added with sanctions). Not smoke-tested on real Discord.
