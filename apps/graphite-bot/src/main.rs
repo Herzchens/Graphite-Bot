@@ -72,6 +72,8 @@ enum CommandPayload {
     ItemId(Option<Uuid>),
     /// `None` means the area text was not recognized.
     Fish(Option<FishingArea>),
+    /// `None` means the depth text was not recognized; empty text selects the Surface.
+    Mine(Option<MiningDepth>),
     /// `None` fields mean the recipient or amount was missing or malformed.
     Pay {
         recipient: Option<u64>,
@@ -174,8 +176,12 @@ impl App {
                 .await
             }
             CommandId::Mine => {
-                self.mine_reply(request.discord_user_id, request.external_request_key)
-                    .await
+                self.mine_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
+                    request.payload,
+                )
+                .await
             }
             CommandId::Unbind => {
                 self.unbind_reply(
@@ -657,7 +663,17 @@ impl App {
         }
     }
 
-    async fn mine_reply(&self, discord_user_id: u64, external_request_key: String) -> Reply {
+    async fn mine_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        payload: CommandPayload,
+    ) -> Reply {
+        let CommandPayload::Mine(Some(depth)) = payload else {
+            return Reply::private(
+                "Unknown depth. Use one of: surface, shallow, upper_cavern, dripstone_cavern, cavern, lower_cavern, deep_cavern, crystal_depths, diamond_shelf, diamond_depths, obsidian_chasm.",
+            );
+        };
         let tx = match self.store.pool().begin().await {
             Ok(tx) => tx,
             Err(error) => {
@@ -665,13 +681,8 @@ impl App {
                 return Reply::private("Unable to mine right now.");
             }
         };
-        match commit_manual_mining_request_v1(
-            tx,
-            discord_user_id,
-            &external_request_key,
-            MiningDepth::Surface,
-        )
-        .await
+        match commit_manual_mining_request_v1(tx, discord_user_id, &external_request_key, depth)
+            .await
         {
             Ok(receipt) => Reply::public(render_mine_receipt(&receipt)),
             Err(error) => {
@@ -777,6 +788,41 @@ fn render_mine_receipt(receipt: &ManualMiningReceiptV1) -> String {
     )
     .expect("writing to a String cannot fail");
     text
+}
+
+fn parse_mining_depth(token: &str) -> Option<MiningDepth> {
+    let normalized: String = token
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if normalized.is_empty() {
+        return Some(MiningDepth::Surface);
+    }
+    graphite_services::ALL_MINING_DEPTHS
+        .into_iter()
+        .find(|depth| format!("{depth:?}").to_ascii_lowercase() == normalized)
+}
+
+fn mining_depth_option() -> CreateCommandOption {
+    graphite_services::ALL_MINING_DEPTHS
+        .into_iter()
+        .filter(|depth| depth.index() < MiningDepth::NetherFringe.index())
+        .fold(
+            CreateCommandOption::new(CommandOptionType::String, "depth", "Mining depth")
+                .required(false),
+            |option, depth| {
+                let name = format!("{depth:?}");
+                let mut label = String::new();
+                for (index, ch) in name.chars().enumerate() {
+                    if index > 0 && ch.is_ascii_uppercase() {
+                        label.push(' ');
+                    }
+                    label.push(ch);
+                }
+                option.add_string_choice(label, name.to_ascii_lowercase())
+            },
+        )
 }
 
 fn parse_fishing_area(token: &str) -> Option<FishingArea> {
@@ -1077,6 +1123,15 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
             }
             CommandPayload::Pay { recipient, amount }
         }
+        CommandId::Mine => CommandPayload::Mine(parse_mining_depth(
+            options
+                .iter()
+                .find_map(|option| match (option.name.as_str(), &option.value) {
+                    ("depth", CommandDataOptionValue::String(value)) => Some(value.as_str()),
+                    _ => None,
+                })
+                .unwrap_or(""),
+        )),
         CommandId::Fish => CommandPayload::Fish(parse_fishing_area(
             options
                 .iter()
@@ -1112,7 +1167,7 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
             CommandPayload::ItemId(parse_single_uuid(args))
         }
         CommandId::Fish => CommandPayload::Fish(parse_fishing_area(args)),
-        CommandId::Mine => CommandPayload::None,
+        CommandId::Mine => CommandPayload::Mine(parse_mining_depth(args)),
         CommandId::Pay => parse_text_pay(args),
         _ => CommandPayload::None,
     }
@@ -1255,7 +1310,9 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                 .required(true)
                 .min_int_value(1),
             ),
-        CreateCommand::new("mine").description("Mine at the Surface with your equipped kit"),
+        CreateCommand::new("mine")
+            .description("Mine with your equipped kit")
+            .add_option(mining_depth_option()),
         item_id_command(
             "unbind",
             "Remove ordinary SoulBind from an owned item instance",
@@ -1444,6 +1501,24 @@ mod fish_tests {
             panic!("expected pay payload");
         };
         assert_eq!((recipient, amount), (None, None));
+    }
+
+    #[test]
+    fn mine_depth_text_parses_names_and_rejects_unknown() {
+        assert_eq!(super::parse_mining_depth(""), Some(MiningDepth::Surface));
+        assert_eq!(
+            super::parse_mining_depth("shallow"),
+            Some(MiningDepth::Shallow)
+        );
+        assert_eq!(
+            super::parse_mining_depth("Obsidian-Chasm"),
+            Some(MiningDepth::ObsidianChasm)
+        );
+        assert_eq!(
+            super::parse_mining_depth("upper cavern"),
+            Some(MiningDepth::UpperCavern)
+        );
+        assert_eq!(super::parse_mining_depth("bogus"), None);
     }
 
     #[test]
