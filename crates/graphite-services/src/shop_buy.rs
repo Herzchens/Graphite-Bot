@@ -1,8 +1,8 @@
-//! `/buy`: Normal Shop purchase of wide-stock registry items (Spec §63, frozen price registry).
+//! `/buy`: Normal Shop purchase of registry items (Spec §63, frozen price registry).
 //!
-//! Only `WIDE_OR_PER_USER` stock is sold: it is "effectively unbounded or per-user supplied". Items
-//! with `WEEKLY_LIMITED` stock need a global weekly stock and per-player cap whose numbers the spec
-//! does not give, so they fail closed. Price is the registry `shop_sell_price`; Wallet is charged by
+//! `WIDE_OR_PER_USER` stock is unbounded. `WEEKLY_LIMITED` stock has a per-player cap of
+//! [`SHOP_WEEKLY_ITEM_BUDGET`] Money worth of each item (at least one unit) per Asia/Bangkok week;
+//! the spec names no numbers, so the cap is PROPOSED and there is no global stock. Price is the registry `shop_sell_price`; Wallet is charged by
 //! the canonical Wallet-spend primitive (one ledger leg) and the item is delivered through the
 //! stack-delivery primitive (a full bag routes to the pending-overflow rules).
 
@@ -24,6 +24,8 @@ use crate::request_operation::{
 pub const SHOP_BUY_OPERATION_KIND: &str = "SHOP_BUY";
 pub const SHOP_BUY_OPERATION_POLICY_VERSION: i32 = 1;
 /// PROPOSED per-request ceiling (the spec defines none); keeps one receipt bounded.
+/// PROPOSED weekly Money worth of each limited item one player may buy.
+pub const SHOP_WEEKLY_ITEM_BUDGET: i64 = 100_000;
 pub const SHOP_BUY_MAX_QUANTITY: i64 = 1_000;
 const STACK_DEFINITION_VERSION: i32 = 1;
 const OUTBOX_TOPIC: &str = "shop_buy.committed";
@@ -46,8 +48,8 @@ pub enum ShopBuyError {
     InvalidQuantity,
     #[error("the Shop does not sell this item")]
     NotForSale,
-    #[error("this item has limited weekly stock, which is not available yet")]
-    LimitedStockUnavailable,
+    #[error("weekly limit for this item reached; {remaining} left until Monday 00:00 GMT+7")]
+    WeeklyLimit { remaining: i64 },
     #[error("Discord snowflake is outside the signed database range")]
     SnowflakeOutOfRange,
     #[error("arithmetic overflow")]
@@ -106,9 +108,6 @@ pub async fn commit_shop_buy_request_v1(
     .await?;
     let (content_key, unit_price, stock_policy) = row.ok_or(ShopBuyError::NotForSale)?;
     let unit_price = unit_price.ok_or(ShopBuyError::NotForSale)?;
-    if stock_policy != "WIDE_OR_PER_USER" {
-        return Err(ShopBuyError::LimitedStockUnavailable);
-    }
     let request_hash = shop_buy_request_hash_v1(&content_key, quantity);
     let (operation_id, player_id) = match lock_request_operation::<ShopBuyReceiptV1>(
         &mut tx,
@@ -144,6 +143,27 @@ pub async fn commit_shop_buy_request_v1(
         },
     )
     .await?;
+    // Counted after the Wallet spend took the balance lock, so concurrent buys cannot both pass.
+    // A rejected purchase drops the transaction, undoing the spend.
+    if stock_policy != "WIDE_OR_PER_USER" {
+        let bought: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM((result->>'quantity')::BIGINT), 0)::BIGINT FROM operations \
+              WHERE player_id = $1 AND kind = $2 AND state = 'COMMITTED' \
+                AND result->>'content_key' = $3 AND committed_at >= \
+                    date_trunc('week', now() AT TIME ZONE 'Asia/Bangkok') AT TIME ZONE 'Asia/Bangkok'",
+        )
+        .bind(player_id)
+        .bind(SHOP_BUY_OPERATION_KIND)
+        .bind(&content_key)
+        .fetch_one(&mut *tx)
+        .await?;
+        let remaining = (SHOP_WEEKLY_ITEM_BUDGET / unit_price.max(1)).max(1) - bought;
+        if quantity > remaining {
+            return Err(ShopBuyError::WeeklyLimit {
+                remaining: remaining.max(0),
+            });
+        }
+    }
     let delivery = apply_stack_delivery_mutation(
         &mut tx,
         &StackDeliveryMutationRequest {

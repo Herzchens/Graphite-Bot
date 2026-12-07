@@ -666,7 +666,8 @@ pub use shadow_walker_mutation::{
 };
 pub use shop_buy::{
     SHOP_BUY_MAX_QUANTITY, SHOP_BUY_OPERATION_KIND, SHOP_BUY_OPERATION_POLICY_VERSION,
-    ShopBuyError, ShopBuyReceiptV1, commit_shop_buy_request_v1, shop_buy_request_hash_v1,
+    SHOP_WEEKLY_ITEM_BUDGET, ShopBuyError, ShopBuyReceiptV1, commit_shop_buy_request_v1,
+    shop_buy_request_hash_v1,
 };
 pub use slot_orb::{
     SlotOrbAttemptPreview, SlotOrbFailurePolicy, SlotOrbFamily, SlotOrbPolicy, SlotOrbPolicyError,
