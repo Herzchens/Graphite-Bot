@@ -112,7 +112,11 @@ mod reservation;
 mod shadow_walker_mutation;
 mod shop_buy;
 mod slot_orb;
+mod slot_orb_attempt;
 mod slot_orb_resolver;
+pub use slot_orb_attempt::{
+    SlotOrbAttemptError, SlotOrbAttemptReceiptV1, commit_slot_orb_attempt_request_v1,
+};
 mod smelt_jobs;
 mod smelting;
 mod smelting_context;

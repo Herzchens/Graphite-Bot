@@ -3886,3 +3886,7 @@ Evidence: the spec fixes the Level X values (Sharpness +25% main damage, Efficie
 ## Live `/combine` with the base table only (frozen table; PROPOSED readings)
 
 Evidence: spec fixes success, fees and failure consumption per target level. PROPOSED: Level II keeps its 100%/no-failure row (the 95% absolute cap applies to boosted attempts); Master is excluded because II is upgrade-only; a result book inherits the stricter transfer flags of its inputs. Extra Activity EXP and Enchant Catalyst boosts stay unavailable until a deterministic fixed-point rule for the exponential is chosen, and the Day Walker + Night Walker mutation is not composed. Not smoke-tested on real Discord.
+
+## Live `/slot`: Slot Orb bought at the point of use (frozen table; PROPOSED acquisition)
+
+Evidence: spec fixes success, +N eligibility, Orb base price, appraisal-percentage fee and failure consumption, but no acquisition source (delegated to implementation). PROPOSED: the attempt itself charges base price plus fee, so no Orb inventory item exists yet; the fishing Slot Orb fragments have no redemption. +N is currently only obtainable on Swords and Pickaxes up to +20, so only those can qualify. Not smoke-tested on real Discord.

@@ -66,7 +66,7 @@ The executable currently registers:
 
 Text commands use the existing `g`, `graphite`, or bot-mention prefixes. SoulBind removal also accepts the canonical text token `unbind` and alias `ub`.
 
-A feature/policy helper existing in a crate does **not** make its gameplay command live. In particular, Slot Orb application is unavailable. Registered commands cover only the scope described in the phase table above, and none has been smoke-tested on real Discord.
+A feature/policy helper existing in a crate does **not** make its gameplay command live. Registered commands cover only the scope described in the phase table above, and none has been smoke-tested on real Discord.
 
 ## Phase 6: current authoritative implementation
 
@@ -266,7 +266,8 @@ modifier states are likewise not inferred. Consequently no adapter may register 
 The following must not be inferred from nearby policy code:
 
 - SoulBound items pay the 60% appraisal top-up in `/upgrade`, `/enchant` and tier promotion.
-- Sword, Pickaxe and other armor enchants, book combining, removal and Slot Orbs are unavailable.
+- Enchant removal, combine boosts and enchants not listed as composed are unavailable.
+- `/slot` is live: it attempts the next locked slot with the frozen Slot Orb table; the Orb is bought at the point of use (PROPOSED).
 - +N is unavailable for armor, Rods, enchanted gear and above +20.
 - `/fish` is unavailable despite substantial Fishing policy, permanent area-access state, progression settlement prelocks, pinned operation RNG context, and transaction-composable Rod-durability state work.
 - Manual Fishing RNG/preflight now rejects operations whose persisted `kind`/`policy_version` are not the canonical `MANUAL_FISHING_CAST` v1 contract, preventing a pending operation from another gameplay domain from being reused as Fishing RNG authority.
