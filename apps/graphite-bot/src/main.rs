@@ -110,6 +110,7 @@ enum CommandPayload {
     Repair(Option<RepairAction>),
     /// `(book id, item id)`; `None` means the arguments were malformed.
     Enchant(Option<(uuid::Uuid, uuid::Uuid, i64)>),
+    Combine(Option<(uuid::Uuid, uuid::Uuid, i64)>),
     /// `None` means the smelt arguments were malformed.
     Smelt(Option<SmeltAction>),
     /// `None` means the upgrade arguments were malformed.
@@ -210,7 +211,7 @@ impl App {
     async fn execute(&self, request: CommandRequest) -> Reply {
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher (upgrades only), /clan, /forge, /repair, /smelt, /upgrade, /bind, /rebirth, /enchant, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
+                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher (upgrades only), /clan, /forge, /repair, /smelt, /upgrade, /bind, /rebirth, /enchant, /combine, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -304,6 +305,14 @@ impl App {
             }
             CommandId::Smelt => {
                 self.smelt_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
+                    request.payload,
+                )
+                .await
+            }
+            CommandId::Combine => {
+                self.combine_reply(
                     request.discord_user_id,
                     request.external_request_key,
                     request.payload,
@@ -1101,6 +1110,49 @@ impl App {
         }
     }
 
+    async fn combine_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        payload: CommandPayload,
+    ) -> Reply {
+        let CommandPayload::Combine(Some((first, second, fee))) = payload else {
+            return Reply::private(COMBINE_USAGE);
+        };
+        let tx = match self.store.pool().begin().await {
+            Ok(tx) => tx,
+            Err(error) => {
+                error!(%error, "failed to begin the combine transaction");
+                return Reply::private("Book combining is unavailable right now.");
+            }
+        };
+        match graphite_services::commit_enchant_combine_request_v1(
+            tx,
+            discord_user_id,
+            &external_request_key,
+            first,
+            second,
+            fee,
+        )
+        .await
+        {
+            Ok(receipt) => Reply::private(match receipt.result_book_id {
+                Some(id) => format!(
+                    "Success: {} {} book `{id}`.",
+                    receipt.enchant_key, receipt.target_level
+                ),
+                None => format!(
+                    "The combine failed and destroyed {} book(s). Fees are not refunded.",
+                    receipt.destroyed_book_ids.len()
+                ),
+            }),
+            Err(error) => {
+                warn!(%error, "combine request rejected");
+                Reply::private(format!("Combine failed: {error}"))
+            }
+        }
+    }
+
     async fn enchant_reply(
         &self,
         discord_user_id: u64,
@@ -1128,7 +1180,7 @@ impl App {
         .await
         {
             Ok(receipt) => Reply::private(format!(
-                "Applied {} {} to the Rod. The book was consumed.",
+                "Applied {} {} to the item. The book was consumed.",
                 receipt.enchant_key, receipt.level
             )),
             Err(error) => {
@@ -1921,6 +1973,8 @@ fn parse_smelt_request(args: &str) -> Option<SmeltAction> {
 }
 
 const ENCHANT_USAGE: &str = "Usage: `g enchant <book id> <gear id> [top-up]`.";
+
+const COMBINE_USAGE: &str = "Usage: `g combine <book id> <book id> [money fee]`.";
 
 fn parse_enchant_request(args: &str) -> Option<(uuid::Uuid, uuid::Uuid, i64)> {
     match args.split_ascii_whitespace().collect::<Vec<_>>().as_slice() {
@@ -2801,6 +2855,13 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
             });
             CommandPayload::Smelt(parse_smelt_request(request.unwrap_or_default()))
         }
+        CommandId::Combine => {
+            let request = options.iter().find_map(|option| match &option.value {
+                CommandDataOptionValue::String(value) => Some(value.as_str()),
+                _ => None,
+            });
+            CommandPayload::Combine(parse_enchant_request(request.unwrap_or_default()))
+        }
         CommandId::Enchant => {
             let request = options.iter().find_map(|option| match &option.value {
                 CommandDataOptionValue::String(value) => Some(value.as_str()),
@@ -2985,6 +3046,7 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
         CommandId::Forge => CommandPayload::Forge(parse_forge_request(args)),
         CommandId::Repair => CommandPayload::Repair(parse_repair_request(args)),
         CommandId::Enchant => CommandPayload::Enchant(parse_enchant_request(args)),
+        CommandId::Combine => CommandPayload::Combine(parse_enchant_request(args)),
         CommandId::Smelt => CommandPayload::Smelt(parse_smelt_request(args)),
         CommandId::Upgrade => CommandPayload::Upgrade(parse_upgrade_request(args)),
         CommandId::Bind => CommandPayload::Bind(parse_bind_request(args)),
@@ -3168,13 +3230,23 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                 )
                 .required(true),
             ),
-        CreateCommand::new("enchant")
-            .description("Apply an Enchanted Book to a Fishing Rod")
+        CreateCommand::new("combine")
+            .description("Combine two Enchanted Books of the same level")
             .add_option(
                 CreateCommandOption::new(
                     CommandOptionType::String,
                     "request",
-                    "`<book id> <fishing rod id>`",
+                    "`<book id> <book id> [money fee]`",
+                )
+                .required(true),
+            ),
+        CreateCommand::new("enchant")
+            .description("Apply an Enchanted Book to your gear")
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "request",
+                    "`<book id> <gear id> [top-up]`",
                 )
                 .required(true),
             ),

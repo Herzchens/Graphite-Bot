@@ -14,6 +14,7 @@ mod enchant_apply_resolver;
 mod enchant_appraisal;
 mod enchant_book;
 mod enchant_catalog;
+mod enchant_combine;
 mod enchant_combine_base;
 mod enchant_conflict;
 mod enchant_placement;
@@ -208,6 +209,9 @@ pub use enchant_book::{EnchantBookError, EnchantBookReceiptV1, commit_enchant_bo
 pub use enchant_catalog::{
     BAIT_RACK_MAX_BOOK_LEVEL, EnchantAcquisitionSource, EnchantCatalogPolicy,
     NORMAL_SHOP_MAX_BOOK_LEVEL, canonical_enchant_max_resulting_level, enchant_catalog_policy,
+};
+pub use enchant_combine::{
+    EnchantCombineError, EnchantCombineReceiptV1, commit_enchant_combine_request_v1,
 };
 pub use enchant_combine_base::{
     ENCHANT_COMBINE_ABSOLUTE_SUCCESS_CAP_BPS, ENCHANT_COMBINE_CATALYST_MULTIPLIER_BPS,
