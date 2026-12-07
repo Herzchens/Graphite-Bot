@@ -15,7 +15,8 @@ use graphite_items::{
 };
 use graphite_progression::{
     AccountXpSettlementError, AccountXpSettlementRequest, ActivityXpError, ActivityXpMutationKind,
-    ActivityXpMutationRequest, apply_account_xp_settlement, apply_activity_xp_mutation,
+    ActivityXpMutationRequest, apply_account_xp_settlement,
+    apply_account_xp_settlement_with_deferred_ledger, apply_activity_xp_mutation,
     lock_account_xp_settlement_context, lock_activity_xp_settlement_context,
 };
 use serde::{Deserialize, Serialize};
@@ -347,6 +348,7 @@ pub async fn commit_manual_mining_request_v1(
     }
 
     let mut wallet_burn = 0;
+    let mut level_money = 0;
     let (mut activity_xp_lost, mut destroyed_item_stacks, mut destroyed_catch_lots) = (0, 0, 0);
     let base_activity_xp = if died {
         0
@@ -377,17 +379,21 @@ pub async fn commit_manual_mining_request_v1(
         destroyed_item_stacks = u32::try_from(loss.destroyed_stacks.len()).unwrap_or(u32::MAX);
         destroyed_catch_lots = loss.destroyed_catch_lots;
     } else {
-        apply_account_xp_settlement(
-            &mut tx,
-            &AccountXpSettlementRequest {
-                operation_id,
-                player_id,
-                amount: MANUAL_MINING_ACCOUNT_XP_REWARD + rewards.account_xp,
-                source: "MANUAL_MINING".to_owned(),
-                provenance: provenance.clone(),
-            },
-        )
-        .await?;
+        let request = AccountXpSettlementRequest {
+            operation_id,
+            player_id,
+            amount: MANUAL_MINING_ACCOUNT_XP_REWARD + rewards.account_xp,
+            source: "MANUAL_MINING".to_owned(),
+            provenance: provenance.clone(),
+        };
+        // Charged expeditions own one combined ledger leg, so the level reward joins it.
+        if combat_enabled {
+            level_money = apply_account_xp_settlement_with_deferred_ledger(&mut tx, &request)
+                .await?
+                .level_money_reward;
+        } else {
+            apply_account_xp_settlement(&mut tx, &request).await?;
+        }
         apply_activity_xp_mutation(
             &mut tx,
             &ActivityXpMutationRequest {
@@ -408,8 +414,8 @@ pub async fn commit_manual_mining_request_v1(
             operation_id,
             player_id,
             wallet,
-            -operating_cost + rewards.money - wallet_burn,
-            &json!({"cost": operating_cost, "kill_money": rewards.money, "burn": wallet_burn, "outcome": format!("{:?}", combat.as_ref().map(|c| c.outcome))}),
+            -operating_cost + rewards.money - wallet_burn + level_money,
+            &json!({"cost": operating_cost, "kill_money": rewards.money, "burn": wallet_burn, "level_reward": level_money, "outcome": format!("{:?}", combat.as_ref().map(|c| c.outcome))}),
         )
         .await?;
     }
@@ -708,9 +714,6 @@ async fn settle_wallet_leg(
     net: i64,
     components: &serde_json::Value,
 ) -> Result<(), ManualMiningError> {
-    if net == 0 {
-        return Ok(());
-    }
     let wallet_after = wallet_before
         .checked_add(net)
         .filter(|value| *value >= 0)
@@ -723,6 +726,11 @@ async fn settle_wallet_leg(
         .bind(player_id)
         .execute(&mut **tx)
         .await?;
+    // The balance is always written (a deferred level reward may already have touched it), but a
+    // zero net has no legal posting.
+    if net == 0 {
+        return Ok(());
+    }
     let ledger_id = OperationId::new().as_uuid();
     sqlx::query(
         "INSERT INTO ledger_transactions (id, operation_id, kind, provenance) VALUES ($1, $2, 'MANUAL_MINING_EXPEDITION', $3)",
