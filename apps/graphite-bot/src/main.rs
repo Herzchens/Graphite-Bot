@@ -111,6 +111,7 @@ enum CommandPayload {
     /// `(book id, item id)`; `None` means the arguments were malformed.
     Enchant(Option<(uuid::Uuid, uuid::Uuid, i64)>),
     Combine(Option<(uuid::Uuid, uuid::Uuid, i64)>),
+    Slot(Option<(uuid::Uuid, graphite_services::SlotOrbFamily, i64)>),
     /// `None` means the smelt arguments were malformed.
     Smelt(Option<SmeltAction>),
     /// `None` means the upgrade arguments were malformed.
@@ -211,7 +212,7 @@ impl App {
     async fn execute(&self, request: CommandRequest) -> Reply {
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher (upgrades only), /clan, /forge, /repair, /smelt, /upgrade, /bind, /rebirth, /enchant, /combine, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
+                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher (upgrades only), /clan, /forge, /repair, /smelt, /upgrade, /bind, /rebirth, /enchant, /combine, /slot, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -305,6 +306,14 @@ impl App {
             }
             CommandId::Smelt => {
                 self.smelt_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
+                    request.payload,
+                )
+                .await
+            }
+            CommandId::Slot => {
+                self.slot_reply(
                     request.discord_user_id,
                     request.external_request_key,
                     request.payload,
@@ -1106,6 +1115,47 @@ impl App {
             Err(error) => {
                 warn!(%error, "repair request rejected");
                 Reply::private(format!("Repair failed: {error}"))
+            }
+        }
+    }
+
+    async fn slot_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        payload: CommandPayload,
+    ) -> Reply {
+        let CommandPayload::Slot(Some((item_id, family, money))) = payload else {
+            return Reply::private(SLOT_USAGE);
+        };
+        let tx = match self.store.pool().begin().await {
+            Ok(tx) => tx,
+            Err(error) => {
+                error!(%error, "failed to begin the slot transaction");
+                return Reply::private("Slot unlocking is unavailable right now.");
+            }
+        };
+        match graphite_services::commit_slot_orb_attempt_request_v1(
+            tx,
+            discord_user_id,
+            &external_request_key,
+            item_id,
+            family,
+            money,
+        )
+        .await
+        {
+            Ok(receipt) if receipt.succeeded => Reply::private(format!(
+                "Slot #{} unlocked. Spent {} Money.",
+                receipt.slot, receipt.money_spent
+            )),
+            Ok(receipt) => Reply::private(format!(
+                "The Orb failed. Spent {} Money; the gear is unchanged.",
+                receipt.money_spent
+            )),
+            Err(error) => {
+                warn!(%error, "slot request rejected");
+                Reply::private(format!("Slot unlock failed: {error}"))
             }
         }
     }
@@ -1973,6 +2023,24 @@ fn parse_smelt_request(args: &str) -> Option<SmeltAction> {
 }
 
 const ENCHANT_USAGE: &str = "Usage: `g enchant <book id> <gear id> [top-up]`.";
+
+const SLOT_USAGE: &str = "Usage: `g slot <gear id> <normal|special> [money]`.";
+
+fn parse_slot_request(args: &str) -> Option<(uuid::Uuid, graphite_services::SlotOrbFamily, i64)> {
+    use graphite_services::SlotOrbFamily as Family;
+    let words: Vec<&str> = args.split_ascii_whitespace().collect();
+    let (item, family, money) = match words.as_slice() {
+        [item, family] => (item, family, 0),
+        [item, family, money] => (item, family, money.parse().ok()?),
+        _ => return None,
+    };
+    let family = match family.to_ascii_lowercase().as_str() {
+        "normal" => Family::NormalClass,
+        "special" => Family::SpecialUniversal,
+        _ => return None,
+    };
+    Some((item.parse().ok()?, family, money))
+}
 
 const COMBINE_USAGE: &str = "Usage: `g combine <book id> <book id> [money fee]`.";
 
@@ -2855,6 +2923,13 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
             });
             CommandPayload::Smelt(parse_smelt_request(request.unwrap_or_default()))
         }
+        CommandId::Slot => {
+            let request = options.iter().find_map(|option| match &option.value {
+                CommandDataOptionValue::String(value) => Some(value.as_str()),
+                _ => None,
+            });
+            CommandPayload::Slot(parse_slot_request(request.unwrap_or_default()))
+        }
         CommandId::Combine => {
             let request = options.iter().find_map(|option| match &option.value {
                 CommandDataOptionValue::String(value) => Some(value.as_str()),
@@ -3047,6 +3122,7 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
         CommandId::Repair => CommandPayload::Repair(parse_repair_request(args)),
         CommandId::Enchant => CommandPayload::Enchant(parse_enchant_request(args)),
         CommandId::Combine => CommandPayload::Combine(parse_enchant_request(args)),
+        CommandId::Slot => CommandPayload::Slot(parse_slot_request(args)),
         CommandId::Smelt => CommandPayload::Smelt(parse_smelt_request(args)),
         CommandId::Upgrade => CommandPayload::Upgrade(parse_upgrade_request(args)),
         CommandId::Bind => CommandPayload::Bind(parse_bind_request(args)),
@@ -3227,6 +3303,16 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                     CommandOptionType::String,
                     "request",
                     "`<item id>`, `<item id> confirm <cost>`, `claim` or `cancel <item id>`",
+                )
+                .required(true),
+            ),
+        CreateCommand::new("slot")
+            .description("Try to unlock an enchant slot with a Slot Orb")
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "request",
+                    "`<gear id> <normal|special> [money]`",
                 )
                 .required(true),
             ),
