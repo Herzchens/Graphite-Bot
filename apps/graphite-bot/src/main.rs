@@ -716,19 +716,67 @@ impl App {
 }
 
 fn render_mine_receipt(receipt: &ManualMiningReceiptV1) -> String {
+    use graphite_services::ManualMiningOutcome;
+    use std::fmt::Write as _;
+    let fights = receipt
+        .encounters
+        .iter()
+        .map(|encounter| {
+            format!(
+                "{} ({} defeated)",
+                encounter.monsters.join("+"),
+                encounter.kills
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    if receipt.outcome == ManualMiningOutcome::TrueDeath {
+        let mut text = format!(
+            "You died in the mine ({fights}). The expedition's ore and rewards are lost; operating cost {} and a {} Money Wallet burn were charged, {} Mining EXP lost, {} Item Bag stack(s) and {} catch lot(s) destroyed, and your armor is Broken.",
+            receipt.operating_cost,
+            receipt.wallet_burn,
+            receipt.activity_xp_lost,
+            receipt.destroyed_item_stacks,
+            receipt.destroyed_catch_lots
+        );
+        write!(
+            text,
+            " Next mine in {:.1}s.",
+            f64::from(receipt.cooldown_millis) / 1000.0
+        )
+        .expect("writing to a String cannot fail");
+        return text;
+    }
     let drops = receipt
         .drops
         .iter()
+        .chain(&receipt.monster_drops)
         .map(|drop| format!("{} x{}", drop.content_key, drop.quantity))
         .collect::<Vec<_>>()
         .join(", ");
-    format!(
-        "You mined {} block(s) at the Surface: {drops}. +{} XP, +{} Mining EXP. Next mine in {:.1}s.",
+    let mut text = format!(
+        "You mined {} block(s): {drops}. +{} XP, +{} Mining EXP.",
         receipt.roll_count,
-        graphite_services::MANUAL_MINING_ACCOUNT_XP_REWARD,
-        receipt.base_activity_xp,
+        graphite_services::MANUAL_MINING_ACCOUNT_XP_REWARD
+            + i64::from(receipt.encounters.iter().map(|e| e.kills).sum::<u8>())
+                .min(graphite_services::MONSTER_KILL_ACCOUNT_XP_CAP_PER_EXPEDITION),
+        receipt.base_activity_xp + receipt.kill_activity_xp
+    );
+    if !fights.is_empty() {
+        write!(text, " Fought {fights}; +{} Money.", receipt.kill_money)
+            .expect("writing to a String cannot fail");
+    }
+    if receipt.operating_cost > 0 {
+        write!(text, " Operating cost {} Money.", receipt.operating_cost)
+            .expect("writing to a String cannot fail");
+    }
+    write!(
+        text,
+        " Next mine in {:.1}s.",
         f64::from(receipt.cooldown_millis) / 1000.0
     )
+    .expect("writing to a String cannot fail");
+    text
 }
 
 fn parse_fishing_area(token: &str) -> Option<FishingArea> {
@@ -1413,6 +1461,7 @@ mod fish_tests {
             }],
             base_activity_xp: 3,
             cooldown_millis: 10_000,
+            ..Default::default()
         };
         let text = super::render_mine_receipt(&receipt);
         assert!(text.contains("3 block(s)"));

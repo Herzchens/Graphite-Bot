@@ -72,6 +72,7 @@ mod grinding;
 mod integrity_policy;
 mod manual_action_cooldown;
 mod manual_mining;
+mod manual_mining_combat;
 mod master_enchant;
 mod mending;
 mod mining_aexp;
@@ -506,6 +507,11 @@ pub use manual_mining::{
     MANUAL_MINING_ACCOUNT_XP_REWARD, MANUAL_MINING_OPERATION_KIND,
     MANUAL_MINING_OPERATION_POLICY_VERSION, ManualMiningDropV1, ManualMiningError,
     ManualMiningReceiptV1, commit_manual_mining_request_v1, manual_mining_request_hash_v1,
+};
+pub use manual_mining_combat::{
+    CHEST_AEXP_MONEY_PER_POINT, ExpeditionCombat, ExpeditionCombatError, KillRewardTotals,
+    KitInput, ManualMiningEncounterV1, ManualMiningOutcome, run_expedition_combat,
+    settle_kill_rewards,
 };
 pub use master_enchant::{
     MASTER_I_PURCHASE_AEXP, MASTER_II_UPGRADE_AEXP, MasterAcquisitionSource,

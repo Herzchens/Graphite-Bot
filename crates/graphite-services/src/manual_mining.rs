@@ -1,12 +1,15 @@
-//! Manual `/mine` expedition for the Surface depth (Mining v1, first lifecycle slice).
+//! Manual `/mine` expedition (Mining v1 + Combat v1).
 //!
-//! Scope is deliberately narrow and fail-closed. Only `Surface` is accepted because every deeper
-//! depth has a monster-encounter phase (Phase 9) that must run before settlement; Surface has none
-//! (spec §25). Only the system-bound Starter Wood Pickaxe is supported until the ordinary
-//! Pickaxe wear/enchant stages are composed. Operating cost at Surface is exactly zero.
+//! Scope is deliberately fail-closed: only the system-bound Starter Wood Pickaxe, Starter Sword and
+//! Starter armor are supported until ordinary gear wear/enchants are composed, and the Nether
+//! depths stay locked until the Portal unlock exists. Surface has no encounter and costs nothing;
+//! deeper Overworld depths charge the exact operating cost, run the encounter phase, and settle
+//! ore, kill rewards and Wallet in one transaction (spec §23, §77.3, §77.9). True death voids the
+//! provisional ore and rewards, burns Wallet, loses Activity EXP and destroys inventory (§37).
 
 use blake3::Hasher;
 use graphite_core::{DomainRng, OperationId, RngError, RootSeed};
+use graphite_economy::{LockedWalletSpendContext, WalletSpendError, lock_new_wallet_spend_context};
 use graphite_items::{
     StackDeliveryMutationError, StackDeliveryMutationRequest, apply_stack_delivery_mutation,
 };
@@ -22,11 +25,15 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::{
-    EquipmentTier, ManualActionCooldownError, ManualActionKind, MiningCapabilityError, MiningDepth,
-    MiningGeologyError, MiningPressureStateError, apply_mining_disturbance,
-    enforce_and_arm_manual_action_cooldown, lock_recovered_mining_pressure,
-    manual_mine_fish_cooldown_policy, manual_mining_base_aexp, mining_pickaxe_allows_resource,
+    ArmorPieceState, EquipmentTier, ExpeditionCombatError, KillRewardTotals, KitInput,
+    ManualActionCooldownError, ManualActionKind, ManualMiningEncounterV1, ManualMiningOutcome,
+    MiningCapabilityError, MiningDeathError, MiningDepth, MiningGeologyError,
+    MiningPressureStateError, apply_mining_disturbance, enforce_and_arm_manual_action_cooldown,
+    lock_recovered_mining_pressure, manual_mine_fish_cooldown_policy, manual_mining_base_aexp,
+    mining_operating_cost_policy, mining_pickaxe_allows_resource,
     mining_pressure_weighted_natural_rows, physical_block_pressure_contribution,
+    run_expedition_combat, settle_kill_rewards, settle_true_death_inventory, true_death_aexp_loss,
+    true_death_wallet_burn,
 };
 
 pub const MANUAL_MINING_OPERATION_KIND: &str = "MANUAL_MINING";
@@ -45,7 +52,7 @@ pub struct ManualMiningDropV1 {
     pub quantity: i64,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ManualMiningReceiptV1 {
     pub operation_id: Uuid,
     pub player_id: Uuid,
@@ -56,12 +63,40 @@ pub struct ManualMiningReceiptV1 {
     pub drops: Vec<ManualMiningDropV1>,
     pub base_activity_xp: i64,
     pub cooldown_millis: u32,
+    #[serde(default)]
+    pub outcome: ManualMiningOutcome,
+    #[serde(default)]
+    pub operating_cost: i64,
+    #[serde(default)]
+    pub encounters: Vec<ManualMiningEncounterV1>,
+    #[serde(default)]
+    pub kill_money: i64,
+    #[serde(default)]
+    pub kill_activity_xp: i64,
+    #[serde(default)]
+    pub monster_drops: Vec<ManualMiningDropV1>,
+    #[serde(default)]
+    pub chest_grades: Vec<String>,
+    #[serde(default)]
+    pub unresolved_chest_families: Vec<String>,
+    #[serde(default)]
+    pub wallet_burn: i64,
+    #[serde(default)]
+    pub activity_xp_lost: i64,
+    #[serde(default)]
+    pub destroyed_item_stacks: u32,
+    #[serde(default)]
+    pub destroyed_catch_lots: u32,
 }
 
 #[derive(Debug, Error)]
 pub enum ManualMiningError {
-    #[error("only the Surface depth can complete without the unimplemented encounter phase")]
-    EncounterPhaseUnavailable,
+    #[error("the Nether depths stay locked until the Portal unlock exists")]
+    NetherLocked,
+    #[error("deeper depths currently require the Starter Sword")]
+    UnsupportedSword,
+    #[error("deeper depths currently require Starter armor pieces")]
+    UnsupportedArmor,
     #[error("only the Starter Wood Pickaxe is supported by this Mining slice")]
     UnsupportedPickaxe,
     #[error("manual mining requires an equipped {0}")]
@@ -92,6 +127,14 @@ pub enum ManualMiningError {
     Capability(#[from] MiningCapabilityError),
     #[error(transparent)]
     Rng(#[from] RngError),
+    #[error(transparent)]
+    Wallet(#[from] WalletSpendError),
+    #[error(transparent)]
+    Combat(#[from] ExpeditionCombatError),
+    #[error(transparent)]
+    Death(#[from] MiningDeathError),
+    #[error("Wallet has {available} Money but the expedition costs {required}")]
+    InsufficientOperatingCost { available: i64, required: i64 },
     #[error(transparent)]
     Stack(#[from] StackDeliveryMutationError),
     #[error(transparent)]
@@ -131,9 +174,10 @@ pub async fn commit_manual_mining_request_v1(
     external_request_key: &str,
     depth: MiningDepth,
 ) -> Result<ManualMiningReceiptV1, ManualMiningError> {
-    if depth != MiningDepth::Surface {
-        return Err(ManualMiningError::EncounterPhaseUnavailable);
+    if depth.index() >= MiningDepth::NetherFringe.index() {
+        return Err(ManualMiningError::NetherLocked);
     }
+    let combat_enabled = depth != MiningDepth::Surface;
     let actor =
         i64::try_from(discord_user_id).map_err(|_| ManualMiningError::SnowflakeOutOfRange)?;
     let request_hash = manual_mining_request_hash_v1(depth);
@@ -151,10 +195,29 @@ pub async fn commit_manual_mining_request_v1(
             } => (operation_id, player_id, root),
         };
 
+    // Lock order: operation -> balance -> progression -> items.
+    let operating_cost = mining_operating_cost_policy(depth)
+        .money_per_expedition
+        .get();
+    let wallet = if combat_enabled {
+        let LockedWalletSpendContext { wallet, .. } =
+            lock_new_wallet_spend_context(&mut tx, operation_id, player_id).await?;
+        if wallet < operating_cost {
+            return Err(ManualMiningError::InsufficientOperatingCost {
+                available: wallet,
+                required: operating_cost,
+            });
+        }
+        wallet
+    } else {
+        0
+    };
     lock_account_xp_settlement_context(&mut tx, operation_id, player_id).await?;
-    lock_activity_xp_settlement_context(&mut tx, operation_id, player_id).await?;
+    let activity_context =
+        lock_activity_xp_settlement_context(&mut tx, operation_id, player_id).await?;
 
-    let roll_range = preflight_equipment(&mut tx, player_id).await?;
+    let kit = preflight_equipment(&mut tx, player_id, combat_enabled).await?;
+    let roll_range = kit.roll_range;
 
     let cooldown =
         manual_mine_fish_cooldown_policy(&[]).map_err(|_| ManualMiningError::ActionSpeed)?;
@@ -208,13 +271,40 @@ pub async fn commit_manual_mining_request_v1(
     )
     .await?;
 
-    let drops: Vec<ManualMiningDropV1> = totals
-        .into_iter()
-        .map(|(content_key, quantity)| ManualMiningDropV1 {
-            content_key: content_key.to_owned(),
-            quantity,
-        })
-        .collect();
+    let combat = if combat_enabled {
+        Some(run_expedition_combat(
+            root,
+            operation_id,
+            depth,
+            kit.combat_input(),
+        )?)
+    } else {
+        None
+    };
+    let died = combat
+        .as_ref()
+        .is_some_and(|combat| combat.outcome == ManualMiningOutcome::TrueDeath);
+    let rewards = match (&combat, died) {
+        (Some(combat), false) => settle_kill_rewards(root, operation_id, depth, &combat.kills)?,
+        _ => KillRewardTotals::default(),
+    };
+
+    if let Some(combat) = &combat {
+        kit.persist_armor(&mut tx, player_id, &combat.armor_after)
+            .await?;
+    }
+
+    let drops: Vec<ManualMiningDropV1> = if died {
+        Vec::new()
+    } else {
+        totals
+            .into_iter()
+            .map(|(content_key, quantity)| ManualMiningDropV1 {
+                content_key: content_key.to_owned(),
+                quantity,
+            })
+            .collect()
+    };
     for drop in &drops {
         apply_stack_delivery_mutation(
             &mut tx,
@@ -231,33 +321,98 @@ pub async fn commit_manual_mining_request_v1(
         )
         .await?;
     }
+    let monster_drops: Vec<ManualMiningDropV1> = rewards
+        .drops
+        .iter()
+        .map(|(content_key, quantity)| ManualMiningDropV1 {
+            content_key: content_key.clone(),
+            quantity: *quantity,
+        })
+        .collect();
+    for drop in &monster_drops {
+        apply_stack_delivery_mutation(
+            &mut tx,
+            &StackDeliveryMutationRequest {
+                operation_id,
+                player_id,
+                mutation_key: format!("mining:monster:{}", drop.content_key),
+                definition_key: drop.content_key.clone(),
+                definition_version: STACK_DEFINITION_VERSION,
+                quantity: drop.quantity,
+                source: "MANUAL_MINING_KILL".to_owned(),
+                provenance: json!({"activity": "MINING", "depth": depth.index()}),
+            },
+        )
+        .await?;
+    }
 
-    let base_activity_xp = manual_mining_base_aexp(depth, u64::from(roll_count));
+    let mut wallet_burn = 0;
+    let (mut activity_xp_lost, mut destroyed_item_stacks, mut destroyed_catch_lots) = (0, 0, 0);
+    let base_activity_xp = if died {
+        0
+    } else {
+        manual_mining_base_aexp(depth, u64::from(roll_count))
+    };
     let provenance = json!({"activity": "MINING", "mode": "MANUAL", "depth": depth.index(), "rolls": roll_count});
-    apply_account_xp_settlement(
-        &mut tx,
-        &AccountXpSettlementRequest {
+    if died {
+        let wallet_after_cost = wallet - operating_cost;
+        wallet_burn = true_death_wallet_burn(wallet_after_cost);
+        activity_xp_lost = true_death_aexp_loss(activity_context.activity_xp_points);
+        if activity_xp_lost > 0 {
+            apply_activity_xp_mutation(
+                &mut tx,
+                &ActivityXpMutationRequest {
+                    operation_id,
+                    player_id,
+                    mutation_key: "mining:death:aexp".to_owned(),
+                    kind: ActivityXpMutationKind::Loss,
+                    amount: activity_xp_lost,
+                    source: "MANUAL_MINING_TRUE_DEATH".to_owned(),
+                    provenance: provenance.clone(),
+                },
+            )
+            .await?;
+        }
+        let loss = settle_true_death_inventory(&mut tx, operation_id, player_id, root).await?;
+        destroyed_item_stacks = u32::try_from(loss.destroyed_stacks.len()).unwrap_or(u32::MAX);
+        destroyed_catch_lots = loss.destroyed_catch_lots;
+    } else {
+        apply_account_xp_settlement(
+            &mut tx,
+            &AccountXpSettlementRequest {
+                operation_id,
+                player_id,
+                amount: MANUAL_MINING_ACCOUNT_XP_REWARD + rewards.account_xp,
+                source: "MANUAL_MINING".to_owned(),
+                provenance: provenance.clone(),
+            },
+        )
+        .await?;
+        apply_activity_xp_mutation(
+            &mut tx,
+            &ActivityXpMutationRequest {
+                operation_id,
+                player_id,
+                mutation_key: AEXP_MUTATION_KEY.to_owned(),
+                kind: ActivityXpMutationKind::Grant,
+                amount: base_activity_xp + rewards.activity_xp,
+                source: "MANUAL_MINING".to_owned(),
+                provenance: provenance.clone(),
+            },
+        )
+        .await?;
+    }
+    if combat_enabled {
+        settle_wallet_leg(
+            &mut tx,
             operation_id,
             player_id,
-            amount: MANUAL_MINING_ACCOUNT_XP_REWARD,
-            source: "MANUAL_MINING".to_owned(),
-            provenance: provenance.clone(),
-        },
-    )
-    .await?;
-    apply_activity_xp_mutation(
-        &mut tx,
-        &ActivityXpMutationRequest {
-            operation_id,
-            player_id,
-            mutation_key: AEXP_MUTATION_KEY.to_owned(),
-            kind: ActivityXpMutationKind::Grant,
-            amount: base_activity_xp,
-            source: "MANUAL_MINING".to_owned(),
-            provenance,
-        },
-    )
-    .await?;
+            wallet,
+            -operating_cost + rewards.money - wallet_burn,
+            &json!({"cost": operating_cost, "kill_money": rewards.money, "burn": wallet_burn, "outcome": format!("{:?}", combat.as_ref().map(|c| c.outcome))}),
+        )
+        .await?;
+    }
 
     let receipt = ManualMiningReceiptV1 {
         operation_id,
@@ -269,6 +424,20 @@ pub async fn commit_manual_mining_request_v1(
         drops,
         base_activity_xp,
         cooldown_millis: cooldown.cooldown_millis,
+        outcome: combat
+            .as_ref()
+            .map_or(ManualMiningOutcome::Settled, |combat| combat.outcome),
+        operating_cost,
+        encounters: combat.map(|combat| combat.encounters).unwrap_or_default(),
+        kill_money: rewards.money,
+        kill_activity_xp: rewards.activity_xp,
+        monster_drops,
+        chest_grades: rewards.chest_grades,
+        unresolved_chest_families: rewards.unresolved_chest_families,
+        wallet_burn,
+        activity_xp_lost,
+        destroyed_item_stacks,
+        destroyed_catch_lots,
     };
     finalize(&mut tx, &receipt).await?;
     tx.commit().await?;
@@ -364,17 +533,67 @@ async fn lock_operation(
     })
 }
 
-/// Locks the four required equipment slots and returns the Pickaxe roll range `(min, max)`.
+/// Equipment facts the expedition needs, captured while the slots are locked.
+struct ExpeditionKit {
+    roll_range: (u8, u8),
+    sword_damage: u32,
+    armor: [Option<(Uuid, ArmorPieceState)>; 4],
+}
+
+impl ExpeditionKit {
+    fn combat_input(&self) -> KitInput {
+        KitInput {
+            sword_damage: self.sword_damage,
+            armor: self.armor.map(|piece| piece.map(|(_, state)| state)),
+        }
+    }
+
+    /// Writes post-fight integrity back; a piece at 0 is Broken (it keeps its slot).
+    async fn persist_armor(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        player_id: Uuid,
+        after: &[ArmorPieceState],
+    ) -> Result<(), ManualMiningError> {
+        for (item_id, before) in self.armor.iter().flatten() {
+            let Some(state) = after
+                .iter()
+                .find(|piece| piece.piece_index == before.piece_index)
+            else {
+                continue;
+            };
+            if state.integrity == before.integrity {
+                continue;
+            }
+            sqlx::query(
+                "UPDATE item_instances SET current_durability = $1, is_broken = ($1 = 0) \
+                  WHERE id = $2 AND owner_player_id = $3 AND location = 'EQUIPPED'",
+            )
+            .bind(i64::from(state.integrity))
+            .bind(item_id)
+            .bind(player_id)
+            .execute(&mut **tx)
+            .await?;
+        }
+        Ok(())
+    }
+}
+
+const ARMOR_SLOTS: [&str; 4] = ["ARMOR_HELMET", "ARMOR_CHEST", "ARMOR_LEGS", "ARMOR_BOOTS"];
+
+/// Locks the required equipment slots and captures the Pickaxe roll range and combat kit.
 ///
 /// PROPOSED: the "Armor" requirement is satisfied by at least one equipped armor piece; broken
-/// armor is accepted (spec §24: it provides 0 protection and never auto-falls back).
+/// armor is accepted (spec §24: it provides 0 protection and never auto-falls back). With
+/// `combat` set, only the Starter Sword and Starter armor are accepted (fail closed).
 async fn preflight_equipment(
     tx: &mut Transaction<'_, Postgres>,
     player_id: Uuid,
-) -> Result<(u8, u8), ManualMiningError> {
+    combat: bool,
+) -> Result<ExpeditionKit, ManualMiningError> {
     let rows = sqlx::query(
-        "SELECT s.slot, i.definition_key, i.definition_version, i.is_starter, i.is_unbreakable, \
-                i.is_broken, i.location, d.data \
+        "SELECT s.slot, i.id, i.definition_key, i.definition_version, i.is_starter, i.is_unbreakable, \
+                i.is_broken, i.location, i.current_durability, d.data \
            FROM equipment_slots s \
            JOIN item_instances i ON i.id = s.item_instance_id AND i.owner_player_id = s.player_id \
            JOIN item_definition_versions d ON d.key = i.definition_key AND d.version = i.definition_version \
@@ -385,7 +604,10 @@ async fn preflight_equipment(
     .await?;
 
     let mut pickaxe = None;
-    let (mut sword, mut rod, mut armor) = (false, false, false);
+    let mut sword_damage = None;
+    let mut rod = false;
+    let mut armor: [Option<(Uuid, ArmorPieceState)>; 4] = [None; 4];
+    let mut armor_seen = false;
     for row in &rows {
         let slot: String = row.try_get("slot")?;
         let location: String = row.try_get("location")?;
@@ -394,10 +616,10 @@ async fn preflight_equipment(
         }
         let is_broken: bool = row.try_get("is_broken")?;
         let unbreakable: bool = row.try_get("is_unbreakable")?;
+        let starter: bool = row.try_get("is_starter")?;
         match slot.as_str() {
             "PICKAXE" => {
                 let key: String = row.try_get("definition_key")?;
-                let starter: bool = row.try_get("is_starter")?;
                 if key != STARTER_PICKAXE_KEY || !starter || !unbreakable || is_broken {
                     return Err(ManualMiningError::UnsupportedPickaxe);
                 }
@@ -417,7 +639,17 @@ async fn preflight_equipment(
                 if is_broken && !unbreakable {
                     return Err(ManualMiningError::BrokenEquipment("Sword"));
                 }
-                sword = true;
+                if combat && !(starter && unbreakable) {
+                    return Err(ManualMiningError::UnsupportedSword);
+                }
+                let data: serde_json::Value = row.try_get("data")?;
+                sword_damage = Some(
+                    data.get("base_damage")
+                        .and_then(serde_json::Value::as_u64)
+                        .and_then(|v| u32::try_from(v).ok())
+                        .filter(|v| *v >= 1)
+                        .ok_or(ManualMiningError::EquipmentIntegrityMismatch)?,
+                );
             }
             "FISHING_ROD" => {
                 if is_broken && !unbreakable {
@@ -425,20 +657,102 @@ async fn preflight_equipment(
                 }
                 rod = true;
             }
-            "ARMOR_HELMET" | "ARMOR_CHEST" | "ARMOR_LEGS" | "ARMOR_BOOTS" => armor = true,
-            _ => {}
+            other => {
+                if let Some(index) = ARMOR_SLOTS.iter().position(|name| *name == other) {
+                    armor_seen = true;
+                    if combat && !starter {
+                        return Err(ManualMiningError::UnsupportedArmor);
+                    }
+                    let durability: Option<i64> = row.try_get("current_durability")?;
+                    let integrity = if is_broken {
+                        0
+                    } else {
+                        u32::try_from(durability.unwrap_or(0))
+                            .map_err(|_| ManualMiningError::EquipmentIntegrityMismatch)?
+                    };
+                    let item_id: Uuid = row.try_get("id")?;
+                    armor[index] = Some((
+                        item_id,
+                        ArmorPieceState {
+                            piece_index: u8::try_from(index).expect("four slots"),
+                            integrity,
+                            unbreaking_level: 0,
+                            carry_ppm: 0,
+                        },
+                    ));
+                }
+            }
         }
     }
-    if !sword {
-        return Err(ManualMiningError::MissingEquipment("Sword"));
-    }
+    let sword_damage = sword_damage.ok_or(ManualMiningError::MissingEquipment("Sword"))?;
     if !rod {
         return Err(ManualMiningError::MissingEquipment("Fishing Rod"));
     }
-    if !armor {
+    if !armor_seen {
         return Err(ManualMiningError::MissingEquipment("Armor"));
     }
-    pickaxe.ok_or(ManualMiningError::MissingEquipment("Pickaxe"))
+    Ok(ExpeditionKit {
+        roll_range: pickaxe.ok_or(ManualMiningError::MissingEquipment("Pickaxe"))?,
+        sword_damage,
+        armor,
+    })
+}
+
+/// Settles the operation's single ledger transaction as one net Wallet leg against SYSTEM.
+/// Zero net (cost exactly offset by rewards) writes no posting because a posting cannot be 0.
+async fn settle_wallet_leg(
+    tx: &mut Transaction<'_, Postgres>,
+    operation_id: Uuid,
+    player_id: Uuid,
+    wallet_before: i64,
+    net: i64,
+    components: &serde_json::Value,
+) -> Result<(), ManualMiningError> {
+    if net == 0 {
+        return Ok(());
+    }
+    let wallet_after = wallet_before
+        .checked_add(net)
+        .filter(|value| *value >= 0)
+        .ok_or(ManualMiningError::InsufficientOperatingCost {
+            available: wallet_before,
+            required: -net,
+        })?;
+    sqlx::query("UPDATE player_balances SET wallet = $1, updated_at = now() WHERE player_id = $2")
+        .bind(wallet_after)
+        .bind(player_id)
+        .execute(&mut **tx)
+        .await?;
+    let ledger_id = OperationId::new().as_uuid();
+    sqlx::query(
+        "INSERT INTO ledger_transactions (id, operation_id, kind, provenance) VALUES ($1, $2, 'MANUAL_MINING_EXPEDITION', $3)",
+    )
+    .bind(ledger_id)
+    .bind(operation_id)
+    .bind(json!({
+        "wallet_before": wallet_before,
+        "wallet_after": wallet_after,
+        "net": net,
+        "components": components,
+    }))
+    .execute(&mut **tx)
+    .await?;
+    for (sequence, owner, account, amount) in [
+        (0_i16, Some(player_id), "WALLET", net),
+        (1, None, "SYSTEM", -net),
+    ] {
+        sqlx::query(
+            "INSERT INTO ledger_postings (transaction_id, sequence, player_id, account_kind, amount) VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(ledger_id)
+        .bind(sequence)
+        .bind(owner)
+        .bind(account)
+        .bind(amount)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
 }
 
 async fn finalize(

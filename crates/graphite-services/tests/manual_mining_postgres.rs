@@ -1,5 +1,5 @@
 use graphite_services::{
-    MINING_GEOLOGICAL_PRESSURE_SCALE_V1, ManualMiningError, MiningDepth,
+    MINING_GEOLOGICAL_PRESSURE_SCALE_V1, ManualMiningError, ManualMiningOutcome, MiningDepth,
     commit_manual_mining_request_v1,
 };
 use graphite_store::{PgStore, TosDocument};
@@ -105,12 +105,30 @@ async fn surface_expedition_commits_replays_and_enforces_cooldown() {
 }
 
 #[tokio::test]
-async fn deeper_depths_fail_closed_before_any_mutation() {
+async fn nether_depths_stay_locked_and_unfunded_players_are_rejected_without_mutation() {
     let Some(store) = test_store().await else {
         return;
     };
-    let (discord, _) = register(&store).await;
+    let (discord, player) = register(&store).await;
     let key = format!("test:manual-mining:{}", Uuid::now_v7());
+    let error = commit_manual_mining_request_v1(
+        store.pool().begin().await.unwrap(),
+        discord,
+        &key,
+        MiningDepth::NetherFringe,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(error, ManualMiningError::NetherLocked),
+        "{error:?}"
+    );
+
+    sqlx::query("UPDATE player_balances SET wallet = 4 WHERE player_id = $1")
+        .bind(player)
+        .execute(store.pool())
+        .await
+        .unwrap();
     let error = commit_manual_mining_request_v1(
         store.pool().begin().await.unwrap(),
         discord,
@@ -119,10 +137,137 @@ async fn deeper_depths_fail_closed_before_any_mutation() {
     )
     .await
     .unwrap_err();
-    assert!(matches!(
-        error,
-        ManualMiningError::EncounterPhaseUnavailable
-    ));
+    assert!(
+        matches!(
+            error,
+            ManualMiningError::InsufficientOperatingCost {
+                available: 4,
+                required: 5
+            }
+        ),
+        "{error:?}"
+    );
+    let operations: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM operations WHERE external_request_key = $1")
+            .bind(&key)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(operations, 0);
+}
+
+#[tokio::test]
+async fn obsidian_chasm_expeditions_settle_or_die_with_one_balanced_ledger_leg() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let funded = 1_000_000_i64;
+    let (mut settled, mut deaths, mut fights) = (0, 0, 0);
+    for _ in 0..90 {
+        let (discord, player) = register(&store).await;
+        sqlx::query("UPDATE player_balances SET wallet = $1 WHERE player_id = $2")
+            .bind(funded)
+            .bind(player)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let key = format!("test:manual-mining:{}", Uuid::now_v7());
+        let receipt = commit_manual_mining_request_v1(
+            store.pool().begin().await.unwrap(),
+            discord,
+            &key,
+            MiningDepth::ObsidianChasm,
+        )
+        .await
+        .unwrap();
+        assert_eq!(receipt.operating_cost, 100);
+        fights += receipt.encounters.len();
+        let wallet: i64 =
+            sqlx::query_scalar("SELECT wallet FROM player_balances WHERE player_id = $1")
+                .bind(player)
+                .fetch_one(store.pool())
+                .await
+                .unwrap();
+        match receipt.outcome {
+            ManualMiningOutcome::Settled => {
+                settled += 1;
+                assert_eq!(wallet, funded - 100 + receipt.kill_money);
+                assert_eq!(receipt.wallet_burn, 0);
+                assert_eq!(
+                    receipt.drops.iter().map(|d| d.quantity).sum::<i64>(),
+                    i64::from(receipt.roll_count)
+                );
+            }
+            ManualMiningOutcome::TrueDeath => {
+                deaths += 1;
+                let after_cost = funded - 100;
+                let burn = after_cost / 20 + i64::from(after_cost % 20 != 0);
+                assert_eq!(receipt.wallet_burn, burn);
+                assert_eq!(wallet, after_cost - burn);
+                assert!(receipt.drops.is_empty() && receipt.monster_drops.is_empty());
+                assert_eq!(receipt.kill_money, 0);
+                assert_eq!(receipt.base_activity_xp, 0);
+                let ore_rows: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM item_stacks WHERE player_id = $1 AND definition_key LIKE 'resource.%'",
+                )
+                .bind(player)
+                .fetch_one(store.pool())
+                .await
+                .unwrap();
+                assert_eq!(ore_rows, 0);
+                let account_xp: i64 = sqlx::query_scalar(
+                    "SELECT account_xp FROM player_progression WHERE player_id = $1",
+                )
+                .bind(player)
+                .fetch_one(store.pool())
+                .await
+                .unwrap();
+                assert_eq!(
+                    account_xp, 0,
+                    "Account XP is never granted or reduced on death"
+                );
+                let broken: i64 = sqlx::query_scalar(
+                    "SELECT COUNT(*) FROM item_instances WHERE owner_player_id = $1 AND location = 'EQUIPPED' AND is_broken AND definition_key LIKE 'equipment.armor.%'",
+                )
+                .bind(player)
+                .fetch_one(store.pool())
+                .await
+                .unwrap();
+                assert_eq!(broken, 4);
+            }
+        }
+        // One ledger transaction per operation, balanced, absent only when the net is zero.
+        let (legs, sum): (i64, Option<i64>) = sqlx::query_as(
+            "SELECT COUNT(*), SUM(p.amount)::BIGINT FROM ledger_transactions t                JOIN ledger_postings p ON p.transaction_id = t.id WHERE t.operation_id = $1",
+        )
+        .bind(receipt.operation_id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert!(legs == 2 || legs == 0, "{legs}");
+        assert_eq!(sum.unwrap_or(0), 0);
+        let replay = commit_manual_mining_request_v1(
+            store.pool().begin().await.unwrap(),
+            discord,
+            &key,
+            MiningDepth::ObsidianChasm,
+        )
+        .await
+        .unwrap();
+        assert_eq!(replay, receipt);
+        let wallet_after_replay: i64 =
+            sqlx::query_scalar("SELECT wallet FROM player_balances WHERE player_id = $1")
+                .bind(player)
+                .fetch_one(store.pool())
+                .await
+                .unwrap();
+        assert_eq!(wallet_after_replay, wallet);
+    }
+    eprintln!("settled={settled} deaths={deaths} fights={fights}");
+    assert!(
+        fights > 0,
+        "90 expeditions must include at least one encounter"
+    );
 }
 
 async fn register(store: &PgStore) -> (u64, Uuid) {
