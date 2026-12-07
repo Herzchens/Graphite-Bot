@@ -285,6 +285,8 @@ The following must not be inferred from nearby policy code:
 
 - `/autominer` and `/autofisher` offer unlock and track upgrades only; trips, tool slots, fuel, bait, storage and collection are not implemented.
 
+- `/clan` covers creation, join modes, roles, kick/leave/transfer/disband and a derived weekly contribution view. Weekly settlement, Clan level, quests, rewards, chat contribution and rename are not implemented.
+
 ## Maintenance rule
 
 Update this file when a merged slice materially changes what is actually executable, persisted, or authoritatively transaction-composable. Do not copy every pure helper into the phase table, and do not describe a preview/preflight/writer as a live feature unless an owning lifecycle and application adapter actually expose the complete safe mutation path.
