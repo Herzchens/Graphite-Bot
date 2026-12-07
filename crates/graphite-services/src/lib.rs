@@ -94,6 +94,7 @@ mod npc_sale;
 mod ordinary_forge;
 mod pay;
 mod percentage_fee;
+mod player_stats;
 mod quest_board;
 mod quest_policy;
 mod repair;
@@ -608,6 +609,10 @@ pub use pay::{
     PAY_MIN_ACCOUNT_AGE_SECONDS, PAY_MIN_ACCOUNT_LEVEL, PAY_OPERATION_KIND,
     PAY_OPERATION_POLICY_VERSION, PayError, PayReceiptV1, commit_pay_request_v1, pay_cap_24h,
     pay_request_hash_v1,
+};
+pub use player_stats::{
+    LEADERBOARD_SIZE, Leaderboard, LeaderboardEntry, PlayerStats, PlayerStatsError,
+    load_account_leaderboard, load_player_stats, set_leaderboard_hidden,
 };
 pub use quest_board::{
     QUEST_CLAIM_OPERATION_KIND, QUEST_OPERATION_POLICY_VERSION, QUEST_REROLL_OPERATION_KIND,

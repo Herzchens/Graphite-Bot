@@ -21,6 +21,7 @@ pub enum CommandId {
     Sell,
     Buy,
     Quests,
+    Leaderboard,
 }
 
 impl CommandId {
@@ -86,6 +87,8 @@ impl CommandId {
             || token.eq_ignore_ascii_case("q")
         {
             Some(Self::Quests)
+        } else if token.eq_ignore_ascii_case("leaderboard") || token.eq_ignore_ascii_case("lb") {
+            Some(Self::Leaderboard)
         } else {
             None
         }
