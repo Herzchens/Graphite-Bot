@@ -49,6 +49,9 @@ pub struct ManualMiningEncounterV1 {
     pub monsters: Vec<String>,
     pub kills: u8,
     pub turns: u32,
+    /// Gold Sword Petrify bonus hits (extra durability wear).
+    #[serde(default)]
+    pub bonus_hits: u32,
     pub player_died: bool,
 }
 
@@ -71,6 +74,8 @@ pub struct KitInput {
     pub sword_damage: u32,
     /// +N of the Sword, at most +20; drives crit rate and crit damage.
     pub sword_level: u64,
+    /// Gold Sword.
+    pub petrify: bool,
     pub armor: [Option<ArmorPieceState>; 4],
 }
 
@@ -166,6 +171,7 @@ pub fn run_expedition_combat(
             crit_damage_hundredths: crit_damage_hundredths(kit.sword_level),
             protection_ppm: 0,
             dodge_ppm: 0,
+            petrify_ppm: if kit.petrify { 80_000 } else { 0 },
             armor: armor.clone(),
         };
         let mut state = EncounterState::new(
@@ -215,6 +221,7 @@ pub fn run_expedition_combat(
             monsters: pack.iter().map(|monster| format!("{monster:?}")).collect(),
             kills: killed,
             turns: state.turn(),
+            bonus_hits: state.bonus_hits(),
             player_died: died,
         });
         if died {
@@ -326,6 +333,7 @@ mod tests {
         KitInput {
             sword_damage: 3,
             sword_level: 0,
+            petrify: false,
             armor: [
                 piece(0, armor_each),
                 piece(1, armor_each),

@@ -25,6 +25,7 @@ use sqlx::{Postgres, Row, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::ActionSpeedBonus;
 use crate::manual_mining_combat::SOULBIND_RUNE_KEY;
 use crate::{
     ArmorPieceState, EquipmentTier, ExpeditionCombatError, KillRewardTotals, KitInput,
@@ -235,8 +236,15 @@ pub async fn commit_manual_mining_request_v1(
     let kit = preflight_equipment(&mut tx, player_id, combat_enabled).await?;
     let roll_range = kit.roll_range;
 
+    let gold_pickaxe = kit.pickaxe_tier == EquipmentTier::Gold;
+    let speed = if gold_pickaxe {
+        // Gold Pickaxe: +10% mining action speed.
+        vec![ActionSpeedBonus::new(1, 10).map_err(|_| ManualMiningError::ActionSpeed)?]
+    } else {
+        Vec::new()
+    };
     let cooldown =
-        manual_mine_fish_cooldown_policy(&[]).map_err(|_| ManualMiningError::ActionSpeed)?;
+        manual_mine_fish_cooldown_policy(&speed).map_err(|_| ManualMiningError::ActionSpeed)?;
     enforce_and_arm_manual_action_cooldown(
         &mut tx,
         operation_id,
@@ -270,7 +278,18 @@ pub async fn commit_manual_mining_request_v1(
     if rows.is_empty() {
         return Err(ManualMiningError::NoEligibleResource);
     }
-    let weights: Vec<u64> = rows.iter().map(|row| row.weight).collect();
+    // Gold Pickaxe: +20% relative rare-find weight (PROPOSED: gems and Ancient Debris).
+    let weights: Vec<u64> = rows
+        .iter()
+        .map(|row| {
+            if !gold_pickaxe {
+                return row.weight;
+            }
+            let rare = row.content_key.starts_with("resource.gem.")
+                || row.content_key == "resource.ancient_debris";
+            row.weight.saturating_mul(if rare { 6 } else { 5 })
+        })
+        .collect();
     let mut totals: std::collections::BTreeMap<&'static str, i64> =
         std::collections::BTreeMap::new();
     for roll in 0..roll_count {
@@ -309,7 +328,7 @@ pub async fn commit_manual_mining_request_v1(
         combat
             .encounters
             .iter()
-            .map(|encounter| i64::from(encounter.turns))
+            .map(|encounter| i64::from(encounter.turns) + i64::from(encounter.bonus_hits))
             .sum()
     });
     kit.persist_tool_wear(&mut tx, sword_turns).await?;
@@ -585,13 +604,14 @@ fn upgraded_roll(base: u8, level: u64) -> Result<u8, ManualMiningError> {
 
 /// Equipment facts the expedition needs, captured while the slots are locked.
 /// Ordinary tiers composed by this slice: `(tier, Pickaxe rolls, Sword damage)`. Gold side-grade
-/// effects and enchants are not composed yet and fail closed.
+/// effects are composed below; enchants are not composed yet and fail closed.
 fn ordinary_tool_stats(tier: &str) -> Option<(EquipmentTier, (u8, u8), u32)> {
     use EquipmentTier as T;
     Some(match tier {
         "WOOD" => (T::Wood, (1, 5), 3),
         "STONE" => (T::Stone, (2, 6), 4),
         "COPPER" => (T::Copper, (4, 8), 5),
+        "GOLD" => (T::Gold, (12, 18), 8),
         "IRON" => (T::Iron, (6, 10), 7),
         "DIAMOND" => (T::Diamond, (9, 14), 10),
         "OBSIDIAN" => (T::Obsidian, (12, 18), 14),
@@ -609,6 +629,7 @@ struct ExpeditionKit {
     roll_range: (u8, u8),
     sword_damage: u32,
     sword_level: u64,
+    petrify: bool,
     armor: [Option<(Uuid, ArmorPieceState)>; 4],
 }
 
@@ -639,6 +660,7 @@ impl ExpeditionKit {
         KitInput {
             sword_damage: self.sword_damage,
             sword_level: self.sword_level,
+            petrify: self.petrify,
             armor: self.armor.map(|piece| piece.map(|(_, state)| state)),
         }
     }
@@ -708,6 +730,7 @@ async fn preflight_equipment(
     let mut worn_sword = None;
     let mut sword_damage = None;
     let mut sword_level = 0;
+    let mut petrify = false;
     let mut rod = false;
     let mut armor: [Option<(Uuid, ArmorPieceState)>; 4] = [None; 4];
     let mut armor_seen = false;
@@ -768,7 +791,8 @@ async fn preflight_equipment(
                 if is_broken && !unbreakable {
                     return Err(ManualMiningError::BrokenEquipment("Sword"));
                 }
-                if let Some((_, _, damage)) = ordinary {
+                if let Some((tier, _, damage)) = ordinary {
+                    petrify = tier == EquipmentTier::Gold;
                     worn_sword = Some(row.try_get("id")?);
                     sword_level = tool_level.unwrap_or(0);
                     sword_damage = Some(upgraded_stat(damage, sword_level)?);
@@ -834,6 +858,7 @@ async fn preflight_equipment(
         roll_range,
         sword_damage,
         sword_level,
+        petrify,
         armor,
     })
 }

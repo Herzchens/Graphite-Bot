@@ -3866,3 +3866,7 @@ Evidence: spec §18 fixes the package and restricts the Rune to the endgame rare
 ## SoulBound top-up composition (frozen 60%; PROPOSED confirmation)
 
 Evidence: spec §18 charges 60% of any positive appraisal delta atomically. `/upgrade` quotes and requires Wallet to cover cost plus top-up, but charges the top-up only on success, so a success can never be rolled back for lack of Money. A downgrade refunds nothing and a later re-advance pays again. Promotion charges it with the confirmation; `/enchant` requires the exact amount as an extra argument.
+
+## Gold Pickaxe and Gold Sword in manual Mining (frozen values; PROPOSED readings)
+
+Evidence: spec fixes the 12-18 roll range, C3 cap, +10% action speed, +20% relative rare-find weight and 8% non-recursive Petrify. PROPOSED: rare-find means gem rows and Ancient Debris; Petrify is an immediate second strike on a surviving target (equivalent to immobilize plus one bonus hit). Gold Rod bonuses are still not composed. Not smoke-tested on real Discord.
