@@ -18,7 +18,7 @@ use graphite_services::{
     AutomationPurchase, ClanAction, ClanJoinMode, EquipmentSlot, EquipmentTier, FishingArea,
     Machine, ManualFishingCastSummaryOutcomeV1, ManualFishingCastSummaryV1,
     OrdinarySoulBindUnbindPreflightError, QuestBoard, RepairAction, SmeltAction, SmeltFuelKind,
-    SoulBindUnbindLifecycleError, SoulBindUnbindService, TradeAction,
+    SoulBindUnbindLifecycleError, SoulBindUnbindService, TradeAction, UpgradeAttemptAction,
 };
 use graphite_services::{
     ManualMiningReceiptV1, MiningDepth, commit_manual_mining_request_v1, commit_pay_request_v1,
@@ -111,6 +111,8 @@ enum CommandPayload {
     Enchant(Option<(uuid::Uuid, uuid::Uuid)>),
     /// `None` means the smelt arguments were malformed.
     Smelt(Option<SmeltAction>),
+    /// `None` means the upgrade arguments were malformed.
+    Upgrade(Option<UpgradeAttemptAction>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -202,7 +204,7 @@ impl App {
     async fn execute(&self, request: CommandRequest) -> Reply {
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher (upgrades only), /clan, /forge, /repair, /smelt, /enchant (rods), /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
+                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher (upgrades only), /clan, /forge, /repair, /smelt, /upgrade, /enchant (rods), /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -266,6 +268,14 @@ impl App {
                     request.discord_user_id,
                     request.external_request_key,
                     machine,
+                    request.payload,
+                )
+                .await
+            }
+            CommandId::Upgrade => {
+                self.upgrade_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
                     request.payload,
                 )
                 .await
@@ -1127,6 +1137,50 @@ impl App {
         }
     }
 
+    async fn upgrade_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        payload: CommandPayload,
+    ) -> Reply {
+        let CommandPayload::Upgrade(Some(action)) = payload else {
+            return Reply::private(UPGRADE_USAGE);
+        };
+        let tx = match self.store.pool().begin().await {
+            Ok(tx) => tx,
+            Err(error) => {
+                error!(%error, "failed to begin the upgrade transaction");
+                return Reply::private("Upgrading is unavailable right now.");
+            }
+        };
+        match graphite_services::commit_upgrade_attempt_request_v1(
+            tx,
+            discord_user_id,
+            &external_request_key,
+            action,
+        )
+        .await
+        {
+            Ok(receipt) => Reply::private(format!(
+                "Upgrade to +{} {}. The item is now +{}. Spent {} Money.",
+                receipt.target_level,
+                if receipt.succeeded {
+                    "succeeded"
+                } else if receipt.downgraded {
+                    "failed and lost one level"
+                } else {
+                    "failed"
+                },
+                receipt.new_level,
+                receipt.money_spent
+            )),
+            Err(error) => {
+                warn!(%error, "upgrade request rejected");
+                Reply::private(format!("Upgrade: {error}"))
+            }
+        }
+    }
+
     async fn clan_reply(
         &self,
         discord_user_id: u64,
@@ -1706,6 +1760,24 @@ fn render_stats(stats: &graphite_services::PlayerStats) -> String {
 }
 
 const AUTOMATION_USAGE: &str = "Usage: `g am` / `g af`, `unlock [confirm <price>]`, `up <trait> [levels|all] [confirm <price>]`.";
+
+const UPGRADE_USAGE: &str =
+    "Usage: `g upgrade <item id>` for a quote, then `g upgrade <item id> <target> <money>`.";
+
+fn parse_upgrade_request(args: &str) -> Option<UpgradeAttemptAction> {
+    let tokens = args.split_ascii_whitespace().collect::<Vec<_>>();
+    let (item, target, money) = match tokens.as_slice() {
+        // Zeros never match a real quote, so this form only asks for one.
+        [item] => (item, 0, 0),
+        [item, target, money] => (item, target.parse().ok()?, money.parse().ok()?),
+        _ => return None,
+    };
+    Some(UpgradeAttemptAction {
+        item_id: item.parse().ok()?,
+        confirmed_target_level: target,
+        confirmed_money_cost: money,
+    })
+}
 
 const SMELT_USAGE: &str =
     "Usage: `g smelt <ore item key> <quantity> <coal|wood>`, `g smelt claim` or `g smelt stop`.";
@@ -2558,6 +2630,13 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
             };
             CommandPayload::Automation(parse_automation_request(&args))
         }
+        CommandId::Upgrade => {
+            let request = options.iter().find_map(|option| match &option.value {
+                CommandDataOptionValue::String(value) => Some(value.as_str()),
+                _ => None,
+            });
+            CommandPayload::Upgrade(parse_upgrade_request(request.unwrap_or_default()))
+        }
         CommandId::Smelt => {
             let request = options.iter().find_map(|option| match &option.value {
                 CommandDataOptionValue::String(value) => Some(value.as_str()),
@@ -2750,6 +2829,7 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
         CommandId::Repair => CommandPayload::Repair(parse_repair_request(args)),
         CommandId::Enchant => CommandPayload::Enchant(parse_enchant_request(args)),
         CommandId::Smelt => CommandPayload::Smelt(parse_smelt_request(args)),
+        CommandId::Upgrade => CommandPayload::Upgrade(parse_upgrade_request(args)),
         CommandId::AutoMiner | CommandId::AutoFisher => {
             CommandPayload::Automation(parse_automation_request(args))
         }
@@ -2946,6 +3026,16 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                     CommandOptionType::String,
                     "request",
                     "`<ore key> <quantity> <coal|wood>`, `claim` or `stop`",
+                )
+                .required(true),
+            ),
+        CreateCommand::new("upgrade")
+            .description("Attempt +N on a Sword or Pickaxe")
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "request",
+                    "`<item id>` for a quote, then `<item id> <target> <money>`",
                 )
                 .required(true),
             ),
