@@ -2,7 +2,7 @@
 
 This file is an evidence-based snapshot of what the repository currently implements. It is **not** gameplay/design authority. When this file conflicts with a newer explicit owner correction, the newest normative Master Spec, `docs/PLAN_DEVIATIONS.md`, or executable repository/schema/test evidence, follow the authority order in `AGENTS.md`.
 
-Status sync baseline: runtime/code state through the manual-Fishing RNG-context slice based on `main` at `431821df79132179c79a3d1b690f856a8c3396cf` (`feat(progression): add composable Account XP settlement (#137)`).
+Status sync baseline: phase rows 10-13 and the command list reflect `main` at `a96b1e4` (#260). Other sections are updated by their owning slices.
 
 ## Build-order status
 
@@ -17,10 +17,10 @@ Status sync baseline: runtime/code state through the manual-Fishing RNG-context 
 | 7 | Fishing | **In progress, with substantial terminal lifecycle coverage.** Request-key operations, authoritative preflight/RNG, bait settlement, Fish/non-Fish/Finished-Book delivery, progression, Rod consequences, typed operation receipts and transactional terminal audit/outbox exist for the explicitly supported narrow routes. A service-owned terminal router now selects those routes from locked Rod/enchant/bait state instead of caller choice. every modifier loadout of an ordinary non-Gold Rod (Strengthen, Sharp Hook, Treasure I-X, Unbreaking I-X, Lure I-X, Luck of the Sea I-X, Multicatch, Multi Treasure, Bait Rack, Sturdy/School/Treasure/Rare/Quality Bait, manual Mending I) now commits through one composed pipeline with PROPOSED composition formulas (see `PLAN_DEVIATIONS.md`). Plain Luck, Gold Rods, automation Mending and shared modifier-cap composition remain fail-closed. `/fish [area]` (also `g fish`) is now exposed by owner instruction; it only reaches the supported terminal router, so unsupported loadouts are rejected before any mutation. |
 | 8 | Mining / depletion | **In progress.** Policy kernels (depth, cost, natural rolls, AEXP, durability, Nuke/Trench) plus geological pressure arithmetic, pressure-weighted natural rows and the per-account x zone pressure table with transactional recovery/disturbance. `commit_manual_mining_request_v1` commits Starter-gear expeditions from Surface to Obsidian Chasm (operating cost, encounters, kill rewards, true death settlement, one net ledger leg, replay); Nether depths and ordinary gear fail closed; `/mine [depth]` and `g mine <depth>` select Surface through Obsidian Chasm (Nether names are accepted and answered with the locked error); not smoke-tested on real Discord. |
 | 9 | Combat / monsters / death protection | **Started (policy kernels only).** Armor damage allocator, armor Unbreaking accumulator, true-death/Guardian/Totem formulas, encounter pools, mob stat/reward tables and Money formula. A pure replayable encounter engine (turn guard, Poison/Burn/Wither, Witch, Creeper) and survival resolver exist; per-kill rewards and the encounter engine are wired into the transactional `/mine` service (Starter gear, Overworld depths) with true-death settlement; ordinary gear/enchants, Totem and survival enchants, concrete chest item pools do not exist yet. |
-| 10 | Quest / stats / achievements / profile | Basic profile surface exists; Quest/co-op/global-objective/Guardian-AEXP policy kernels exist (pure rules); quest boards, rerolls, contracts, stats, achievements and leaderboards remain pending. |
-| 11 | Market / Trade / Pay | **In progress.** `/pay` is implemented and registered (exact gates, rolling 24h cap, cooldown, hourly limit, idempotent balanced ledger; not smoke-tested on real Discord). Market and Direct Trade remain pending. |
-| 12 | Clan | **Started (policy kernels only).** Progression cost/gain/decay, reroll costs/allocation/escalation, milestone rewards and multipliers. No membership, contribution, settlement, quests or command yet. |
-| 13 | Automation | Pending. |
+| 10 | Quest / stats / achievements / profile | **In progress.** `/quests` (personal Daily/Weekly boards, PROPOSED goals), `/profile` statistics and the global `/leaderboard` with opt-out are live. Rare reward pools, co-op/global objectives, contracts, per-guild boards and Achievements remain pending. Not smoke-tested on real Discord. |
+| 11 | Market / Trade / Pay | **In progress.** `/pay`, `/market` (stackable registry resources) and `/trade` (Money and stackable resources with escrow) are live. Unique items and Catch Bag lots are not tradeable; whether Market/Trade Money counts toward the `/pay` 24h cap is an open owner decision. Not smoke-tested on real Discord. |
+| 12 | Clan | **In progress.** `/clan` membership lifecycle and weekly progression/decay/reward settlement are live. Clan quests, rerolls, votes, crates, top-contributor extras, chat contribution and rename remain pending. Not smoke-tested on real Discord. |
+| 13 | Automation | **Started.** `/autominer` and `/autofisher` unlock and track upgrades are live. Trips, tool slot, fuel, bait, storage and collection remain pending. Not smoke-tested on real Discord. |
 | 14 | Events / modifier registry | **Started (policy kernel only).** Canonical caps, applicability matrix, snapshot semantics and capped same-axis combination. No event scheduler, downtime clock or persistence, and existing Fishing/Mining bonus code is not yet routed through it. |
 | 15 | Anti-cheat / CAPTCHA | **Started (policy kernel only).** Enforcement ladder rules, detector lifecycle, challenge-token binding and verdict presentation. No risk engine, CAPTCHA, sanctions storage or embed yet. |
 | 16 | Dedicated design-gated systems | Not active implementation work until their design gate is cleared. Casino and Warden are currently Deferred by explicit owner correction; Deferred systems do not block non-deferred implementation work. |
@@ -40,14 +40,26 @@ The executable currently registers:
 - `/catchbag`
 - `/locker`
 - `/equipment`
+- `/fish`
+- `/pay`
+- `/clan`
+- `/trade`
+- `/market`
+- `/leaderboard`
+- `/quests`
+- `/buy`
+- `/sell`
+- `/mine`
 - `/equip`
 - `/unequip`
 - `/item`
+- `/autominer`
+- `/autofisher`
 - `/unbind`
 
 Text commands use the existing `g`, `graphite`, or bot-mention prefixes. SoulBind removal also accepts the canonical text token `unbind` and alias `ub`.
 
-A feature/policy helper existing in a crate does **not** make its gameplay command live. In particular, `/bind`, `/enchant`, live +N attempts, Slot Orb application, `/forge`, `/repair`, `/smelt`, `/fish`, `/mine`, combat, Market/Trade/Pay, Clan, and Automation are not registered as completed gameplay lifecycles.
+A feature/policy helper existing in a crate does **not** make its gameplay command live. In particular, `/bind`, `/enchant`, live +N attempts, Slot Orb application, `/forge`, `/repair` and `/smelt` are not registered. Registered commands cover only the scope described in the phase table above, and none has been smoke-tested on real Discord.
 
 ## Phase 6: current authoritative implementation
 
