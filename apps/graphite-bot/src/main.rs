@@ -17,7 +17,7 @@ use graphite_items::{ItemError, ItemService, ItemView};
 use graphite_services::{
     AutomationPurchase, ClanAction, ClanJoinMode, EquipmentSlot, EquipmentTier, FishingArea,
     Machine, ManualFishingCastSummaryOutcomeV1, ManualFishingCastSummaryV1,
-    OrdinarySoulBindUnbindPreflightError, QuestBoard, SoulBindUnbindLifecycleError,
+    OrdinarySoulBindUnbindPreflightError, QuestBoard, RepairAction, SoulBindUnbindLifecycleError,
     SoulBindUnbindService, TradeAction,
 };
 use graphite_services::{
@@ -105,6 +105,8 @@ enum CommandPayload {
     Clan(Option<ClanRequest>),
     /// `None` means the forge arguments were malformed.
     Forge(Option<ForgeRequest>),
+    /// `None` means the repair arguments were malformed.
+    Repair(Option<RepairAction>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -196,7 +198,7 @@ impl App {
     async fn execute(&self, request: CommandRequest) -> Reply {
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher (upgrades only), /clan, /forge, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
+                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher (upgrades only), /clan, /forge, /repair, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -260,6 +262,14 @@ impl App {
                     request.discord_user_id,
                     request.external_request_key,
                     machine,
+                    request.payload,
+                )
+                .await
+            }
+            CommandId::Repair => {
+                self.repair_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
                     request.payload,
                 )
                 .await
@@ -968,6 +978,54 @@ impl App {
         }
     }
 
+    async fn repair_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        payload: CommandPayload,
+    ) -> Reply {
+        let CommandPayload::Repair(Some(action)) = payload else {
+            return Reply::private(REPAIR_USAGE);
+        };
+        let tx = match self.store.pool().begin().await {
+            Ok(tx) => tx,
+            Err(error) => {
+                error!(%error, "failed to begin the repair transaction");
+                return Reply::private("Repair is unavailable right now.");
+            }
+        };
+        match graphite_services::commit_repair_request_v1(
+            tx,
+            discord_user_id,
+            &external_request_key,
+            action,
+        )
+        .await
+        {
+            Ok(receipt) => Reply::private(match (action, receipt.ready_at_unix) {
+                (_, Some(ready)) => {
+                    format!("Repair started. Ready <t:{ready}:R>; then use `repair claim`.")
+                }
+                (RepairAction::Cancel { .. }, None) => format!(
+                    "Repair cancelled; {} material returned.",
+                    receipt.refunded_units
+                ),
+                _ => format!(
+                    "Repaired {} item(s), back in the Tool Locker.",
+                    receipt.item_ids.len()
+                ),
+            }),
+            // A preview confirms cost 0, which never matches, so nothing is committed.
+            Err(error @ graphite_services::RepairError::Quote { .. }) => {
+                Reply::private(error.to_string())
+            }
+            Err(error) => {
+                warn!(%error, "repair request rejected");
+                Reply::private(format!("Repair failed: {error}"))
+            }
+        }
+    }
+
     async fn clan_reply(
         &self,
         discord_user_id: u64,
@@ -1547,6 +1605,29 @@ fn render_stats(stats: &graphite_services::PlayerStats) -> String {
 }
 
 const AUTOMATION_USAGE: &str = "Usage: `g am` / `g af`, `unlock [confirm <price>]`, `up <trait> [levels|all] [confirm <price>]`.";
+
+const REPAIR_USAGE: &str = "Usage: `g repair <item id> [confirm <cost>]`, `g repair claim` or `g repair cancel <item id>`.";
+
+fn parse_repair_request(args: &str) -> Option<RepairAction> {
+    let words: Vec<&str> = args.split_ascii_whitespace().collect();
+    match words.as_slice() {
+        [claim] if claim.eq_ignore_ascii_case("claim") => Some(RepairAction::Claim),
+        [cancel, id] if cancel.eq_ignore_ascii_case("cancel") => Some(RepairAction::Cancel {
+            item_id: id.parse().ok()?,
+        }),
+        [id] => Some(RepairAction::Start {
+            item_id: id.parse().ok()?,
+            confirmed_money_cost: 0,
+        }),
+        [id, confirm, cost] if confirm.eq_ignore_ascii_case("confirm") => {
+            Some(RepairAction::Start {
+                item_id: id.parse().ok()?,
+                confirmed_money_cost: cost.parse().ok().filter(|cost| *cost > 0)?,
+            })
+        }
+        _ => None,
+    }
+}
 
 const FORGE_USAGE: &str = "Usage: `g forge <wood|stone|copper|gold|iron|diamond|obsidian> <pickaxe|sword|rod|helmet|chest|legs|boots> [confirm <cost>]` or `g forge claim`.";
 
@@ -2342,6 +2423,13 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
             };
             CommandPayload::Automation(parse_automation_request(&args))
         }
+        CommandId::Repair => {
+            let request = options.iter().find_map(|option| match &option.value {
+                CommandDataOptionValue::String(value) => Some(value.as_str()),
+                _ => None,
+            });
+            CommandPayload::Repair(parse_repair_request(request.unwrap_or_default()))
+        }
         CommandId::Forge => {
             let request = options.iter().find_map(|option| match &option.value {
                 CommandDataOptionValue::String(value) => Some(value.as_str()),
@@ -2510,6 +2598,7 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
         CommandId::Trade => CommandPayload::Trade(parse_trade_request(args)),
         CommandId::Clan => CommandPayload::Clan(parse_clan_request(args)),
         CommandId::Forge => CommandPayload::Forge(parse_forge_request(args)),
+        CommandId::Repair => CommandPayload::Repair(parse_repair_request(args)),
         CommandId::AutoMiner | CommandId::AutoFisher => {
             CommandPayload::Automation(parse_automation_request(args))
         }
@@ -2676,6 +2765,16 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                     CommandOptionType::String,
                     "request",
                     "`copper rod`, `copper rod confirm <cost>` or `claim`",
+                )
+                .required(true),
+            ),
+        CreateCommand::new("repair")
+            .description("Repair unequipped equipment, claim or cancel")
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "request",
+                    "`<item id>`, `<item id> confirm <cost>`, `claim` or `cancel <item id>`",
                 )
                 .required(true),
             ),

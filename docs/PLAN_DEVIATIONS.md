@@ -3838,3 +3838,7 @@ Evidence: spec §41 and Appendix fix recipes, fees, Activity EXP, durations and 
 ## Ordinary gear in manual Mining (frozen stats; PROPOSED wear)
 
 Evidence: spec equipment tables fix Pickaxe rolls, Sword damage and durability; capability gating already existed. Unenchanted +0 ordinary Pickaxes, Swords and armor are now accepted; Gold tools, enchanted and +N gear still fail closed. PROPOSED wear: one Pickaxe durability per expedition and one Sword durability per combat turn (the spec does not define the Sword event). Fixes a confirmed §77.15 defect reproduced by a failing test: true death left equipped ordinary tools intact (reachable for Rods once `/forge` shipped). Equipped ordinary tools are now destroyed; ordinary armor and SoulBound items return to the Tool Locker Broken. Repair is not live, so broken gear cannot be restored yet. Not smoke-tested on real Discord.
+
+## Live Repair (frozen costs and refund; PROPOSED duration)
+
+Evidence: the Repair kernel fixes Money, material, Gold AEXP and the 80% material refund; the specification gives no duration and the owner delegated unfrozen balancing values. PROPOSED: tier Forge time scaled by the missing durability fraction, at least one minute; only unequipped ordinary Wood-Obsidian items; the item is held as JOB_RESERVATION; no Grinding, Mosaic or Rebirth time modifiers yet. Starter Leather armor stays unrepairable until its ratio is proposed and wired. Not smoke-tested on real Discord.

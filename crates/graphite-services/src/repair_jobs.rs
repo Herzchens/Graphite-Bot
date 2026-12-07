@@ -1,0 +1,393 @@
+//! Live Repair (Spec §40): a timed full repair of one owned, unequipped ordinary item.
+//!
+//! The item leaves the Tool Locker for the job. Claiming restores full durability; cancelling returns
+//! the item unchanged with 80% of the materials and no Money or Activity EXP. The spec fixes costs
+//! and refunds but no duration, so the duration is PROPOSED: the tier's Forge time scaled by the
+//! missing durability fraction, at least one minute.
+
+use blake3::Hasher;
+use graphite_core::OperationId;
+use graphite_economy::{
+    WalletSpendError, WalletSpendRequest, apply_wallet_spend, lock_new_wallet_spend_context,
+};
+use graphite_items::{
+    StackConsumptionMutationError, StackConsumptionMutationRequest, StackDeliveryMutationError,
+    StackDeliveryMutationRequest, apply_stack_consumption_mutation, apply_stack_delivery_mutation,
+};
+use graphite_progression::{
+    ActivityXpError, ActivityXpMutationKind, ActivityXpMutationRequest, apply_activity_xp_mutation,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sqlx::{Postgres, Row, Transaction};
+use thiserror::Error;
+use uuid::Uuid;
+
+use crate::request_operation::{
+    RequestOperationError, RequestResolution, finalize_request_operation, lock_request_operation,
+};
+use crate::{
+    OrdinaryEquipmentRecraftResolverError, RepairMathError, forge_material_key,
+    lock_owned_ordinary_equipment_recraft_appraisal, preview_fresh_ordinary_forge,
+    preview_full_repair, repair_cancel_refund,
+};
+
+const POLICY_VERSION: i32 = 1;
+const SERVICE_KIND: &str = "REPAIR";
+const MINIMUM_SECONDS: i64 = 60;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RepairAction {
+    /// `confirmed_money_cost` must equal the current quote, otherwise the quote is returned as an error.
+    Start {
+        item_id: Uuid,
+        confirmed_money_cost: i64,
+    },
+    Claim,
+    Cancel {
+        item_id: Uuid,
+    },
+}
+
+#[derive(Debug, Error)]
+pub enum RepairError {
+    #[error(
+        "repair costs {money} Money, {activity_xp} AEXP and {units} x {material}; confirm with {money}"
+    )]
+    Quote {
+        money: i64,
+        activity_xp: i64,
+        units: i64,
+        material: &'static str,
+    },
+    #[error("unequip the item into the Tool Locker first; Starter gear cannot be repaired here")]
+    ItemUnavailable,
+    #[error("no finished repair to claim")]
+    NothingReady,
+    #[error("that item has no running repair")]
+    NoSuchJob,
+    #[error("Discord snowflake is outside the signed database range")]
+    SnowflakeOutOfRange,
+    #[error(transparent)]
+    Appraisal(#[from] OrdinaryEquipmentRecraftResolverError),
+    #[error(transparent)]
+    Math(#[from] RepairMathError),
+    #[error(transparent)]
+    Operation(#[from] RequestOperationError),
+    #[error(transparent)]
+    Wallet(#[from] WalletSpendError),
+    #[error(transparent)]
+    ActivityXp(#[from] ActivityXpError),
+    #[error(transparent)]
+    Material(#[from] StackConsumptionMutationError),
+    #[error(transparent)]
+    Refund(#[from] StackDeliveryMutationError),
+    #[error("serialization failed: {0}")]
+    Serde(#[from] serde_json::Error),
+    #[error("database error: {0}")]
+    Database(Box<sqlx::Error>),
+}
+
+impl From<sqlx::Error> for RepairError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(Box::new(error))
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct RepairReceiptV1 {
+    pub operation_id: Uuid,
+    pub player_id: Uuid,
+    /// Items started, claimed or cancelled.
+    pub item_ids: Vec<Uuid>,
+    /// Set when a repair was started.
+    pub ready_at_unix: Option<i64>,
+    /// Materials returned by a cancellation.
+    pub refunded_units: i64,
+}
+
+pub async fn commit_repair_request_v1(
+    mut tx: Transaction<'_, Postgres>,
+    discord_user_id: u64,
+    external_request_key: &str,
+    action: RepairAction,
+) -> Result<RepairReceiptV1, RepairError> {
+    let actor = i64::try_from(discord_user_id).map_err(|_| RepairError::SnowflakeOutOfRange)?;
+    let mut hasher = Hasher::new();
+    hasher.update(b"graphite:repair:v1");
+    match action {
+        RepairAction::Start { item_id, .. } => hasher.update(b"start").update(item_id.as_bytes()),
+        RepairAction::Claim => hasher.update(b"claim"),
+        RepairAction::Cancel { item_id } => hasher.update(b"cancel").update(item_id.as_bytes()),
+    };
+    let (operation_id, player_id) = match lock_request_operation::<RepairReceiptV1>(
+        &mut tx,
+        actor,
+        external_request_key,
+        "REPAIR",
+        POLICY_VERSION,
+        hasher.finalize().as_bytes(),
+    )
+    .await?
+    {
+        RequestResolution::Replay(receipt) => {
+            tx.commit().await?;
+            return Ok(receipt);
+        }
+        RequestResolution::Pending {
+            operation_id,
+            player_id,
+        } => (operation_id, player_id),
+    };
+    let mut receipt = RepairReceiptV1 {
+        operation_id,
+        player_id,
+        item_ids: Vec::new(),
+        ready_at_unix: None,
+        refunded_units: 0,
+    };
+    match action {
+        RepairAction::Start {
+            item_id,
+            confirmed_money_cost,
+        } => {
+            receipt.ready_at_unix = Some(
+                start(
+                    &mut tx,
+                    operation_id,
+                    player_id,
+                    item_id,
+                    confirmed_money_cost,
+                )
+                .await?,
+            );
+            receipt.item_ids.push(item_id);
+        }
+        RepairAction::Claim => receipt.item_ids = claim(&mut tx, player_id).await?,
+        RepairAction::Cancel { item_id } => {
+            receipt.refunded_units = cancel(&mut tx, operation_id, player_id, item_id).await?;
+            receipt.item_ids.push(item_id);
+        }
+    }
+    finalize_request_operation(
+        &mut tx,
+        operation_id,
+        player_id,
+        "repair.changed",
+        &serde_json::to_value(&receipt)?,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(receipt)
+}
+
+async fn start(
+    tx: &mut Transaction<'_, Postgres>,
+    operation_id: Uuid,
+    player_id: Uuid,
+    item_id: Uuid,
+    confirmed_money_cost: i64,
+) -> Result<i64, RepairError> {
+    // Lock order: operation -> balance -> progression -> items.
+    lock_new_wallet_spend_context(tx, operation_id, player_id).await?;
+    sqlx::query("SELECT 1 FROM player_progression WHERE player_id = $1 FOR UPDATE")
+        .bind(player_id)
+        .execute(&mut **tx)
+        .await?;
+    let item = sqlx::query(
+        "SELECT current_durability, max_durability FROM item_instances \
+          WHERE id = $1 AND owner_player_id = $2 AND location = 'TOOL_LOCKER' \
+            AND is_repairable AND NOT is_starter FOR UPDATE",
+    )
+    .bind(item_id)
+    .bind(player_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(RepairError::ItemUnavailable)?;
+    let (Some(current), Some(maximum)) = (
+        item.try_get::<Option<i64>, _>("current_durability")?,
+        item.try_get::<Option<i64>, _>("max_durability")?,
+    ) else {
+        return Err(RepairError::ItemUnavailable);
+    };
+    let appraisal = lock_owned_ordinary_equipment_recraft_appraisal(tx, player_id, item_id).await?;
+    let quote = preview_full_repair(
+        appraisal.tier,
+        appraisal.slot,
+        current,
+        maximum,
+        appraisal.recraft_appraisal,
+    )?;
+    let material = forge_material_key(quote.material).ok_or(RepairError::ItemUnavailable)?;
+    if confirmed_money_cost != quote.money_cost {
+        return Err(RepairError::Quote {
+            money: quote.money_cost,
+            activity_xp: quote.activity_xp_cost,
+            units: quote.material_units,
+            material,
+        });
+    }
+    // Tiers without a fresh Forge recipe have no duration basis and fail closed.
+    let forge_seconds = preview_fresh_ordinary_forge(appraisal.tier, crate::EquipmentSlot::Sword)
+        .map_err(|_| RepairError::ItemUnavailable)?
+        .duration_seconds;
+    let seconds =
+        ((forge_seconds * quote.missing_durability + maximum - 1) / maximum).max(MINIMUM_SECONDS);
+    let provenance = json!({"item_id": item_id});
+    apply_wallet_spend(
+        tx,
+        &WalletSpendRequest {
+            operation_id,
+            player_id,
+            amount: quote.money_cost,
+            source: "REPAIR".to_owned(),
+            provenance: provenance.clone(),
+        },
+    )
+    .await?;
+    if quote.activity_xp_cost > 0 {
+        apply_activity_xp_mutation(
+            tx,
+            &ActivityXpMutationRequest {
+                operation_id,
+                player_id,
+                mutation_key: "repair:aexp".to_owned(),
+                kind: ActivityXpMutationKind::Spend,
+                amount: quote.activity_xp_cost,
+                source: "REPAIR".to_owned(),
+                provenance: provenance.clone(),
+            },
+        )
+        .await?;
+    }
+    apply_stack_consumption_mutation(
+        tx,
+        &StackConsumptionMutationRequest {
+            operation_id,
+            player_id,
+            mutation_key: "repair:material".to_owned(),
+            definition_key: material.to_owned(),
+            definition_version: 1,
+            quantity: quote.material_units,
+            source: "REPAIR".to_owned(),
+            provenance,
+        },
+    )
+    .await?;
+    sqlx::query("UPDATE item_instances SET location = 'JOB_RESERVATION' WHERE id = $1")
+        .bind(item_id)
+        .execute(&mut **tx)
+        .await?;
+    let job_id = OperationId::new().as_uuid();
+    sqlx::query(
+        "INSERT INTO service_jobs (id, operation_id, player_id, service_kind, policy_version, state) \
+         VALUES ($1, $2, $3, $4, $5, 'RUNNING')",
+    )
+    .bind(job_id)
+    .bind(operation_id)
+    .bind(player_id)
+    .bind(SERVICE_KIND)
+    .bind(POLICY_VERSION)
+    .execute(&mut **tx)
+    .await?;
+    Ok(sqlx::query_scalar(
+        "INSERT INTO repair_jobs (job_id, item_instance_id, material_key, material_units, ready_at) \
+         VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5)) \
+         RETURNING EXTRACT(EPOCH FROM ready_at)::BIGINT",
+    )
+    .bind(job_id)
+    .bind(item_id)
+    .bind(material)
+    .bind(quote.material_units)
+    .bind(seconds as f64)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
+async fn claim(
+    tx: &mut Transaction<'_, Postgres>,
+    player_id: Uuid,
+) -> Result<Vec<Uuid>, RepairError> {
+    // A concurrent claim or cancel blocks here, then no longer sees the finished rows.
+    let jobs: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT j.id, r.item_instance_id FROM service_jobs j JOIN repair_jobs r ON r.job_id = j.id \
+          WHERE j.player_id = $1 AND j.service_kind = $2 AND j.state = 'RUNNING' AND r.ready_at <= now() \
+          ORDER BY j.id FOR UPDATE OF j",
+    )
+    .bind(player_id)
+    .bind(SERVICE_KIND)
+    .fetch_all(&mut **tx)
+    .await?;
+    if jobs.is_empty() {
+        return Err(RepairError::NothingReady);
+    }
+    let mut items = Vec::with_capacity(jobs.len());
+    for (job_id, item_id) in jobs {
+        sqlx::query(
+            "UPDATE item_instances SET location = 'TOOL_LOCKER', current_durability = max_durability, \
+             is_broken = FALSE WHERE id = $1 AND location = 'JOB_RESERVATION'",
+        )
+        .bind(item_id)
+        .execute(&mut **tx)
+        .await?;
+        close_job(tx, job_id, "COMPLETED").await?;
+        items.push(item_id);
+    }
+    Ok(items)
+}
+
+async fn cancel(
+    tx: &mut Transaction<'_, Postgres>,
+    operation_id: Uuid,
+    player_id: Uuid,
+    item_id: Uuid,
+) -> Result<i64, RepairError> {
+    let job: Option<(Uuid, String, i64)> = sqlx::query_as(
+        "SELECT j.id, r.material_key, r.material_units FROM service_jobs j \
+           JOIN repair_jobs r ON r.job_id = j.id \
+          WHERE j.player_id = $1 AND j.service_kind = $2 AND j.state = 'RUNNING' \
+            AND r.item_instance_id = $3 FOR UPDATE OF j",
+    )
+    .bind(player_id)
+    .bind(SERVICE_KIND)
+    .bind(item_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let (job_id, material, units) = job.ok_or(RepairError::NoSuchJob)?;
+    let refund = repair_cancel_refund(units)?.material_units;
+    if refund > 0 {
+        apply_stack_delivery_mutation(
+            tx,
+            &StackDeliveryMutationRequest {
+                operation_id,
+                player_id,
+                mutation_key: "repair:refund".to_owned(),
+                definition_key: material,
+                definition_version: 1,
+                quantity: refund,
+                source: "REPAIR_CANCEL".to_owned(),
+                provenance: json!({"item_id": item_id}),
+            },
+        )
+        .await?;
+    }
+    sqlx::query("UPDATE item_instances SET location = 'TOOL_LOCKER' WHERE id = $1 AND location = 'JOB_RESERVATION'")
+        .bind(item_id)
+        .execute(&mut **tx)
+        .await?;
+    close_job(tx, job_id, "CANCELLED").await?;
+    Ok(refund)
+}
+
+async fn close_job(
+    tx: &mut Transaction<'_, Postgres>,
+    job_id: Uuid,
+    state: &str,
+) -> Result<(), RepairError> {
+    sqlx::query("UPDATE service_jobs SET state = $2, updated_at = now() WHERE id = $1")
+        .bind(job_id)
+        .bind(state)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}

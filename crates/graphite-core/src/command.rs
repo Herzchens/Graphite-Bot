@@ -28,12 +28,15 @@ pub enum CommandId {
     AutoFisher,
     Clan,
     Forge,
+    Repair,
 }
 
 impl CommandId {
     #[must_use]
     pub fn from_token(token: &str) -> Option<Self> {
-        if token.eq_ignore_ascii_case("forge") {
+        if token.eq_ignore_ascii_case("repair") {
+            Some(Self::Repair)
+        } else if token.eq_ignore_ascii_case("forge") {
             Some(Self::Forge)
         } else if token.eq_ignore_ascii_case("help") || token.eq_ignore_ascii_case("h") {
             Some(Self::Help)
