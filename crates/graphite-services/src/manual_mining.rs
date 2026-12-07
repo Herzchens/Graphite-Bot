@@ -1251,3 +1251,17 @@ mod smelt_tests {
         assert_eq!(quantity("resource.ancient_debris"), 1000);
     }
 }
+
+#[cfg(test)]
+mod enchanted_stat_tests {
+    use super::*;
+
+    #[test]
+    fn level_ten_multipliers_round_half_up() {
+        // Sharpness X: +25%; Efficiency X: +50% roll range.
+        assert_eq!(enchanted_stat(10, 10, 25, 1000), 13);
+        assert_eq!(enchanted_stat(25, 10, 25, 1000), 31);
+        assert_eq!(enchanted_stat(7, 0, 25, 1000), 7);
+        assert_eq!(enchanted_stat(9, 10, 5, 100), 14);
+    }
+}
