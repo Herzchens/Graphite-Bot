@@ -6,7 +6,7 @@
 //! against SYSTEM. No Money Reward buff, event or discount applies to NPC liquidation.
 
 use blake3::Hasher;
-use graphite_core::{OperationId, RootSeed};
+use graphite_core::OperationId;
 use graphite_items::{
     StackConsumptionMutationError, StackConsumptionMutationRequest,
     apply_stack_consumption_mutation,
@@ -14,6 +14,10 @@ use graphite_items::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{Postgres, Row, Transaction};
+
+use crate::request_operation::{
+    RequestOperationError, RequestResolution, finalize_request_operation, lock_request_operation,
+};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -50,12 +54,8 @@ pub enum NpcSaleError {
     AccountNotActive(String),
     #[error("Discord snowflake is outside the signed database range")]
     SnowflakeOutOfRange,
-    #[error("external request key was reused with different sale provenance")]
-    IdempotencyConflict,
-    #[error("stored sale operation is not a valid committed receipt")]
-    StoredOperationIntegrityMismatch,
-    #[error("stored sale operation RNG root is malformed")]
-    InvalidStoredRngRoot,
+    #[error(transparent)]
+    Operation(#[from] RequestOperationError),
     #[error("arithmetic overflow")]
     Overflow,
     #[error(transparent)]
@@ -113,17 +113,25 @@ pub async fn commit_npc_sale_request_v1(
     let content_key = content_key.as_str();
     let actor = i64::try_from(discord_user_id).map_err(|_| NpcSaleError::SnowflakeOutOfRange)?;
     let request_hash = npc_sale_request_hash_v1(content_key, quantity);
-    let (operation_id, player_id) =
-        match lock_operation(&mut tx, actor, external_request_key, &request_hash).await? {
-            Resolution::Replay(receipt) => {
-                tx.commit().await?;
-                return Ok(receipt);
-            }
-            Resolution::Pending {
-                operation_id,
-                player_id,
-            } => (operation_id, player_id),
-        };
+    let (operation_id, player_id) = match lock_request_operation::<NpcSaleReceiptV1>(
+        &mut tx,
+        actor,
+        external_request_key,
+        NPC_SALE_OPERATION_KIND,
+        NPC_SALE_OPERATION_POLICY_VERSION,
+        &request_hash,
+    )
+    .await?
+    {
+        RequestResolution::Replay(receipt) => {
+            tx.commit().await?;
+            return Ok(receipt);
+        }
+        RequestResolution::Pending {
+            operation_id,
+            player_id,
+        } => (operation_id, player_id),
+    };
 
     let unit_price: i64 = sqlx::query_scalar(
         "SELECT p.npc_buy_price FROM active_content_registry a \
@@ -227,109 +235,9 @@ pub async fn commit_npc_sale_request_v1(
         wallet_after,
     };
     let payload = serde_json::to_value(&receipt)?;
-    let updated = sqlx::query(
-        "UPDATE operations SET state = 'COMMITTED', result = $1, committed_at = clock_timestamp() \
-         WHERE id = $2 AND player_id = $3 AND state = 'PENDING'",
-    )
-    .bind(payload.clone())
-    .bind(operation_id)
-    .bind(player_id)
-    .execute(&mut *tx)
-    .await?;
-    if updated.rows_affected() != 1 {
-        return Err(NpcSaleError::StoredOperationIntegrityMismatch);
-    }
-    sqlx::query(
-        "INSERT INTO outbox_events (id, operation_id, topic, payload) VALUES ($1, $2, $3, $4) \
-         ON CONFLICT (operation_id, topic) DO NOTHING",
-    )
-    .bind(OperationId::new().as_uuid())
-    .bind(operation_id)
-    .bind(OUTBOX_TOPIC)
-    .bind(payload)
-    .execute(&mut *tx)
-    .await?;
+    finalize_request_operation(&mut tx, operation_id, player_id, OUTBOX_TOPIC, &payload).await?;
     tx.commit().await?;
     Ok(receipt)
-}
-
-enum Resolution {
-    Replay(NpcSaleReceiptV1),
-    Pending { operation_id: Uuid, player_id: Uuid },
-}
-
-async fn lock_operation(
-    tx: &mut Transaction<'_, Postgres>,
-    actor: i64,
-    key: &str,
-    request_hash: &[u8; 32],
-) -> Result<Resolution, NpcSaleError> {
-    const SELECT: &str = "SELECT id, actor_discord_user_id, player_id, kind, state, policy_version, \
-         request_hash, result FROM operations WHERE external_request_key = $1 FOR UPDATE";
-    let mut row = sqlx::query(SELECT)
-        .bind(key)
-        .fetch_optional(&mut **tx)
-        .await?;
-    if row.is_none() {
-        let player_id: Uuid = sqlx::query_scalar(
-            "SELECT id FROM players WHERE discord_user_id = $1 AND status <> 'DELETED'",
-        )
-        .bind(actor)
-        .fetch_optional(&mut **tx)
-        .await?
-        .ok_or(NpcSaleError::PlayerNotFound)?;
-        sqlx::query(
-            "INSERT INTO operations (id, external_request_key, actor_discord_user_id, player_id, \
-             kind, state, policy_version, request_hash, rng_root) \
-             VALUES ($1, $2, $3, $4, $5, 'PENDING', $6, $7, $8) ON CONFLICT (external_request_key) DO NOTHING",
-        )
-        .bind(OperationId::new().as_uuid())
-        .bind(key)
-        .bind(actor)
-        .bind(player_id)
-        .bind(NPC_SALE_OPERATION_KIND)
-        .bind(NPC_SALE_OPERATION_POLICY_VERSION)
-        .bind(request_hash.as_slice())
-        .bind(RootSeed::generate().as_bytes().as_slice())
-        .execute(&mut **tx)
-        .await?;
-        row = sqlx::query(SELECT)
-            .bind(key)
-            .fetch_optional(&mut **tx)
-            .await?;
-    }
-    let row = row.ok_or(NpcSaleError::IdempotencyConflict)?;
-    let operation_id: Uuid = row.try_get("id")?;
-    let stored_player: Option<Uuid> = row.try_get("player_id")?;
-    let stored_hash: Vec<u8> = row.try_get("request_hash")?;
-    let kind: String = row.try_get("kind")?;
-    let policy_version: i32 = row.try_get("policy_version")?;
-    let stored_actor: i64 = row.try_get("actor_discord_user_id")?;
-    if stored_actor != actor
-        || kind != NPC_SALE_OPERATION_KIND
-        || policy_version != NPC_SALE_OPERATION_POLICY_VERSION
-        || stored_hash.as_slice() != request_hash.as_slice()
-    {
-        return Err(NpcSaleError::IdempotencyConflict);
-    }
-    let player_id = stored_player.ok_or(NpcSaleError::StoredOperationIntegrityMismatch)?;
-    let state: String = row.try_get("state")?;
-    if state == "COMMITTED" {
-        let value: Option<serde_json::Value> = row.try_get("result")?;
-        let receipt: NpcSaleReceiptV1 =
-            serde_json::from_value(value.ok_or(NpcSaleError::StoredOperationIntegrityMismatch)?)?;
-        if receipt.operation_id != operation_id || receipt.player_id != player_id {
-            return Err(NpcSaleError::StoredOperationIntegrityMismatch);
-        }
-        return Ok(Resolution::Replay(receipt));
-    }
-    if state != "PENDING" {
-        return Err(NpcSaleError::StoredOperationIntegrityMismatch);
-    }
-    Ok(Resolution::Pending {
-        operation_id,
-        player_id,
-    })
 }
 
 #[cfg(test)]

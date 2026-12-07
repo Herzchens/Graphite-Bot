@@ -84,6 +84,11 @@ enum CommandPayload {
         item: String,
         quantity: Option<i64>,
     },
+    /// `quantity` `None` buys one.
+    Buy {
+        item: String,
+        quantity: Option<i64>,
+    },
 }
 
 struct CommandRequest {
@@ -118,7 +123,7 @@ impl App {
     async fn execute(&self, request: CommandRequest) -> Reply {
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /sell, /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
+                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /buy, /sell, /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -166,6 +171,14 @@ impl App {
             }
             CommandId::Fish => {
                 self.fish_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
+                    request.payload,
+                )
+                .await
+            }
+            CommandId::Buy => {
+                self.buy_reply(
                     request.discord_user_id,
                     request.external_request_key,
                     request.payload,
@@ -672,6 +685,54 @@ impl App {
             Err(error) => {
                 warn!(%error, "pay rejected");
                 Reply::private(format!("You cannot pay right now: {error}"))
+            }
+        }
+    }
+
+    async fn buy_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        payload: CommandPayload,
+    ) -> Reply {
+        let CommandPayload::Buy { item, quantity } = payload else {
+            return Reply::private("Usage: `/buy <item> [quantity]`.");
+        };
+        if item.trim().is_empty() {
+            return Reply::private("Usage: `/buy <item> [quantity]`.");
+        }
+        let tx = match self.store.pool().begin().await {
+            Ok(tx) => tx,
+            Err(error) => {
+                error!(%error, "failed to begin the Shop purchase transaction");
+                return Reply::private("Unable to buy right now.");
+            }
+        };
+        match graphite_services::commit_shop_buy_request_v1(
+            tx,
+            discord_user_id,
+            &external_request_key,
+            &item,
+            quantity.unwrap_or(1),
+        )
+        .await
+        {
+            Ok(receipt) => Reply::public(format!(
+                "Bought {} x{} at {} Money each for {} Money. Wallet: {}.{}",
+                receipt.content_key,
+                receipt.quantity,
+                receipt.unit_price,
+                receipt.total,
+                receipt.wallet_after,
+                if receipt.delivered_pending {
+                    " Your Item Bag is full: the items wait in pending delivery."
+                } else {
+                    ""
+                }
+            )),
+            Err(error) => {
+                warn!(%error, "Shop purchase rejected");
+                Reply::private(format!("You cannot buy that: {error}"))
             }
         }
     }
@@ -1201,6 +1262,18 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
             }
             CommandPayload::Pay { recipient, amount }
         }
+        CommandId::Buy => {
+            let mut item = String::new();
+            let mut quantity = None;
+            for option in options {
+                match (option.name.as_str(), &option.value) {
+                    ("item", CommandDataOptionValue::String(value)) => item.clone_from(value),
+                    ("quantity", CommandDataOptionValue::Integer(value)) => quantity = Some(*value),
+                    _ => {}
+                }
+            }
+            CommandPayload::Buy { item, quantity }
+        }
         CommandId::Sell => {
             let mut item = String::new();
             let mut quantity = None;
@@ -1260,6 +1333,10 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
         CommandId::Mine => CommandPayload::Mine(parse_mining_depth(args)),
         CommandId::Pay => parse_text_pay(args),
         CommandId::Sell => parse_text_sell(args),
+        CommandId::Buy => match parse_text_sell(args) {
+            CommandPayload::Sell { item, quantity } => CommandPayload::Buy { item, quantity },
+            other => other,
+        },
         _ => CommandPayload::None,
     }
 }
@@ -1399,6 +1476,21 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                     "Whole Money amount",
                 )
                 .required(true)
+                .min_int_value(1),
+            ),
+        CreateCommand::new("buy")
+            .description("Buy wide-stock goods from the Shop")
+            .add_option(
+                CreateCommandOption::new(CommandOptionType::String, "item", "Item name or key")
+                    .required(true),
+            )
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::Integer,
+                    "quantity",
+                    "Quantity (default 1)",
+                )
+                .required(false)
                 .min_int_value(1),
             ),
         CreateCommand::new("sell")

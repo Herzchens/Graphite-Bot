@@ -95,8 +95,10 @@ mod pay;
 mod percentage_fee;
 mod quest_policy;
 mod repair;
+mod request_operation;
 mod reservation;
 mod shadow_walker_mutation;
+mod shop_buy;
 mod slot_orb;
 mod slot_orb_resolver;
 mod smelting;
@@ -613,6 +615,7 @@ pub use repair::{
     RepairCancelRefund, RepairMaterial, RepairMathError, RepairPreview, RepairSlot, RepairTier,
     preview_full_repair, repair_cancel_refund,
 };
+pub use request_operation::RequestOperationError;
 pub use reservation::{
     ReservationRole, ServiceJobReservationError, ServiceJobReservationReceipt,
     ServiceJobReservationRequest, StackReservationRequest, reserve_service_job_stacks,
@@ -621,6 +624,10 @@ pub use shadow_walker_mutation::{
     SHADOW_WALKER_MUTATION_MAX_LEVEL, SHADOW_WALKER_MUTATION_MIN_LEVEL,
     ShadowWalkerMutationBasePolicy, ShadowWalkerMutationFailurePolicy,
     ShadowWalkerMutationPolicyError, shadow_walker_mutation_base_policy,
+};
+pub use shop_buy::{
+    SHOP_BUY_MAX_QUANTITY, SHOP_BUY_OPERATION_KIND, SHOP_BUY_OPERATION_POLICY_VERSION,
+    ShopBuyError, ShopBuyReceiptV1, commit_shop_buy_request_v1, shop_buy_request_hash_v1,
 };
 pub use slot_orb::{
     SlotOrbAttemptPreview, SlotOrbFailurePolicy, SlotOrbFamily, SlotOrbPolicy, SlotOrbPolicyError,

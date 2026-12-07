@@ -55,7 +55,10 @@ async fn npc_sale_consumes_the_stack_credits_wallet_and_replays() {
     )
     .await
     .unwrap_err();
-    assert!(matches!(conflict, NpcSaleError::IdempotencyConflict));
+    assert!(matches!(
+        conflict,
+        NpcSaleError::Operation(graphite_services::RequestOperationError::IdempotencyConflict)
+    ));
     let all = commit_npc_sale_request_v1(
         store.pool().begin().await.unwrap(),
         discord,
