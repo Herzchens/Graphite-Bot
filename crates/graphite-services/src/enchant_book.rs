@@ -1,9 +1,9 @@
-//! Live `/enchant` for Fishing Rods and armor (Protection/Unbreaking): applying a finished book is guaranteed (Spec equipment rules)
+//! Live `/enchant` for Fishing Rods, armor, Swords and Pickaxes: applying a finished book is guaranteed (Spec equipment rules)
 //! and consumes the book.
 //!
-//! Only ordinary non-Gold Rods are accepted, because Mining does not yet compose enchants and an
-//! enchanted Pickaxe, Sword or armor piece would be refused there. A SoulBound Rod pays the 60%
-//! appraisal top-up, which the player must confirm.
+//! Only ordinary non-Gold gear is accepted. Armor and tools take only the enchants Mining composes
+//! (anything else would be refused there). A SoulBound item pays the 60% appraisal top-up, which the
+//! player must confirm.
 
 use blake3::Hasher;
 use graphite_core::OperationId;
@@ -30,9 +30,7 @@ use crate::{
 pub enum EnchantBookError {
     #[error("that Enchant Book is not in your Item Bag, or it is favorite/protected")]
     BookUnavailable,
-    #[error(
-        "only ordinary non-Gold Fishing Rods, or armor with Protection or Unbreaking, can be enchanted for now"
-    )]
+    #[error("only ordinary non-Gold gear with a currently supported enchant can be enchanted")]
     TargetUnsupported,
     #[error("this SoulBound Rod owes a {money} Money top-up; add `{money}` to confirm")]
     TopUpRequired { money: i64 },
@@ -115,7 +113,7 @@ pub async fn commit_enchant_book_request_v1(
         "SELECT EXISTS(SELECT 1 FROM item_instances i \
            JOIN item_definition_versions d ON d.key = i.definition_key AND d.version = i.definition_version \
           WHERE i.id = $1 AND i.owner_player_id = $2 AND i.location IN ('TOOL_LOCKER', 'EQUIPPED') \
-            AND d.category IN ('FISHING_ROD', 'ARMOR') AND d.is_ordinary_equipment \
+            AND d.category IN ('FISHING_ROD', 'ARMOR', 'SWORD', 'PICKAXE') AND d.is_ordinary_equipment \
             AND d.data->>'tier' <> 'GOLD')",
     )
     .bind(item_id)
@@ -138,20 +136,22 @@ pub async fn commit_enchant_book_request_v1(
     let (enchant_key, stored_level) = book.ok_or(EnchantBookError::BookUnavailable)?;
     let enchant = CanonicalEnchant::from_persisted_key(&enchant_key)
         .ok_or(EnchantBookError::BookUnavailable)?;
-    // Armor accepts only the enchants Mining composes; anything else would strand the piece.
-    let armor: bool = sqlx::query_scalar(
-        "SELECT d.category = 'ARMOR' FROM item_instances i JOIN item_definition_versions d \
+    // Armor and tools accept only the enchants Mining composes; anything else would strand them.
+    let category: String = sqlx::query_scalar(
+        "SELECT d.category FROM item_instances i JOIN item_definition_versions d \
            ON d.key = i.definition_key AND d.version = i.definition_version WHERE i.id = $1",
     )
     .bind(item_id)
     .fetch_one(&mut *tx)
     .await?;
-    if armor
-        && !matches!(
-            enchant,
-            CanonicalEnchant::Protection | CanonicalEnchant::Unbreaking
-        )
-    {
+    use CanonicalEnchant as E;
+    let composed = match category.as_str() {
+        "ARMOR" => matches!(enchant, E::Protection | E::Unbreaking),
+        "SWORD" => matches!(enchant, E::Sharpness | E::Unbreaking),
+        "PICKAXE" => matches!(enchant, E::Efficiency | E::Unbreaking),
+        _ => true,
+    };
+    if !composed {
         return Err(EnchantBookError::TargetUnsupported);
     }
     let level = u8::try_from(stored_level).map_err(|_| EnchantBookError::BookUnavailable)?;

@@ -3878,3 +3878,7 @@ Evidence: spec fixes +10% action speed (shared bucket), +15% relative Rare-or-be
 ## Armor Protection and Unbreaking in manual Mining (frozen formulas; PROPOSED timing)
 
 Evidence: the combat engine already implements the frozen Protection curve and per-piece Unbreaking. Mining now reads both from equipped ordinary +0 armor and `/enchant` accepts only those two on armor, so no piece becomes unusable. PROPOSED: Protection is summed over unbroken pieces at expedition start and not recomputed mid-fight; the Unbreaking fractional carry starts at 0 each expedition. Other armor, Sword and Pickaxe enchants stay unavailable. Not smoke-tested on real Discord.
+
+## Sharpness, Efficiency and tool Unbreaking in manual Mining (frozen Level X values; PROPOSED curves)
+
+Evidence: the spec fixes the Level X values (Sharpness +25% main damage, Efficiency +50% roll range and +15% action-speed rating, Unbreaking 20% ignore). PROPOSED: Levels I-IX scale linearly (the curve already used for armor and Fishing enchants); roll range and damage multipliers apply half-up after +N; Unbreaking draws once per durability event on its own RNG domain. `/enchant` accepts only these on Swords and Pickaxes, so no tool becomes unusable, and `/upgrade` now accepts tools carrying them. Other Sword/Pickaxe/armor enchants stay unavailable. Not smoke-tested on real Discord.

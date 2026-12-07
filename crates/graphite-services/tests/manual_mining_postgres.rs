@@ -609,3 +609,49 @@ async fn protection_armor_is_composed_and_other_armor_enchants_fail_closed() {
         Err(ManualMiningError::UnsupportedArmor)
     ));
 }
+
+#[tokio::test]
+async fn tool_enchants_are_composed_and_others_fail_closed() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (discord, player) = register(&store).await;
+    let pickaxe = equip_ordinary(&store, player, "PICKAXE", "equipment.pickaxe.iron").await;
+    let enchant = |key: &'static str| {
+        let store = store.clone();
+        async move {
+            sqlx::query(
+                "INSERT INTO item_instance_embedded_enchants (item_instance_id, enchant_key, level) \
+                 VALUES ($1, $2, 10)",
+            )
+            .bind(pickaxe)
+            .bind(key)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        }
+    };
+    let mine = || async {
+        commit_manual_mining_request_v1(
+            store.pool().begin().await.unwrap(),
+            discord,
+            &format!("test:mine:{}", Uuid::now_v7()),
+            MiningDepth::Surface,
+        )
+        .await
+    };
+    enchant("EFFICIENCY").await;
+    let receipt = mine().await.unwrap();
+    // Iron's 6-10 rolls become 9-15.
+    assert!((9..=15).contains(&receipt.roll_count));
+    sqlx::query("DELETE FROM player_manual_action_cooldowns WHERE player_id = $1")
+        .bind(player)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    enchant("FORTUNE").await;
+    assert!(matches!(
+        mine().await,
+        Err(ManualMiningError::UnsupportedPickaxe)
+    ));
+}

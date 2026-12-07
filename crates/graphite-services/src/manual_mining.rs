@@ -1,6 +1,6 @@
 //! Manual `/mine` expedition (Mining v1 + Combat v1).
 //!
-//! Scope is deliberately fail-closed: Starter gear and unenchanted +0 ordinary gear (Gold side-grade
+//! Scope is deliberately fail-closed: Starter gear and ordinary gear carrying only composed enchants (Gold side-grade
 //! tools excluded) are supported, and the Nether
 //! depths stay locked until the Portal unlock exists. Surface has no encounter and costs nothing;
 //! deeper Overworld depths charge the exact operating cost, run the encounter phase, and settle
@@ -237,12 +237,18 @@ pub async fn commit_manual_mining_request_v1(
     let roll_range = kit.roll_range;
 
     let gold_pickaxe = kit.pickaxe_tier == EquipmentTier::Gold;
-    let speed = if gold_pickaxe {
+    let mut speed = Vec::new();
+    if gold_pickaxe {
         // Gold Pickaxe: +10% mining action speed.
-        vec![ActionSpeedBonus::new(1, 10).map_err(|_| ManualMiningError::ActionSpeed)?]
-    } else {
-        Vec::new()
-    };
+        speed.push(ActionSpeedBonus::new(1, 10).map_err(|_| ManualMiningError::ActionSpeed)?);
+    }
+    if kit.efficiency > 0 {
+        // Efficiency X: +15% mining action-speed rating.
+        speed.push(
+            ActionSpeedBonus::new(3 * u64::from(kit.efficiency), 200)
+                .map_err(|_| ManualMiningError::ActionSpeed)?,
+        );
+    }
     let cooldown =
         manual_mine_fish_cooldown_policy(&speed).map_err(|_| ManualMiningError::ActionSpeed)?;
     enforce_and_arm_manual_action_cooldown(
@@ -331,7 +337,8 @@ pub async fn commit_manual_mining_request_v1(
             .map(|encounter| i64::from(encounter.turns) + i64::from(encounter.bonus_hits))
             .sum()
     });
-    kit.persist_tool_wear(&mut tx, sword_turns).await?;
+    kit.persist_tool_wear(&mut tx, sword_turns, root, operation)
+        .await?;
     if let Some(combat) = &combat {
         kit.persist_armor(&mut tx, player_id, &combat.armor_after)
             .await?;
@@ -619,9 +626,39 @@ fn armor_enchants(enchants: Option<&serde_json::Value>) -> Option<(u8, u8)> {
     Some(levels)
 }
 
+/// `(Sharpness or Efficiency, Unbreaking)` levels of a Sword (`primary` = Sharpness) or Pickaxe
+/// (`primary` = Efficiency), or `None` when the tool carries an uncomposed enchant.
+fn tool_enchants(
+    enchants: Option<&serde_json::Value>,
+    primary: CanonicalEnchant,
+) -> Option<(u8, u8)> {
+    let mut levels = (0, 0);
+    let Some(enchants) = enchants else {
+        return Some(levels);
+    };
+    for (key, level) in enchants.as_object()? {
+        let level = u8::try_from(level.as_u64()?)
+            .ok()
+            .filter(|level| *level <= 10)?;
+        match CanonicalEnchant::from_persisted_key(key)? {
+            CanonicalEnchant::Unbreaking => levels.1 = level,
+            enchant if enchant == primary => levels.0 = level,
+            _ => return None,
+        }
+    }
+    Some(levels)
+}
+
+/// Half-up `value × (denominator + step × level) / denominator`.
+fn enchanted_stat(value: u32, level: u8, step: u32, denominator: u32) -> u32 {
+    let scaled = u64::from(value) * u64::from(denominator + step * u32::from(level));
+    u32::try_from((scaled + u64::from(denominator / 2)) / u64::from(denominator))
+        .unwrap_or(u32::MAX)
+}
+
 /// Equipment facts the expedition needs, captured while the slots are locked.
 /// Ordinary tiers composed by this slice: `(tier, Pickaxe rolls, Sword damage)`. Gold side-grade
-/// effects are composed below; enchants are not composed yet and fail closed.
+/// effects are composed below; only the enchants read by `tool_enchants` are composed.
 fn ordinary_tool_stats(tier: &str) -> Option<(EquipmentTier, (u8, u8), u32)> {
     use EquipmentTier as T;
     Some(match tier {
@@ -647,6 +684,9 @@ struct ExpeditionKit {
     sword_damage: u32,
     sword_level: u64,
     petrify: bool,
+    efficiency: u8,
+    pickaxe_unbreaking: u8,
+    sword_unbreaking: u8,
     protection_levels: u32,
     armor: [Option<(Uuid, ArmorPieceState)>; 4],
 }
@@ -657,8 +697,25 @@ impl ExpeditionKit {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         sword_turns: i64,
+        root: RootSeed,
+        operation: OperationId,
     ) -> Result<(), ManualMiningError> {
-        for (item, wear) in [(self.worn_pickaxe, 1), (self.worn_sword, sword_turns)] {
+        for (item, events, unbreaking, name) in [
+            (self.worn_pickaxe, 1, self.pickaxe_unbreaking, "pickaxe"),
+            (self.worn_sword, sword_turns, self.sword_unbreaking, "sword"),
+        ] {
+            // Unbreaking X ignores each durability event with 20% chance (2% per level).
+            let mut wear = events;
+            if unbreaking > 0 {
+                for event in 0..events {
+                    let domain = format!("mining.manual.v1.{name}.unbreaking.{event}");
+                    if DomainRng::derive(root, operation, &domain).sample_uniform_below(50)?
+                        < u64::from(unbreaking)
+                    {
+                        wear -= 1;
+                    }
+                }
+            }
             let Some(item) = item.filter(|_| wear > 0) else {
                 continue;
             };
@@ -751,6 +808,9 @@ async fn preflight_equipment(
     let mut sword_level = 0;
     let mut petrify = false;
     let mut protection_levels = 0_u32;
+    let mut efficiency = 0;
+    let mut pickaxe_unbreaking = 0;
+    let mut sword_unbreaking = 0;
     let mut rod = false;
     let mut armor: [Option<(Uuid, ArmorPieceState)>; 4] = [None; 4];
     let mut armor_seen = false;
@@ -765,11 +825,21 @@ async fn preflight_equipment(
         let starter: bool = row.try_get("is_starter")?;
         let is_ordinary: bool = row.try_get("is_ordinary_equipment")?;
         let enchants: Option<serde_json::Value> = row.try_get("enchants")?;
-        let unenchanted = is_ordinary && enchants.is_none();
         let level: Option<i64> = row.try_get("upgrade_level")?;
         // Swords and Pickaxes compose +N up to the live ceiling; armor +N is not composed.
         let level = level.and_then(|level| u64::try_from(level).ok());
-        let tool_level = level.filter(|level| unenchanted && *level <= MAX_LIVE_UPGRADE_LEVEL);
+        let composed_tool = tool_enchants(
+            enchants.as_ref(),
+            if slot == "PICKAXE" {
+                CanonicalEnchant::Efficiency
+            } else {
+                CanonicalEnchant::Sharpness
+            },
+        );
+        let tool_level = level.filter(|level| {
+            is_ordinary && composed_tool.is_some() && *level <= MAX_LIVE_UPGRADE_LEVEL
+        });
+        let (primary, unbreaking) = composed_tool.unwrap_or_default();
 
         let data: serde_json::Value = row.try_get("data")?;
         let ordinary = data
@@ -786,13 +856,15 @@ async fn preflight_equipment(
                     }
                     worn_pickaxe = Some(row.try_get("id")?);
                     let level = tool_level.unwrap_or(0);
-                    pickaxe = Some((
-                        tier,
-                        (
-                            upgraded_roll(rolls.0, level)?,
-                            upgraded_roll(rolls.1, level)?,
-                        ),
-                    ));
+                    efficiency = primary;
+                    pickaxe_unbreaking = unbreaking;
+                    // Efficiency X: +50% roll range, applied after +N.
+                    let roll = |base: u8| {
+                        let upgraded = u32::from(upgraded_roll(base, level)?);
+                        u8::try_from(enchanted_stat(upgraded, primary, 5, 100))
+                            .map_err(|_| ManualMiningError::EquipmentIntegrityMismatch)
+                    };
+                    pickaxe = Some((tier, (roll(rolls.0)?, roll(rolls.1)?)));
                     continue;
                 }
                 if key != STARTER_PICKAXE_KEY || !starter || !unbreakable || is_broken {
@@ -817,7 +889,14 @@ async fn preflight_equipment(
                     petrify = tier == EquipmentTier::Gold;
                     worn_sword = Some(row.try_get("id")?);
                     sword_level = tool_level.unwrap_or(0);
-                    sword_damage = Some(upgraded_stat(damage, sword_level)?);
+                    sword_unbreaking = unbreaking;
+                    // Sharpness X: +25% direct main damage, applied after +N.
+                    sword_damage = Some(enchanted_stat(
+                        upgraded_stat(damage, sword_level)?,
+                        primary,
+                        25,
+                        1000,
+                    ));
                     continue;
                 }
                 if combat && !(starter && unbreakable) {
@@ -890,6 +969,9 @@ async fn preflight_equipment(
         sword_damage,
         sword_level,
         petrify,
+        efficiency,
+        pickaxe_unbreaking,
+        sword_unbreaking,
         protection_levels,
         armor,
     })
