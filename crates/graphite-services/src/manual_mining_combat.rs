@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::protection_chance_ppm;
 use crate::{
     ArmorPieceState, ChestFamily, ChestGrade, CombatTableError, EncounterError, EncounterState,
     EncounterStatus, KillRewardError, LootDrop, MONSTER_KILL_ACCOUNT_XP_CAP_PER_EXPEDITION,
@@ -76,6 +77,8 @@ pub struct KitInput {
     pub sword_level: u64,
     /// Gold Sword.
     pub petrify: bool,
+    /// Protection levels summed over unbroken armor at expedition start.
+    pub protection_levels: u32,
     pub armor: [Option<ArmorPieceState>; 4],
 }
 
@@ -169,7 +172,7 @@ pub fn run_expedition_combat(
             sword_damage: kit.sword_damage,
             crit_rate_ppm: crit_rate_ppm(kit.sword_level),
             crit_damage_hundredths: crit_damage_hundredths(kit.sword_level),
-            protection_ppm: 0,
+            protection_ppm: protection_chance_ppm(kit.protection_levels),
             dodge_ppm: 0,
             petrify_ppm: if kit.petrify { 80_000 } else { 0 },
             armor: armor.clone(),
@@ -334,6 +337,7 @@ mod tests {
             sword_damage: 3,
             sword_level: 0,
             petrify: false,
+            protection_levels: 0,
             armor: [
                 piece(0, armor_each),
                 piece(1, armor_each),
