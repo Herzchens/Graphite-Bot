@@ -94,6 +94,24 @@ enum CommandPayload {
     Quests(Option<QuestRequest>),
     /// `Some(None)` views; `Some(Some(hidden))` changes visibility; `None` is malformed.
     Leaderboard(Option<Option<bool>>),
+    /// `None` means the market arguments were malformed.
+    Market(Option<MarketRequest>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum MarketRequest {
+    /// `None` shows the caller's own listings.
+    Browse(Option<String>),
+    List {
+        item: String,
+        quantity: i64,
+        unit_price: i64,
+    },
+    Buy {
+        number: i64,
+        quantity: i64,
+    },
+    Cancel(i64),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -136,7 +154,7 @@ impl App {
     async fn execute(&self, request: CommandRequest) -> Reply {
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
+                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -184,6 +202,14 @@ impl App {
             }
             CommandId::Fish => {
                 self.fish_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
+                    request.payload,
+                )
+                .await
+            }
+            CommandId::Market => {
+                self.market_reply(
                     request.discord_user_id,
                     request.external_request_key,
                     request.payload,
@@ -727,6 +753,104 @@ impl App {
         }
     }
 
+    async fn market_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        payload: CommandPayload,
+    ) -> Reply {
+        let CommandPayload::Market(Some(request)) = payload else {
+            return Reply::private(MARKET_USAGE);
+        };
+        let tx = match self.store.pool().begin().await {
+            Ok(tx) => tx,
+            Err(error) => {
+                error!(%error, "failed to begin the Market transaction");
+                return Reply::private("The Market is unavailable right now.");
+            }
+        };
+        let result = match request {
+            MarketRequest::Browse(item) => graphite_services::browse_market(
+                self.store.pool(),
+                discord_user_id,
+                item.as_deref(),
+            )
+            .await
+            .map(|listings| render_listings(item.as_deref(), &listings)),
+            MarketRequest::List {
+                item,
+                quantity,
+                unit_price,
+            } => graphite_services::commit_market_list_request_v1(
+                tx,
+                discord_user_id,
+                &external_request_key,
+                &item,
+                quantity,
+                unit_price,
+            )
+            .await
+            .map(|receipt| {
+                format!(
+                    "Listed #{}: {} x{} at {} Money each. Listing fee: {} Money.",
+                    receipt.number,
+                    receipt.content_key,
+                    receipt.quantity,
+                    receipt.unit_price,
+                    receipt.fee
+                )
+            }),
+            MarketRequest::Buy { number, quantity } => {
+                graphite_services::commit_market_buy_request_v1(
+                    tx,
+                    discord_user_id,
+                    &external_request_key,
+                    number,
+                    quantity,
+                )
+                .await
+                .map(|receipt| {
+                    format!(
+                        "Bought {} x{} from listing #{} for {} Money. Wallet: {}.",
+                        receipt.content_key,
+                        receipt.quantity,
+                        receipt.number,
+                        receipt.total,
+                        receipt.wallet_after
+                    )
+                })
+            }
+            MarketRequest::Cancel(number) => graphite_services::commit_market_cancel_request_v1(
+                tx,
+                discord_user_id,
+                &external_request_key,
+                number,
+            )
+            .await
+            .map(|receipt| {
+                format!(
+                    "{} listing #{}: {} x{} returned. Fee: {} Money.",
+                    if receipt.expired {
+                        "Reclaimed expired"
+                    } else {
+                        "Cancelled"
+                    },
+                    receipt.number,
+                    receipt.content_key,
+                    receipt.returned,
+                    receipt.fee
+                )
+            }),
+        };
+        match result {
+            Ok(content) => Reply::private(content),
+            Err(error) => {
+                warn!(%error, "Market request rejected");
+                Reply::private(format!("Market request failed: {error}"))
+            }
+        }
+    }
+
     async fn leaderboard_reply(&self, discord_user_id: u64, payload: CommandPayload) -> Reply {
         let CommandPayload::Leaderboard(Some(visibility)) = payload else {
             return Reply::private("Usage: `/leaderboard`, `g leaderboard hide` or `show`.");
@@ -1112,6 +1236,72 @@ fn render_stats(stats: &graphite_services::PlayerStats) -> String {
         stats.fishing_casts,
         stats.quests_claimed
     )
+}
+
+const MARKET_USAGE: &str = "Usage: `g market [browse <item>]`, `g market list <item> <quantity> <unit price>`, `g market buy <listing> [quantity]`, `g market cancel <listing>`.";
+
+fn parse_market_request(args: &str) -> Option<MarketRequest> {
+    let words: Vec<&str> = args.split_ascii_whitespace().collect();
+    let number = |text: &str| {
+        text.trim_start_matches('#')
+            .parse::<i64>()
+            .ok()
+            .filter(|value| *value > 0)
+    };
+    let Some((action, rest)) = words.split_first() else {
+        return Some(MarketRequest::Browse(None));
+    };
+    match (action.to_ascii_lowercase().as_str(), rest) {
+        ("browse", []) => Some(MarketRequest::Browse(None)),
+        ("browse", item) => Some(MarketRequest::Browse(Some(item.join(" ")))),
+        ("list", [item @ .., quantity, price]) if !item.is_empty() => Some(MarketRequest::List {
+            item: item.join(" "),
+            quantity: number(quantity)?,
+            unit_price: number(price)?,
+        }),
+        ("buy", [listing]) => Some(MarketRequest::Buy {
+            number: number(listing)?,
+            quantity: 1,
+        }),
+        ("buy", [listing, quantity]) => Some(MarketRequest::Buy {
+            number: number(listing)?,
+            quantity: number(quantity)?,
+        }),
+        ("cancel", [listing]) => Some(MarketRequest::Cancel(number(listing)?)),
+        _ => None,
+    }
+}
+
+fn render_listings(
+    item: Option<&str>,
+    listings: &[graphite_services::MarketListingView],
+) -> String {
+    if listings.is_empty() {
+        return match item {
+            Some(_) => "No listings for that item.".to_owned(),
+            None => format!("You have no open listings. {MARKET_USAGE}"),
+        };
+    }
+    let mut content = if item.is_some() {
+        "**Cheapest listings**".to_owned()
+    } else {
+        "**Your listings**".to_owned()
+    };
+    for listing in listings {
+        content.push_str(&format!(
+            "\n#{} {} x{} @ {} Money{}",
+            listing.number,
+            listing.content_key,
+            listing.quantity_remaining,
+            listing.unit_price,
+            if listing.expired {
+                " (expired: cancel to reclaim)"
+            } else {
+                ""
+            }
+        ));
+    }
+    content
 }
 
 const QUEST_USAGE: &str =
@@ -1542,6 +1732,29 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
             }
             CommandPayload::Pay { recipient, amount }
         }
+        CommandId::Market => {
+            let mut action = "browse".to_owned();
+            let mut item = String::new();
+            let (mut quantity, mut price, mut listing) = (None, None, None);
+            for option in options {
+                match (option.name.as_str(), &option.value) {
+                    ("action", CommandDataOptionValue::String(value)) => action.clone_from(value),
+                    ("item", CommandDataOptionValue::String(value)) => item.clone_from(value),
+                    ("quantity", CommandDataOptionValue::Integer(value)) => quantity = Some(*value),
+                    ("price", CommandDataOptionValue::Integer(value)) => price = Some(*value),
+                    ("listing", CommandDataOptionValue::Integer(value)) => listing = Some(*value),
+                    _ => {}
+                }
+            }
+            let text = |value: Option<i64>| value.map(|v| v.to_string()).unwrap_or_default();
+            let args = match action.as_str() {
+                "list" => format!("list {item} {} {}", text(quantity), text(price)),
+                "buy" => format!("buy {} {}", text(listing), text(quantity.or(Some(1)))),
+                "cancel" => format!("cancel {}", text(listing)),
+                _ => format!("browse {item}"),
+            };
+            CommandPayload::Market(parse_market_request(&args))
+        }
         CommandId::Leaderboard => CommandPayload::Leaderboard(parse_leaderboard_request(
             options
                 .iter()
@@ -1638,6 +1851,7 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
         CommandId::Pay => parse_text_pay(args),
         CommandId::Sell => parse_text_sell(args),
         CommandId::Quests => CommandPayload::Quests(parse_quest_request(args)),
+        CommandId::Market => CommandPayload::Market(parse_market_request(args)),
         CommandId::Leaderboard => CommandPayload::Leaderboard(parse_leaderboard_request(args)),
         CommandId::Buy => match parse_text_sell(args) {
             CommandPayload::Sell { item, quantity } => CommandPayload::Buy { item, quantity },
@@ -1782,6 +1996,36 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                     "Whole Money amount",
                 )
                 .required(true)
+                .min_int_value(1),
+            ),
+        CreateCommand::new("market")
+            .description("Browse, list, buy or cancel on the player Market")
+            .add_option(
+                CreateCommandOption::new(CommandOptionType::String, "action", "Default: browse")
+                    .add_string_choice("Browse", "browse")
+                    .add_string_choice("List", "list")
+                    .add_string_choice("Buy", "buy")
+                    .add_string_choice("Cancel", "cancel"),
+            )
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::String,
+                "item",
+                "Item name or key (browse/list)",
+            ))
+            .add_option(
+                CreateCommandOption::new(CommandOptionType::Integer, "quantity", "Units")
+                    .min_int_value(1),
+            )
+            .add_option(
+                CreateCommandOption::new(CommandOptionType::Integer, "price", "Unit price (list)")
+                    .min_int_value(1),
+            )
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::Integer,
+                    "listing",
+                    "Listing number (buy/cancel)",
+                )
                 .min_int_value(1),
             ),
         CreateCommand::new("leaderboard")
@@ -2048,6 +2292,30 @@ mod fish_tests {
         );
         for bad in ["reroll daily 0", "reroll daily", "reroll hourly 1", "drop"] {
             assert_eq!(parse_quest_request(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn market_arguments_parse_multi_word_items_and_reject_garbage() {
+        use super::{MarketRequest, parse_market_request};
+        assert_eq!(parse_market_request(""), Some(MarketRequest::Browse(None)));
+        assert_eq!(
+            parse_market_request("list iron ore 10 50"),
+            Some(MarketRequest::List {
+                item: "iron ore".to_owned(),
+                quantity: 10,
+                unit_price: 50
+            })
+        );
+        assert_eq!(
+            parse_market_request("buy #7"),
+            Some(MarketRequest::Buy {
+                number: 7,
+                quantity: 1
+            })
+        );
+        for bad in ["list 10 50", "buy x", "cancel 0", "steal 1"] {
+            assert_eq!(parse_market_request(bad), None, "{bad}");
         }
     }
 

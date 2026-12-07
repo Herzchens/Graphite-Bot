@@ -279,6 +279,8 @@ The following must not be inferred from nearby policy code:
 
 - `/profile` shows level, Activity EXP and statistics derived from committed operations; `/leaderboard` is the global Account level board with opt-out. Per-guild boards, Net Worth, showcase and Achievements are not implemented.
 
+- `/market` is live for stackable registry resources (browse, list, partial buy, cancel/reclaim). Unique items, Catch Bag lots and Direct Trade are not implemented.
+
 ## Maintenance rule
 
 Update this file when a merged slice materially changes what is actually executable, persisted, or authoritatively transaction-composable. Do not copy every pure helper into the phase table, and do not describe a preview/preflight/writer as a live feature unless an owning lifecycle and application adapter actually expose the complete safe mutation path.
