@@ -3842,3 +3842,7 @@ Evidence: spec equipment tables fix Pickaxe rolls, Sword damage and durability; 
 ## Live Repair (frozen costs and refund; PROPOSED duration)
 
 Evidence: the Repair kernel fixes Money, material, Gold AEXP and the 80% material refund; the specification gives no duration and the owner delegated unfrozen balancing values. PROPOSED: tier Forge time scaled by the missing durability fraction, at least one minute; only unequipped ordinary Wood-Obsidian items; the item is held as JOB_RESERVATION; no Grinding, Mosaic or Rebirth time modifiers yet. Starter Leather armor stays unrepairable until its ratio is proposed and wired. Not smoke-tested on real Discord.
+
+## Live `/enchant` for Fishing Rods
+
+Evidence: spec equipment rules make applying a valid finished book guaranteed, with no fee stated. The existing placement/conflict writer is composed with request-keyed replay and book consumption (location DESTROYED). Scope is ordinary non-Gold unbound Rods: Mining does not compose enchants yet, so enchanting other gear would make it unusable there; SoulBound targets need the appraisal top-up. Book combining, removal and Slot Orbs remain unavailable. Not smoke-tested on real Discord.

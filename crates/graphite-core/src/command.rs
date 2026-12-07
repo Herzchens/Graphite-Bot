@@ -29,12 +29,15 @@ pub enum CommandId {
     Clan,
     Forge,
     Repair,
+    Enchant,
 }
 
 impl CommandId {
     #[must_use]
     pub fn from_token(token: &str) -> Option<Self> {
-        if token.eq_ignore_ascii_case("repair") {
+        if token.eq_ignore_ascii_case("enchant") {
+            Some(Self::Enchant)
+        } else if token.eq_ignore_ascii_case("repair") {
             Some(Self::Repair)
         } else if token.eq_ignore_ascii_case("forge") {
             Some(Self::Forge)

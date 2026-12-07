@@ -58,10 +58,11 @@ The executable currently registers:
 - `/unbind`
 - `/forge`
 - `/repair`
+- `/enchant` (Fishing Rods only)
 
 Text commands use the existing `g`, `graphite`, or bot-mention prefixes. SoulBind removal also accepts the canonical text token `unbind` and alias `ub`.
 
-A feature/policy helper existing in a crate does **not** make its gameplay command live. In particular, `/bind`, `/enchant`, live +N attempts, Slot Orb application, `/smelt` is not registered. Registered commands cover only the scope described in the phase table above, and none has been smoke-tested on real Discord.
+A feature/policy helper existing in a crate does **not** make its gameplay command live. In particular, `/bind`, live +N attempts, Slot Orb application, `/smelt` is not registered. Registered commands cover only the scope described in the phase table above, and none has been smoke-tested on real Discord.
 
 ## Phase 6: current authoritative implementation
 

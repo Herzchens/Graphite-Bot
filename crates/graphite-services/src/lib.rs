@@ -11,6 +11,7 @@ mod combat_rewards;
 mod enchant_apply;
 mod enchant_apply_resolver;
 mod enchant_appraisal;
+mod enchant_book;
 mod enchant_catalog;
 mod enchant_combine_base;
 mod enchant_conflict;
@@ -195,6 +196,7 @@ pub use enchant_appraisal::{
     CanonicalBookAppraisal, EmbeddedEnchantAppraisalInput, EnchantAppraisalClass,
     EnchantAppraisalError, canonical_book_appraisal, embedded_enchant_value,
 };
+pub use enchant_book::{EnchantBookError, EnchantBookReceiptV1, commit_enchant_book_request_v1};
 pub use enchant_catalog::{
     BAIT_RACK_MAX_BOOK_LEVEL, EnchantAcquisitionSource, EnchantCatalogPolicy,
     NORMAL_SHOP_MAX_BOOK_LEVEL, canonical_enchant_max_resulting_level, enchant_catalog_policy,
