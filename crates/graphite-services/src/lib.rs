@@ -114,6 +114,7 @@ mod soulbind_bind_preflight;
 mod soulbind_state;
 mod soulbind_unbind_lifecycle;
 mod soulbind_unbind_preflight;
+mod trade;
 mod upgrade_aexp;
 mod upgrade_appraisal;
 mod upgrade_cost;
@@ -705,6 +706,11 @@ pub use soulbind_unbind_lifecycle::{
 pub use soulbind_unbind_preflight::{
     OrdinarySoulBindUnbindPreflight, OrdinarySoulBindUnbindPreflightError,
     lock_preview_soulbind_unbind_for_owned_ordinary_equipment,
+};
+pub use trade::{
+    TRADE_FEE_BP, TRADE_MAX_ITEM_KINDS, TRADE_TIMEOUT_SECONDS, TradeAction, TradeError,
+    TradeReceiptV1, TradeSideView, TradeView, commit_trade_request_v1, expire_trades, load_trade,
+    trade_fee_split,
 };
 pub use upgrade_aexp::{
     UPGRADE_AEXP_ALGORITHM_VERSION, UpgradeAexp, UpgradeAexpError, upgrade_aexp,
