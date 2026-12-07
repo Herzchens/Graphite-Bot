@@ -65,6 +65,7 @@ mod fishing_weight_bridge;
 mod forge;
 mod grinding;
 mod manual_action_cooldown;
+mod manual_mining;
 mod master_enchant;
 mod mending;
 mod mining_aexp;
@@ -451,6 +452,11 @@ pub use grinding::{
 };
 pub use manual_action_cooldown::{
     ManualActionCooldownError, ManualActionKind, enforce_and_arm_manual_action_cooldown,
+};
+pub use manual_mining::{
+    MANUAL_MINING_ACCOUNT_XP_REWARD, MANUAL_MINING_OPERATION_KIND,
+    MANUAL_MINING_OPERATION_POLICY_VERSION, ManualMiningDropV1, ManualMiningError,
+    ManualMiningReceiptV1, commit_manual_mining_request_v1, manual_mining_request_hash_v1,
 };
 pub use master_enchant::{
     MASTER_I_PURCHASE_AEXP, MASTER_II_UPGRADE_AEXP, MasterAcquisitionSource,
