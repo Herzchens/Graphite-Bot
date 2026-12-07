@@ -2614,7 +2614,7 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                     .max_int_value(3),
             ),
         CreateCommand::new("buy")
-            .description("Buy wide-stock goods from the Shop")
+            .description("Buy goods from the Shop")
             .add_option(
                 CreateCommandOption::new(CommandOptionType::String, "item", "Item name or key")
                     .required(true),

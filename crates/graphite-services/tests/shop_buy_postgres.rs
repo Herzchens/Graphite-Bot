@@ -124,6 +124,55 @@ async fn shop_buy_rejects_poor_unsold_limited_and_oversized_requests_without_mut
     assert_eq!(stacks, 0);
 }
 
+#[tokio::test]
+async fn weekly_limited_stock_is_capped_per_player_even_when_concurrent() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (discord, player) = register(&store).await;
+    sqlx::query("UPDATE player_balances SET wallet = 10000000 WHERE player_id = $1")
+        .bind(player)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let (item, price): (String, i64) = sqlx::query_as(
+        "SELECT p.content_key, p.shop_sell_price FROM active_content_registry a \
+           JOIN npc_price_entries p ON p.policy_version = a.version \
+           JOIN item_definition_versions d ON d.key = p.content_key AND d.version = 1 AND d.stackable \
+          WHERE p.normal_shop_allowed AND p.shop_stock_policy = 'WEEKLY_LIMITED' \
+          ORDER BY p.shop_sell_price DESC, p.content_key LIMIT 1",
+    )
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    let cap = (graphite_services::SHOP_WEEKLY_ITEM_BUDGET / price).max(1);
+    let buy = |quantity: i64| {
+        let (store, item) = (store.clone(), item.clone());
+        async move {
+            commit_shop_buy_request_v1(
+                store.pool().begin().await.unwrap(),
+                discord,
+                &format!("test:shop-buy:{}", Uuid::now_v7()),
+                &item,
+                quantity,
+            )
+            .await
+        }
+    };
+    let (first, second) = tokio::join!(buy(cap), buy(cap));
+    assert_eq!(u8::from(first.is_ok()) + u8::from(second.is_ok()), 1);
+    assert!(matches!(
+        buy(1).await,
+        Err(ShopBuyError::WeeklyLimit { remaining: 0 })
+    ));
+    let wallet: i64 = sqlx::query_scalar("SELECT wallet FROM player_balances WHERE player_id = $1")
+        .bind(player)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(wallet, 10_000_000 - cap * price);
+}
+
 async fn register(store: &PgStore) -> (u64, Uuid) {
     let version = match store.current_tos().await.unwrap() {
         Some(current) => current.version,

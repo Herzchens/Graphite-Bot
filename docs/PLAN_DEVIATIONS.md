@@ -3826,3 +3826,7 @@ Evidence: spec §60 and §62 give conversion, decay, milestones, multipliers and
 ## Plain Luck I-X (owner-delegated mapping; PROPOSED)
 
 Evidence: the specification fixes Luck X at +20% expected size/weight/variant quality value without altering species rarity; the owner delegated the +2% per level mapping. `resolve_fish_instance_numeric_v2` multiplies the sampled weight center by (1 + 0.02L)^(20/17), the inverse of the ratio^0.85 size valuation, so no Money multiplier, variant odds or RNG domain changes. A deterministic 2,000-quantile sweep keeps every level within 0.4 percentage points of target (the shortfall is the 2.5x upper clamp). Heavier fish carry more over-capability risk, as the specification intends. It composes multiplicatively with Quality Bait. Catches record `luck_level`; receipts without Luck serialize unchanged. Gold Rods remain fail-closed.
+
+## Weekly-limited Shop stock (owner-delegated balancing; PROPOSED)
+
+Evidence: spec §63 marks Gold, Silver, Nickel and alloys as weekly limited but gives no numbers. Each player may buy up to 100,000 Money worth of each such item (at least one unit) per Asia/Bangkok week, counted from committed Shop operations under the balance lock. No global stock: it is optional in the spec and would let early buyers starve others. Shop prices stay above NPC buy prices, so the cap bounds supply without adding a liquidation loop. Not smoke-tested on real Discord.
