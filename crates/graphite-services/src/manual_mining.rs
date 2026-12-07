@@ -25,6 +25,7 @@ use sqlx::{Postgres, Row, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::manual_mining_combat::SOULBIND_RUNE_KEY;
 use crate::{
     ArmorPieceState, EquipmentTier, ExpeditionCombatError, KillRewardTotals, KitInput,
     MAX_LIVE_UPGRADE_LEVEL, ManualActionCooldownError, ManualActionKind, ManualMiningEncounterV1,
@@ -344,9 +345,15 @@ pub async fn commit_manual_mining_request_v1(
         )
         .await?;
     }
+    // The Rune is Rebirth-gated endgame loot; earlier accounts receive nothing in its place.
+    let rebirths: i64 = sqlx::query_scalar("SELECT rebirth_count FROM players WHERE id = $1")
+        .bind(player_id)
+        .fetch_one(&mut *tx)
+        .await?;
     let monster_drops: Vec<ManualMiningDropV1> = rewards
         .drops
         .iter()
+        .filter(|(content_key, _)| rebirths > 0 || content_key != SOULBIND_RUNE_KEY)
         .map(|(content_key, quantity)| ManualMiningDropV1 {
             content_key: content_key.clone(),
             quantity: *quantity,

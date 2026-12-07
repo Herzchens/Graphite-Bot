@@ -606,6 +606,7 @@ dependencies = [
  "graphite-core",
  "graphite-economy",
  "graphite-items",
+ "graphite-progression",
  "graphite-services",
  "graphite-store",
  "hex",

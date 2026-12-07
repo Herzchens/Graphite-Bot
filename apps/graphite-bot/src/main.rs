@@ -114,6 +114,10 @@ enum CommandPayload {
     Smelt(Option<SmeltAction>),
     /// `None` means the upgrade arguments were malformed.
     Upgrade(Option<UpgradeAttemptAction>),
+    /// `(item id, confirmed Money cost)`; `None` means the arguments were malformed.
+    Bind(Option<(uuid::Uuid, i64)>),
+    /// `true` once the player typed `confirm`.
+    Rebirth(bool),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -206,7 +210,7 @@ impl App {
     async fn execute(&self, request: CommandRequest) -> Reply {
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher (upgrades only), /clan, /forge, /repair, /smelt, /upgrade, /enchant (rods), /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
+                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher (upgrades only), /clan, /forge, /repair, /smelt, /upgrade, /bind, /rebirth, /enchant (rods), /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -270,6 +274,22 @@ impl App {
                     request.discord_user_id,
                     request.external_request_key,
                     machine,
+                    request.payload,
+                )
+                .await
+            }
+            CommandId::Bind => {
+                self.bind_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
+                    request.payload,
+                )
+                .await
+            }
+            CommandId::Rebirth => {
+                self.rebirth_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
                     request.payload,
                 )
                 .await
@@ -1206,6 +1226,65 @@ impl App {
         }
     }
 
+    async fn bind_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        payload: CommandPayload,
+    ) -> Reply {
+        let CommandPayload::Bind(Some((item_id, confirmed))) = payload else {
+            return Reply::private(BIND_USAGE);
+        };
+        let tx = match self.store.pool().begin().await {
+            Ok(tx) => tx,
+            Err(error) => {
+                error!(%error, "failed to begin the bind transaction");
+                return Reply::private("SoulBind is unavailable right now.");
+            }
+        };
+        match graphite_services::commit_soulbind_bind_request_v1(
+            tx,
+            discord_user_id,
+            &external_request_key,
+            item_id,
+            confirmed,
+        )
+        .await
+        {
+            Ok(receipt) => Reply::private(format!(
+                "Item SoulBound for {} Money. It now survives death as Broken.",
+                receipt.money_spent
+            )),
+            Err(error) => {
+                warn!(%error, "bind request rejected");
+                Reply::private(format!("SoulBind: {error}"))
+            }
+        }
+    }
+
+    async fn rebirth_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        payload: CommandPayload,
+    ) -> Reply {
+        if !matches!(payload, CommandPayload::Rebirth(true)) {
+            return Reply::private(
+                "Rebirth needs Account Level 200 and resets Account XP to Level 1. Activity EXP is kept. Use `g rebirth confirm`.",
+            );
+        }
+        match graphite_progression::ProgressionService::new(self.store.clone())
+            .rebirth(discord_user_id, &external_request_key)
+            .await
+        {
+            Ok(receipt) => Reply::private(format!("Rebirth {} complete.", receipt.rebirth_count)),
+            Err(error) => {
+                warn!(%error, "rebirth request rejected");
+                Reply::private(format!("Rebirth: {error}"))
+            }
+        }
+    }
+
     async fn clan_reply(
         &self,
         discord_user_id: u64,
@@ -1785,6 +1864,17 @@ fn render_stats(stats: &graphite_services::PlayerStats) -> String {
 }
 
 const AUTOMATION_USAGE: &str = "Usage: `g am` / `g af`, `unlock [confirm <price>]`, `up <trait> [levels|all] [confirm <price>]`.";
+
+const BIND_USAGE: &str = "Usage: `g bind <item id>` for a quote, then `g bind <item id> <money>`.";
+
+fn parse_bind_request(args: &str) -> Option<(uuid::Uuid, i64)> {
+    match args.split_ascii_whitespace().collect::<Vec<_>>().as_slice() {
+        // Zero never matches a real quote, so this form only asks for one.
+        [item] => Some((item.parse().ok()?, 0)),
+        [item, money] => Some((item.parse().ok()?, money.parse().ok()?)),
+        _ => None,
+    }
+}
 
 const UPGRADE_USAGE: &str =
     "Usage: `g upgrade <item id>` for a quote, then `g upgrade <item id> <target> <money>`.";
@@ -2679,6 +2769,20 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
             };
             CommandPayload::Automation(parse_automation_request(&args))
         }
+        CommandId::Bind | CommandId::Rebirth => {
+            let request = options
+                .iter()
+                .find_map(|option| match &option.value {
+                    CommandDataOptionValue::String(value) => Some(value.as_str()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            if id == CommandId::Bind {
+                CommandPayload::Bind(parse_bind_request(request))
+            } else {
+                CommandPayload::Rebirth(request.trim().eq_ignore_ascii_case("confirm"))
+            }
+        }
         CommandId::Upgrade => {
             let request = options.iter().find_map(|option| match &option.value {
                 CommandDataOptionValue::String(value) => Some(value.as_str()),
@@ -2879,6 +2983,8 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
         CommandId::Enchant => CommandPayload::Enchant(parse_enchant_request(args)),
         CommandId::Smelt => CommandPayload::Smelt(parse_smelt_request(args)),
         CommandId::Upgrade => CommandPayload::Upgrade(parse_upgrade_request(args)),
+        CommandId::Bind => CommandPayload::Bind(parse_bind_request(args)),
+        CommandId::Rebirth => CommandPayload::Rebirth(args.trim().eq_ignore_ascii_case("confirm")),
         CommandId::AutoMiner | CommandId::AutoFisher => {
             CommandPayload::Automation(parse_automation_request(args))
         }
@@ -3088,6 +3194,23 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                 )
                 .required(true),
             ),
+        CreateCommand::new("bind")
+            .description("SoulBind Netherite or Graphite equipment")
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "request",
+                    "`<item id>` for a quote, then `<item id> <money>`",
+                )
+                .required(true),
+            ),
+        CreateCommand::new("rebirth")
+            .description("Rebirth at Account Level 200")
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::String,
+                "request",
+                "`confirm`",
+            )),
         CreateCommand::new("clan")
             .description("Graphite Clan membership")
             .add_option({

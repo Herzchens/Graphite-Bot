@@ -12,7 +12,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::{
-    ArmorPieceState, ChestFamily, CombatTableError, EncounterError, EncounterState,
+    ArmorPieceState, ChestFamily, ChestGrade, CombatTableError, EncounterError, EncounterState,
     EncounterStatus, KillRewardError, LootDrop, MONSTER_KILL_ACCOUNT_XP_CAP_PER_EXPEDITION,
     MiningDepth, Monster, PlayerCombatProfile, SurvivalContext, SurvivalFamily, SurvivalResolution,
     encounter_pool, mining_depth_risk_policy, monster_kill_aexp, pack_budget_hundredths,
@@ -63,6 +63,8 @@ fn crit_damage_hundredths(level: u64) -> u32 {
     let level = u32::try_from(level.min(20)).expect("at most 20");
     STARTER_CRIT_DAMAGE_HUNDREDTHS + (30 * level + level * level + 10) / 20
 }
+
+pub(crate) const SOULBIND_RUNE_KEY: &str = "rune.soulbind";
 
 #[derive(Clone, Copy, Debug)]
 pub struct KitInput {
@@ -277,6 +279,10 @@ pub fn settle_kill_rewards(
                         totals.activity_xp +=
                             i64::try_from((entry.budget / CHEST_AEXP_MONEY_PER_POINT).max(1))
                                 .unwrap_or(i64::MAX);
+                    }
+                    // Endgame rare-special pool: only Mythic chests issue the SoulBind Rune.
+                    ChestFamily::RuneSpecial if chest.grade == ChestGrade::Mythic => {
+                        *drops.entry(SOULBIND_RUNE_KEY.to_owned()).or_insert(0) += 1;
                     }
                     other => totals.unresolved_chest_families.push(format!("{other:?}")),
                 }
