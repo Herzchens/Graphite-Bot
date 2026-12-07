@@ -281,6 +281,8 @@ The following must not be inferred from nearby policy code:
 
 - `/market` is live for stackable registry resources (browse, list, partial buy, cancel/reclaim). Unique items, Catch Bag lots and Direct Trade are not implemented.
 
+- `/trade` is live for Money and stackable resources with escrow, revisioned confirmation, fee and timeout. Unique items are not tradeable.
+
 ## Maintenance rule
 
 Update this file when a merged slice materially changes what is actually executable, persisted, or authoritatively transaction-composable. Do not copy every pure helper into the phase table, and do not describe a preview/preflight/writer as a live feature unless an owning lifecycle and application adapter actually expose the complete safe mutation path.

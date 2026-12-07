@@ -17,7 +17,7 @@ use graphite_items::{ItemError, ItemService, ItemView};
 use graphite_services::{
     FishingArea, ManualFishingCastSummaryOutcomeV1, ManualFishingCastSummaryV1,
     OrdinarySoulBindUnbindPreflightError, QuestBoard, SoulBindUnbindLifecycleError,
-    SoulBindUnbindService,
+    SoulBindUnbindService, TradeAction,
 };
 use graphite_services::{
     ManualMiningReceiptV1, MiningDepth, commit_manual_mining_request_v1, commit_pay_request_v1,
@@ -96,6 +96,14 @@ enum CommandPayload {
     Leaderboard(Option<Option<bool>>),
     /// `None` means the market arguments were malformed.
     Market(Option<MarketRequest>),
+    /// `None` means the trade arguments were malformed.
+    Trade(Option<TradeRequest>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum TradeRequest {
+    Status,
+    Act(TradeAction),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -154,7 +162,7 @@ impl App {
     async fn execute(&self, request: CommandRequest) -> Reply {
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
+                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -202,6 +210,14 @@ impl App {
             }
             CommandId::Fish => {
                 self.fish_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
+                    request.payload,
+                )
+                .await
+            }
+            CommandId::Trade => {
+                self.trade_reply(
                     request.discord_user_id,
                     request.external_request_key,
                     request.payload,
@@ -753,6 +769,59 @@ impl App {
         }
     }
 
+    async fn trade_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        payload: CommandPayload,
+    ) -> Reply {
+        let CommandPayload::Trade(Some(request)) = payload else {
+            return Reply::private(TRADE_USAGE);
+        };
+        let mut header = String::new();
+        if let TradeRequest::Act(action) = request {
+            let tx = match self.store.pool().begin().await {
+                Ok(tx) => tx,
+                Err(error) => {
+                    error!(%error, "failed to begin the trade transaction");
+                    return Reply::private("Trading is unavailable right now.");
+                }
+            };
+            match graphite_services::commit_trade_request_v1(
+                tx,
+                discord_user_id,
+                &external_request_key,
+                &action,
+            )
+            .await
+            {
+                Ok(receipt) if receipt.committed => {
+                    return Reply::public(format!(
+                        "Trade completed. Your fee: {} Money.",
+                        receipt.fee
+                    ));
+                }
+                Ok(receipt) if receipt.cancelled => {
+                    return Reply::public("Trade cancelled; escrow returned.");
+                }
+                Ok(_) => header = "Trade updated.\n".to_owned(),
+                Err(error) => {
+                    warn!(%error, "trade request rejected");
+                    return Reply::private(format!("Trade request failed: {error}"));
+                }
+            }
+        }
+        match graphite_services::load_trade(self.store.pool(), discord_user_id).await {
+            // Public so the partner sees the exact offer and revision being confirmed.
+            Ok(Some(view)) => Reply::public(format!("{header}{}", render_trade(&view))),
+            Ok(None) => Reply::private(format!("You have no open trade. {TRADE_USAGE}")),
+            Err(error) => {
+                warn!(%error, "trade status rejected");
+                Reply::private(format!("Trade request failed: {error}"))
+            }
+        }
+    }
+
     async fn market_reply(
         &self,
         discord_user_id: u64,
@@ -1236,6 +1305,70 @@ fn render_stats(stats: &graphite_services::PlayerStats) -> String {
         stats.fishing_casts,
         stats.quests_claimed
     )
+}
+
+const TRADE_USAGE: &str = "Usage: `g trade open @user`, `money <amount>`, `item <name> <quantity>`, `lock`, `confirm <revision>`, `cancel`.";
+
+fn parse_trade_request(args: &str) -> Option<TradeRequest> {
+    let words: Vec<&str> = args.split_ascii_whitespace().collect();
+    let Some((action, rest)) = words.split_first() else {
+        return Some(TradeRequest::Status);
+    };
+    let action = match (action.to_ascii_lowercase().as_str(), rest) {
+        ("status", []) => return Some(TradeRequest::Status),
+        ("open", [user]) => TradeAction::Open {
+            partner_discord_user_id: user
+                .trim_start_matches("<@")
+                .trim_start_matches('!')
+                .trim_end_matches('>')
+                .parse()
+                .ok()?,
+        },
+        ("money", [amount]) => TradeAction::Money(amount.parse().ok()?),
+        ("item", [item @ .., quantity]) if !item.is_empty() => TradeAction::Item {
+            item: item.join(" "),
+            quantity: quantity.parse().ok()?,
+        },
+        ("lock", []) => TradeAction::Lock,
+        ("confirm", [revision]) => TradeAction::Confirm {
+            revision: revision.parse().ok()?,
+        },
+        ("cancel", []) => TradeAction::Cancel,
+        _ => return None,
+    };
+    Some(TradeRequest::Act(action))
+}
+
+fn render_trade(view: &graphite_services::TradeView) -> String {
+    let mut content = format!(
+        "**Trade, revision {}**{}",
+        view.revision,
+        if view.expired {
+            " (timed out: cancel to release)"
+        } else {
+            ""
+        }
+    );
+    for side in &view.sides {
+        let items: Vec<String> = side
+            .items
+            .iter()
+            .map(|(key, quantity)| format!("{key} x{quantity}"))
+            .collect();
+        content.push_str(&format!(
+            "\n<@{}>: {} Money{}{}{}",
+            side.discord_user_id,
+            side.money,
+            if items.is_empty() { "" } else { ", " },
+            items.join(", "),
+            match (side.locked, side.confirmed) {
+                (_, true) => " ✅ confirmed",
+                (true, false) => " 🔒 locked",
+                _ => "",
+            }
+        ));
+    }
+    content
 }
 
 const MARKET_USAGE: &str = "Usage: `g market [browse <item>]`, `g market list <item> <quantity> <unit price>`, `g market buy <listing> [quantity]`, `g market cancel <listing>`.";
@@ -1732,6 +1865,29 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
             }
             CommandPayload::Pay { recipient, amount }
         }
+        CommandId::Trade => {
+            let mut action = "status".to_owned();
+            let mut item = String::new();
+            let (mut user, mut number) = (None, None);
+            for option in options {
+                match (option.name.as_str(), &option.value) {
+                    ("action", CommandDataOptionValue::String(value)) => action.clone_from(value),
+                    ("user", CommandDataOptionValue::User(id)) => user = Some(id.get()),
+                    ("item", CommandDataOptionValue::String(value)) => item.clone_from(value),
+                    ("number", CommandDataOptionValue::Integer(value)) => number = Some(*value),
+                    _ => {}
+                }
+            }
+            let number = number.map(|v| v.to_string()).unwrap_or_default();
+            let args = match action.as_str() {
+                "open" => format!("open {}", user.map(|v| v.to_string()).unwrap_or_default()),
+                "money" => format!("money {number}"),
+                "item" => format!("item {item} {number}"),
+                "confirm" => format!("confirm {number}"),
+                other => other.to_owned(),
+            };
+            CommandPayload::Trade(parse_trade_request(&args))
+        }
         CommandId::Market => {
             let mut action = "browse".to_owned();
             let mut item = String::new();
@@ -1852,6 +2008,7 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
         CommandId::Sell => parse_text_sell(args),
         CommandId::Quests => CommandPayload::Quests(parse_quest_request(args)),
         CommandId::Market => CommandPayload::Market(parse_market_request(args)),
+        CommandId::Trade => CommandPayload::Trade(parse_trade_request(args)),
         CommandId::Leaderboard => CommandPayload::Leaderboard(parse_leaderboard_request(args)),
         CommandId::Buy => match parse_text_sell(args) {
             CommandPayload::Sell { item, quantity } => CommandPayload::Buy { item, quantity },
@@ -1997,6 +2154,36 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                 )
                 .required(true)
                 .min_int_value(1),
+            ),
+        CreateCommand::new("trade")
+            .description("Trade Money and resources directly with another player")
+            .add_option(
+                CreateCommandOption::new(CommandOptionType::String, "action", "Default: status")
+                    .add_string_choice("Status", "status")
+                    .add_string_choice("Open", "open")
+                    .add_string_choice("Offer Money", "money")
+                    .add_string_choice("Offer item", "item")
+                    .add_string_choice("Lock", "lock")
+                    .add_string_choice("Confirm", "confirm")
+                    .add_string_choice("Cancel", "cancel"),
+            )
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::User,
+                "user",
+                "Partner (open)",
+            ))
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::String,
+                "item",
+                "Item name or key",
+            ))
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::Integer,
+                    "number",
+                    "Money, quantity or revision",
+                )
+                .min_int_value(0),
             ),
         CreateCommand::new("market")
             .description("Browse, list, buy or cancel on the player Market")
@@ -2175,12 +2362,16 @@ fn decode_hex_32(name: &str, value: &str) -> Result<[u8; 32]> {
     Ok(output)
 }
 
-fn spawn_bank_interest_worker(bank_interest: BankInterestService) {
+fn spawn_bank_interest_worker(bank_interest: BankInterestService, store: PgStore) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(BANK_INTEREST_SCAN_INTERVAL);
+        // The binary has one maintenance worker, so trade timeouts share its tick.
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             interval.tick().await;
+            if let Err(error) = graphite_services::expire_trades(store.pool()).await {
+                error!(%error, "trade timeout sweep failed");
+            }
             for _ in 0..BANK_INTEREST_MAX_BATCHES_PER_TICK {
                 match bank_interest
                     .accrue_due_interest_batch(BANK_INTEREST_BATCH_SIZE)
@@ -2229,7 +2420,7 @@ async fn main() -> Result<()> {
     }
 
     let bank_interest = BankInterestService::new(store.clone());
-    spawn_bank_interest_worker(bank_interest.clone());
+    spawn_bank_interest_worker(bank_interest.clone(), store.clone());
     let app = Arc::new(App {
         bank: BankService::new(store.clone()),
         bank_interest,
@@ -2316,6 +2507,29 @@ mod fish_tests {
         );
         for bad in ["list 10 50", "buy x", "cancel 0", "steal 1"] {
             assert_eq!(parse_market_request(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn trade_arguments_parse_mentions_and_reject_garbage() {
+        use super::{TradeRequest, parse_trade_request};
+        use graphite_services::TradeAction;
+        assert_eq!(parse_trade_request(""), Some(TradeRequest::Status));
+        assert_eq!(
+            parse_trade_request("open <@42>"),
+            Some(TradeRequest::Act(TradeAction::Open {
+                partner_discord_user_id: 42
+            }))
+        );
+        assert_eq!(
+            parse_trade_request("item iron ore 3"),
+            Some(TradeRequest::Act(TradeAction::Item {
+                item: "iron ore".to_owned(),
+                quantity: 3
+            }))
+        );
+        for bad in ["confirm", "open x", "item 3", "steal"] {
+            assert_eq!(parse_trade_request(bad), None, "{bad}");
         }
     }
 

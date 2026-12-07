@@ -94,6 +94,8 @@ pub struct ManualMiningReceiptV1 {
 pub enum ManualMiningError {
     #[error("the Nether depths stay locked until the Portal unlock exists")]
     NetherLocked,
+    #[error("cancel your locked trade before a death-risk expedition")]
+    LockedTradeEscrow,
     #[error("deeper depths currently require the Starter Sword")]
     UnsupportedSword,
     #[error("deeper depths currently require Starter armor pieces")]
@@ -208,6 +210,18 @@ pub async fn commit_manual_mining_request_v1(
                 available: wallet,
                 required: operating_cost,
             });
+        }
+        // Escrowed assets would survive death, so a locked trade blocks the expedition. The
+        // balance lock above serializes this against locking a trade side.
+        let escrowed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM trade_offers o JOIN trade_sessions s ON s.id = o.session_id \
+              WHERE o.player_id = $1 AND o.locked AND s.state = 'OPEN')",
+        )
+        .bind(player_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if escrowed {
+            return Err(ManualMiningError::LockedTradeEscrow);
         }
         wallet
     } else {
