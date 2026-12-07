@@ -72,6 +72,7 @@ mod fishing_unmodified_line_stage;
 mod fishing_variant;
 mod fishing_weight_bridge;
 mod forge;
+mod forge_jobs;
 mod grinding;
 mod integrity_policy;
 mod manual_action_cooldown;
@@ -513,6 +514,10 @@ pub use forge::{
     AdvancedForgeStackRecipe, ForgeFailurePolicy, ForgePolicyError, ForgePostConfirmCancellation,
     ForgeSuccessChance, advanced_forge_promotion_policy, advanced_forge_stack_policy,
     project_promoted_durability,
+};
+pub use forge_jobs::{
+    ForgeClaimReceiptV1, ForgeError, ForgeRecipe, ForgeStartReceiptV1, ForgedItemV1,
+    commit_forge_claim_request_v1, commit_forge_start_request_v1, forge_recipe,
 };
 pub use graphite_core::{CanonicalEnchant, EnchantConflictScope, canonical_enchant_conflict_scope};
 pub use grinding::{
