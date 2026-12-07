@@ -148,7 +148,10 @@ pub async fn commit_enchant_book_request_v1(
     let composed = match category.as_str() {
         "ARMOR" => matches!(enchant, E::Protection | E::Unbreaking),
         "SWORD" => matches!(enchant, E::Sharpness | E::Unbreaking),
-        "PICKAXE" => matches!(enchant, E::Efficiency | E::Fortune | E::Unbreaking),
+        "PICKAXE" => matches!(
+            enchant,
+            E::Efficiency | E::Fortune | E::Smelt | E::Unbreaking
+        ),
         _ => true,
     };
     if !composed {

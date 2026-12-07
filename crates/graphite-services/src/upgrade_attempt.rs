@@ -177,7 +177,7 @@ async fn attempt(
             AND NOT i.is_starter \
             AND NOT EXISTS (SELECT 1 FROM item_instance_embedded_enchants e \
                              WHERE e.item_instance_id = i.id \
-                               AND e.enchant_key NOT IN ('SHARPNESS', 'EFFICIENCY', 'FORTUNE', 'UNBREAKING')) \
+                               AND e.enchant_key NOT IN ('SHARPNESS', 'EFFICIENCY', 'FORTUNE', 'SMELT', 'UNBREAKING')) \
           FOR UPDATE OF i",
     )
     .bind(item_id)

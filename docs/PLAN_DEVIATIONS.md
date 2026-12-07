@@ -3894,3 +3894,7 @@ Evidence: spec fixes success, +N eligibility, Orb base price, appraisal-percenta
 ## Fortune in manual Mining (frozen Level X value; PROPOSED eligibility)
 
 Evidence: spec fixes +20% expected quantity at Level X on eligible ordinary ore, with no extra durability and special/mutation drops excluded. PROPOSED: linear 2% per level; eligible rows are metal ores, coal, bauxite, lapis, redstone and Nether quartz (stone-like blocks, gems and Ancient Debris excluded); the fractional part is one stochastic bonus unit per resource. Fortune adds no pressure or Activity EXP. Not smoke-tested on real Discord.
+
+## Smelt enchant in manual Mining (frozen Level X value; PROPOSED scope)
+
+Evidence: spec fixes a 20% chance at Level X that raw ore auto-smelts without Coal, time or Smelting EXP. PROPOSED: linear 2% per level, rolled per unit after Fortune; only ores with a one-to-one SMELT recipe qualify, and Ancient Debris stays raw. Not smoke-tested on real Discord.
