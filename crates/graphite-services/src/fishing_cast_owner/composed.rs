@@ -11,7 +11,7 @@ use crate::fishing_mending::apply_manual_fishing_mending_v1;
 use crate::fishing_terminal::finalize_manual_fishing_composed_v1;
 use crate::fishing_unmodified_line_stage::resolve_manual_composed_line_stage_v1;
 use crate::{
-    manual_fishing_leveled_cooldown_v2, preview_manual_fishing_fish_candidate_v2,
+    manual_fishing_rod_cooldown_v3, preview_manual_fishing_fish_candidate_v2,
     resolve_manual_fishing_leveled_branch_v2, resolve_manual_fishing_unbreaking_wear_v2,
 };
 
@@ -83,7 +83,10 @@ impl PendingManualFishingCastV1<'_> {
         &self,
         loadout: ManualFishingLoadoutV1,
     ) -> Result<ManualMineFishCooldownPolicy, ManualFishingCastOwnerError> {
-        Ok(manual_fishing_leveled_cooldown_v2(loadout.lure)?)
+        Ok(manual_fishing_rod_cooldown_v3(
+            loadout.lure,
+            loadout.gold_rod,
+        )?)
     }
 
     /// Treasure X reweights the outer branch; every other modifier keeps the frozen base weights.
@@ -96,6 +99,7 @@ impl PendingManualFishingCastV1<'_> {
             loadout.treasure,
             loadout.luck_of_the_sea,
             loadout.treasure_bait,
+            loadout.gold_rod,
         )?)
     }
 
@@ -126,6 +130,7 @@ impl PendingManualFishingCastV1<'_> {
                 loadout.rare_bait,
                 loadout.quality_bait,
                 loadout.luck,
+                loadout.gold_rod,
             )?);
         }
         let numeric = candidates

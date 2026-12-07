@@ -604,8 +604,9 @@ pub(crate) async fn finalize_manual_fishing_composed_v1(
     if loadout.validate().is_err() || loadout.modifier_count() < 1 {
         return Err(ManualFishingModifierTerminalError::InvalidModifierProvenance);
     }
-    let expected_cooldown = crate::manual_fishing_leveled_cooldown_v2(loadout.lure)
-        .map_err(|_| ManualFishingModifierTerminalError::InvalidModifierProvenance)?;
+    let expected_cooldown =
+        crate::manual_fishing_rod_cooldown_v3(loadout.lure, loadout.gold_rod)
+            .map_err(|_| ManualFishingModifierTerminalError::InvalidModifierProvenance)?;
     if receipt.cooldown_millis != expected_cooldown.cooldown_millis {
         return Err(ManualFishingModifierTerminalError::InvalidModifierProvenance);
     }

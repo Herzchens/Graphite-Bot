@@ -370,7 +370,8 @@ pub use fishing_gold_rod::{
 pub use fishing_leveled_kernels::{
     ManualFishingLeveledKernelError, manual_fishing_leveled_branch_weights_v2,
     manual_fishing_leveled_cooldown_v2, manual_fishing_leveled_species_weights_v2,
-    resolve_manual_fishing_leveled_branch_v2, resolve_manual_fishing_unbreaking_wear_v2,
+    manual_fishing_rod_cooldown_v3, resolve_manual_fishing_leveled_branch_v2,
+    resolve_manual_fishing_unbreaking_wear_v2,
 };
 pub use fishing_limits::MAX_FISH_PER_CAST;
 pub use fishing_loadout::{ManualFishingLoadoutError, ManualFishingLoadoutV1};

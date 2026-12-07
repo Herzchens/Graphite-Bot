@@ -3870,3 +3870,7 @@ Evidence: spec §18 charges 60% of any positive appraisal delta atomically. `/up
 ## Gold Pickaxe and Gold Sword in manual Mining (frozen values; PROPOSED readings)
 
 Evidence: spec fixes the 12-18 roll range, C3 cap, +10% action speed, +20% relative rare-find weight and 8% non-recursive Petrify. PROPOSED: rare-find means gem rows and Ancient Debris; Petrify is an immediate second strike on a surviving target (equivalent to immobilize plus one bonus hit). Gold Rod bonuses are still not composed. Not smoke-tested on real Discord.
+
+## Gold Rod in the composed manual Fishing route (frozen values)
+
+Evidence: spec fixes +10% action speed (shared bucket), +15% relative Rare-or-better species and Treasure branch weight, and no Abyss capability. A Gold Rod now counts as a modifier and uses the composed owner; the narrow single-modifier owners still reject Gold. The former router test that pinned fail-closed Gold was replaced because the requirement is now implemented. Not smoke-tested on real Discord.

@@ -16,6 +16,9 @@ use crate::{
 /// gameplay rule. Unsupported content (Gold Rod) is rejected rather than approximated.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ManualFishingLoadoutV1 {
+    /// Gold Rod side-grade: +10% speed, +15% rare-or-better species and Treasure weight.
+    #[serde(default)]
+    pub gold_rod: bool,
     pub strengthen: Option<u8>,
     pub sharp_hook: Option<u8>,
     /// Fishing Rod Treasure level I-X (+8% relative Treasure branch weight per level).
@@ -69,12 +72,14 @@ impl ManualFishingLoadoutV1 {
         embedded_enchants: impl IntoIterator<Item = (CanonicalEnchant, u8)>,
         consumed_baits: impl IntoIterator<Item = FishingBait>,
     ) -> Result<Self, ManualFishingLoadoutError> {
-        match rod {
-            EquippedFishingRodKind::Ordinary { tier } if tier != EquipmentTier::Gold => {}
-            _ => return Err(ManualFishingLoadoutError::UnsupportedRod),
-        }
+        let EquippedFishingRodKind::Ordinary { tier } = rod else {
+            return Err(ManualFishingLoadoutError::UnsupportedRod);
+        };
 
-        let mut loadout = Self::default();
+        let mut loadout = Self {
+            gold_rod: tier == EquipmentTier::Gold,
+            ..Self::default()
+        };
         let mut seen: Vec<CanonicalEnchant> = Vec::new();
         for (enchant, level) in embedded_enchants {
             if seen.contains(&enchant) {
@@ -148,7 +153,8 @@ impl ManualFishingLoadoutV1 {
     /// Number of active gameplay modifiers, counting Bait Rack and consumed baits.
     #[must_use]
     pub fn modifier_count(self) -> u8 {
-        u8::from(self.strengthen.is_some())
+        u8::from(self.gold_rod)
+            + u8::from(self.strengthen.is_some())
             + u8::from(self.sharp_hook.is_some())
             + u8::from(self.treasure.is_some())
             + u8::from(self.unbreaking.is_some())
@@ -318,18 +324,22 @@ mod tests {
     }
 
     #[test]
-    fn gold_starter_unsupported_content_and_duplicates_fail_closed() {
-        for rod in [
-            EquippedFishingRodKind::StarterBasic,
-            EquippedFishingRodKind::Ordinary {
-                tier: EquipmentTier::Gold,
-            },
-        ] {
-            assert_eq!(
-                ManualFishingLoadoutV1::from_locked_state(rod, [], []),
-                Err(ManualFishingLoadoutError::UnsupportedRod)
-            );
-        }
+    fn starter_unsupported_content_and_duplicates_fail_closed() {
+        assert_eq!(
+            ManualFishingLoadoutV1::from_locked_state(EquippedFishingRodKind::StarterBasic, [], []),
+            Err(ManualFishingLoadoutError::UnsupportedRod)
+        );
+        assert_eq!(
+            ManualFishingLoadoutV1::from_locked_state(
+                EquippedFishingRodKind::Ordinary {
+                    tier: EquipmentTier::Gold,
+                },
+                [],
+                []
+            )
+            .map(|loadout| (loadout.gold_rod, loadout.modifier_count())),
+            Ok((true, 1))
+        );
         assert_eq!(
             ManualFishingLoadoutV1::from_locked_state(WOOD, [(CanonicalEnchant::Luck, 3)], [])
                 .map(|loadout| loadout.luck),

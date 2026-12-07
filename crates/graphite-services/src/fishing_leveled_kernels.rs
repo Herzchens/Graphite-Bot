@@ -79,17 +79,34 @@ pub fn resolve_manual_fishing_unbreaking_wear_v2(
 pub fn manual_fishing_leveled_cooldown_v2(
     lure_level: Option<u8>,
 ) -> Result<ManualMineFishCooldownPolicy, ManualFishingLeveledKernelError> {
-    let Some(level) = lure_level else {
-        return Ok(manual_mine_fish_cooldown_policy(&[])?);
-    };
-    let FishingRodLinearLevelEffect::Lure {
-        action_speed_rating_permille,
-    } = fishing_rod_linear_level_policy(FishingRodEnchant::Lure, level)?.effect
-    else {
-        return Err(ManualFishingLeveledKernelError::UnexpectedEffect);
-    };
-    let bonus = ActionSpeedBonus::new(u64::from(action_speed_rating_permille), 1_000)?;
-    Ok(manual_mine_fish_cooldown_policy(&[bonus])?)
+    manual_fishing_rod_cooldown_v3(lure_level, false)
+}
+
+/// Lure and the Gold Rod's +10% add in the shared action-speed bucket.
+pub fn manual_fishing_rod_cooldown_v3(
+    lure_level: Option<u8>,
+    gold_rod: bool,
+) -> Result<ManualMineFishCooldownPolicy, ManualFishingLeveledKernelError> {
+    let mut bonuses = Vec::new();
+    if let Some(level) = lure_level {
+        let FishingRodLinearLevelEffect::Lure {
+            action_speed_rating_permille,
+        } = fishing_rod_linear_level_policy(FishingRodEnchant::Lure, level)?.effect
+        else {
+            return Err(ManualFishingLeveledKernelError::UnexpectedEffect);
+        };
+        bonuses.push(ActionSpeedBonus::new(
+            u64::from(action_speed_rating_permille),
+            1_000,
+        )?);
+    }
+    if gold_rod {
+        bonuses.push(ActionSpeedBonus::new(
+            u64::from(crate::GOLD_ROD_ACTION_SPEED_RATING_PERCENT),
+            100,
+        )?);
+    }
+    Ok(manual_mine_fish_cooldown_policy(&bonuses)?)
 }
 
 /// Integer CatchBranch weights (Fish, Junk, Treasure) for optional Treasure and Luck of the Sea levels.
@@ -152,9 +169,17 @@ pub fn resolve_manual_fishing_leveled_branch_v2(
     treasure_level: Option<u8>,
     luck_of_sea_level: Option<u8>,
     treasure_bait: bool,
+    gold_rod: bool,
 ) -> Result<FishingCatchBranch, ManualFishingLeveledKernelError> {
-    let weights =
+    let mut weights =
         manual_fishing_leveled_branch_weights_v2(treasure_level, luck_of_sea_level, treasure_bait)?;
+    if gold_rod {
+        // Treasure x23/20 (+15%).
+        weights[0] *= 20;
+        weights[1] *= 20;
+        weights[2] *= 23;
+        reduce_by_gcd(&mut weights);
+    }
     let selected = rng.sample_weighted_v1(ManualFishingWeightedDrawV1::CatchBranch, &weights)?;
     Ok(BRANCHES[selected])
 }
@@ -231,7 +256,7 @@ mod tests {
         );
         for rng in contexts() {
             assert_eq!(
-                resolve_manual_fishing_leveled_branch_v2(rng, None, None, false).unwrap(),
+                resolve_manual_fishing_leveled_branch_v2(rng, None, None, false, false).unwrap(),
                 resolve_manual_fishing_unmodified_base_branch_v1(rng).unwrap()
             );
         }
@@ -245,7 +270,8 @@ mod tests {
         );
         for rng in contexts() {
             assert_eq!(
-                resolve_manual_fishing_leveled_branch_v2(rng, Some(10), None, false).unwrap(),
+                resolve_manual_fishing_leveled_branch_v2(rng, Some(10), None, false, false)
+                    .unwrap(),
                 resolve_manual_fishing_treasure_x_branch_v1(rng).unwrap()
             );
         }
