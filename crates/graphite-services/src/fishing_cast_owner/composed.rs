@@ -124,6 +124,7 @@ impl PendingManualFishingCastV1<'_> {
                 fish_slot,
                 loadout.luck_of_the_sea,
                 loadout.rare_bait,
+                loadout.quality_bait,
             )?);
         }
         let numeric = candidates

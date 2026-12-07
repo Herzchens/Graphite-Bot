@@ -1,9 +1,10 @@
 use thiserror::Error;
 
 use crate::{
-    FishingArea, FishingFishInstanceDeliveryRequestV1, FishingNumericError, ManualFishingPpmDrawV1,
-    ManualFishingRngContext, ManualFishingRngDrawError, ManualFishingWeightedDrawV1,
-    fishing_area_species_pool, fishing_variant_catalog, resolve_fish_instance_numeric_v1,
+    FishingArea, FishingFishInstanceDeliveryRequestV1, FishingNumericError, FishingVariant,
+    ManualFishingPpmDrawV1, ManualFishingRngContext, ManualFishingRngDrawError,
+    ManualFishingWeightedDrawV1, fishing_area_species_pool, fishing_variant_catalog,
+    resolve_fish_instance_numeric_v1,
 };
 
 pub const BASE_FISH_VARIANT_WEIGHT_SCALE_V1: u64 = 200;
@@ -39,10 +40,10 @@ pub fn preview_manual_fishing_unmodified_fish_candidate_v1(
     area: FishingArea,
     fish_slot: u8,
 ) -> Result<FishingFishInstanceDeliveryRequestV1, ManualFishingUnmodifiedFishCandidateError> {
-    preview_manual_fishing_fish_candidate_v2(rng, area, fish_slot, None, false)
+    preview_manual_fishing_fish_candidate_v2(rng, area, fish_slot, None, false, false)
 }
 
-/// Fish candidate preview with an optional Luck of the Sea level I-X and Rare Bait on the species draw.
+/// Fish candidate preview with an optional Luck of the Sea level I-X, Rare Bait and Quality Bait.
 ///
 /// With `None` it is exactly the unmodified candidate; a level only reweights the species pool
 /// (rare-or-better rows) before the same pinned `FishSpecies` draw.
@@ -52,6 +53,7 @@ pub fn preview_manual_fishing_fish_candidate_v2(
     fish_slot: u8,
     luck_of_the_sea_level: Option<u8>,
     rare_bait: bool,
+    quality_bait: bool,
 ) -> Result<FishingFishInstanceDeliveryRequestV1, ManualFishingUnmodifiedFishCandidateError> {
     let species_pool = fishing_area_species_pool(area);
     if species_pool.is_empty() {
@@ -78,7 +80,18 @@ pub fn preview_manual_fishing_fish_candidate_v2(
         if denominator == 0 || !numerator.is_multiple_of(denominator) {
             return Err(ManualFishingUnmodifiedFishCandidateError::UnsupportedVariantProbability);
         }
-        variant_weights.push(numerator / denominator);
+        let weight = numerator / denominator;
+        // Quality Bait raises every non-normal variant's relative weight by 11/10 (Normal x10).
+        variant_weights.push(if quality_bait {
+            weight
+                * if variant.variant == FishingVariant::Normal {
+                    10
+                } else {
+                    11
+                }
+        } else {
+            weight
+        });
     }
     let variant_index = rng.sample_weighted_v1(
         ManualFishingWeightedDrawV1::FishVariant { fish_slot },
@@ -95,7 +108,7 @@ pub fn preview_manual_fishing_fish_candidate_v2(
         variant,
         weight_quantile_ppm,
         biological_noise_quantile_ppm,
-        false,
+        quality_bait,
     )?;
 
     Ok(FishingFishInstanceDeliveryRequestV1 {
@@ -143,5 +156,45 @@ mod tests {
             assert!(!rows.is_empty());
             assert!(rows.iter().all(|row| row.pool_weight > 0));
         }
+    }
+
+    #[test]
+    fn quality_bait_keeps_the_species_draw_and_shifts_the_weight_center_up() {
+        use crate::ManualFishingRngContext;
+        let mut heavier = 0_u32;
+        for seed in 0..64_u8 {
+            let rng = ManualFishingRngContext::for_test(seed, u128::from(seed) + 1);
+            let plain = preview_manual_fishing_fish_candidate_v2(
+                rng,
+                FishingArea::River,
+                0,
+                None,
+                false,
+                false,
+            )
+            .unwrap();
+            let quality = preview_manual_fishing_fish_candidate_v2(
+                rng,
+                FishingArea::River,
+                0,
+                None,
+                false,
+                true,
+            )
+            .unwrap();
+            // Same species draw (Quality changes neither species weights nor their RNG domain).
+            assert_eq!(plain.numeric.species, quality.numeric.species);
+            if plain.numeric.variant == quality.numeric.variant
+                && quality.numeric.weight_scaled_grams() >= plain.numeric.weight_scaled_grams()
+                && quality.numeric.quality_bait_active
+            {
+                heavier += 1;
+            }
+        }
+        // A fixed seed sweep cannot prove the distribution, but the center shift must show up.
+        assert!(
+            heavier > 0,
+            "x21/20 center shift must raise sampled weights"
+        );
     }
 }
