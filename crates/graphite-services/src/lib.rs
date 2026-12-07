@@ -24,6 +24,7 @@ mod fishing_capability;
 mod fishing_capability_routing;
 mod fishing_cast_owner;
 mod fishing_cast_preflight;
+mod fishing_cast_summary;
 mod fishing_catch_branch_composition;
 mod fishing_direct_book_roll;
 mod fishing_droptable;
@@ -247,6 +248,9 @@ pub use fishing_cast_owner::{
 };
 pub use fishing_cast_preflight::{
     ManualFishingCastPreflight, ManualFishingCastPreflightError, lock_manual_fishing_cast_preflight,
+};
+pub use fishing_cast_summary::{
+    ManualFishingCastSummaryFishV1, ManualFishingCastSummaryOutcomeV1, ManualFishingCastSummaryV1,
 };
 pub use fishing_catch_branch_composition::{
     FISHING_BRANCH_PRE_CAP_WEIGHT_DENOMINATOR_V1, FishingCatchBranchPreCapWeightsV1,

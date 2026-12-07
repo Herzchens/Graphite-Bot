@@ -863,6 +863,9 @@ async fn composed_leveled_enchants_commit_with_level_exact_cooldown_wear_and_luc
         let ManualFishingSupportedTerminalReceiptV1::Composed(receipt) = &first else {
             panic!("router must select the composed terminal owner");
         };
+        let summary = first.summary().expect("composed receipts are summarized");
+        assert_eq!(summary.operation_id, receipt.operation_id);
+        assert_eq!(summary.cooldown_millis, receipt.cooldown_millis);
         let loadout = receipt.loadout;
         assert_eq!(
             (
