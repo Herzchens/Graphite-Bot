@@ -89,6 +89,7 @@ mod mining_pressure_state;
 mod mining_special_proc;
 mod modifier_registry;
 mod mosaic;
+mod npc_sale;
 mod ordinary_forge;
 mod pay;
 mod percentage_fee;
@@ -585,6 +586,10 @@ pub use modifier_registry::{
 pub use mosaic::{
     MOSAIC_DRAW_SCALE_PPM, MOSAIC_MAX_LEVEL, MOSAIC_MAX_REFUND_PPM, MOSAIC_REFUND_PPM_PER_LEVEL,
     MosaicPolicyError, MosaicRefundPolicy, mosaic_refund_policy, resolve_mosaic_refund_units,
+};
+pub use npc_sale::{
+    NPC_SALE_OPERATION_KIND, NPC_SALE_OPERATION_POLICY_VERSION, NpcSaleError, NpcSaleReceiptV1,
+    commit_npc_sale_request_v1, npc_sale_request_hash_v1,
 };
 pub use ordinary_forge::{
     FreshForgeOutcomePolicy, FreshForgeOutputLocation, FreshOrdinaryForgePolicyError,
