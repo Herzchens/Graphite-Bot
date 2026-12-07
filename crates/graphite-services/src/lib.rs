@@ -391,6 +391,7 @@ pub use fishing_numeric::{
     FISHING_NUMERIC_DRAW_SCALE_PPM, FISHING_NUMERIC_POLICY_VERSION, FishingFishInstanceNumericV1,
     FishingNumericError, ManualFishingLineBreakChanceV1,
     preview_manual_fishing_line_break_chance_v1, resolve_fish_instance_numeric_v1,
+    resolve_fish_instance_numeric_v2,
 };
 pub use fishing_operation::{
     ManualFishingOperationError, ManualFishingOperationResolutionV1, ManualFishingOperationV1,

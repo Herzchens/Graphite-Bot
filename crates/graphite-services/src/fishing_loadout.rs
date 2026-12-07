@@ -13,7 +13,7 @@ use crate::{
 /// settlement owned by the cast transaction; callers never choose it. Every supported modifier
 /// acts on a different, independently pinned stage (branch, quantity, capability, over-cap, wear,
 /// cooldown, capacity), so any combination of the fields below composes without a new
-/// gameplay rule. Unsupported content (Gold Rod, plain Luck) is rejected rather than approximated.
+/// gameplay rule. Unsupported content (Gold Rod) is rejected rather than approximated.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ManualFishingLoadoutV1 {
     pub strengthen: Option<u8>,
@@ -26,6 +26,9 @@ pub struct ManualFishingLoadoutV1 {
     pub lure: Option<u8>,
     /// Luck of the Sea level I-X (+6% rare-or-better species, -3% Junk per level).
     pub luck_of_the_sea: Option<u8>,
+    /// Plain Luck level I-X (+2% expected size value per level).
+    #[serde(default)]
+    pub luck: Option<u8>,
     pub multicatch: Option<u8>,
     pub multi_treasure: Option<u8>,
     pub bait_rack: Option<u8>,
@@ -107,6 +110,9 @@ impl ManualFishingLoadoutV1 {
                 CanonicalEnchant::LuckOfTheSea => {
                     loadout.luck_of_the_sea = Some(ranged(FISHING_ROD_LINEAR_LEVEL_MAX)?);
                 }
+                CanonicalEnchant::Luck => {
+                    loadout.luck = Some(ranged(FISHING_ROD_LINEAR_LEVEL_MAX)?);
+                }
                 CanonicalEnchant::Mending => {
                     ranged(canonical_enchant_max_resulting_level(
                         CanonicalEnchant::Mending,
@@ -148,6 +154,7 @@ impl ManualFishingLoadoutV1 {
             + u8::from(self.unbreaking.is_some())
             + u8::from(self.lure.is_some())
             + u8::from(self.luck_of_the_sea.is_some())
+            + u8::from(self.luck.is_some())
             + u8::from(self.multicatch.is_some())
             + u8::from(self.multi_treasure.is_some())
             + u8::from(self.bait_rack.is_some())
@@ -226,6 +233,9 @@ impl ManualFishingLoadoutV1 {
         }
         if let Some(level) = self.luck_of_the_sea {
             push(CanonicalEnchant::LuckOfTheSea, level);
+        }
+        if let Some(level) = self.luck {
+            push(CanonicalEnchant::Luck, level);
         }
         if self.mending {
             push(
@@ -321,10 +331,9 @@ mod tests {
             );
         }
         assert_eq!(
-            ManualFishingLoadoutV1::from_locked_state(WOOD, [(CanonicalEnchant::Luck, 1)], []),
-            Err(ManualFishingLoadoutError::UnsupportedEnchant(
-                CanonicalEnchant::Luck
-            ))
+            ManualFishingLoadoutV1::from_locked_state(WOOD, [(CanonicalEnchant::Luck, 3)], [])
+                .map(|loadout| loadout.luck),
+            Ok(Some(3))
         );
         assert_eq!(
             ManualFishingLoadoutV1::from_locked_state(WOOD, [(CanonicalEnchant::Mending, 2)], []),

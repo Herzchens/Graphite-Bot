@@ -260,7 +260,7 @@ async fn supported_terminal_router_derives_strengthen_level_from_locked_rod() {
 }
 
 #[tokio::test]
-async fn supported_terminal_router_keeps_plain_luck_fail_closed_and_rolls_back_preflight() {
+async fn supported_terminal_router_keeps_gold_rods_fail_closed_and_rolls_back_preflight() {
     let Some(store) = test_store().await else {
         return;
     };
@@ -273,7 +273,7 @@ async fn supported_terminal_router_keeps_plain_luck_fail_closed_and_rolls_back_p
         player_id,
         nonce,
         "router-lure-ix",
-        "WOOD",
+        "GOLD",
         200,
         600,
         false,
@@ -281,7 +281,6 @@ async fn supported_terminal_router_keeps_plain_luck_fail_closed_and_rolls_back_p
         3,
     )
     .await;
-    seed_enchant(&store, rod_id, "LUCK", 1).await;
     let key = format!("test:manual-fishing-request:{nonce}:router-lure-ix");
 
     let operation = {
@@ -1082,7 +1081,7 @@ async fn composed_mending_spends_only_newly_earned_aexp_and_restores_whole_durab
 }
 
 #[tokio::test]
-async fn supported_terminal_router_keeps_composed_loadout_with_unsupported_enchant_fail_closed() {
+async fn composed_plain_luck_commits_records_the_level_and_replays() {
     let Some(store) = test_store().await else {
         return;
     };
@@ -1108,22 +1107,30 @@ async fn supported_terminal_router_keeps_composed_loadout_with_unsupported_encha
     let key = format!("test:manual-fishing-request:{nonce}:router-composed-mending");
     let operation = create_pending_request(&store, actor, &key, FishingArea::River).await;
 
-    let error = commit_supported_manual_fishing_cast_request_v1(
-        store.pool().begin().await.unwrap(),
-        u64::try_from(actor).unwrap(),
-        &key,
-        FishingArea::River,
-    )
-    .await
-    .unwrap_err();
-    assert!(matches!(
-        error,
-        ManualFishingCastOwnerError::SupportedTerminalRouteUnavailable
-    ));
+    let commit = || async {
+        commit_supported_manual_fishing_cast_request_v1(
+            store.pool().begin().await.unwrap(),
+            u64::try_from(actor).unwrap(),
+            &key,
+            FishingArea::River,
+        )
+        .await
+        .unwrap()
+    };
+    let first = commit().await;
+    assert_eq!(commit().await, first);
     assert_eq!(
         operation_state(&store, operation.operation_id).await,
-        "PENDING"
+        "COMMITTED"
     );
+    let unlabelled: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM item_instances WHERE created_by_operation_id = $1          AND state->>'provenance' = 'FISHING_CATCH' AND state->>'luck_level' IS DISTINCT FROM '3'",
+    )
+    .bind(operation.operation_id)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(unlabelled, 0);
 }
 
 #[tokio::test]
