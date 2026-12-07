@@ -260,7 +260,7 @@ async fn supported_terminal_router_derives_strengthen_level_from_locked_rod() {
 }
 
 #[tokio::test]
-async fn supported_terminal_router_keeps_gold_rods_fail_closed_and_rolls_back_preflight() {
+async fn supported_terminal_router_commits_gold_rods_through_the_composed_route() {
     let Some(store) = test_store().await else {
         return;
     };
@@ -268,7 +268,7 @@ async fn supported_terminal_router_keeps_gold_rods_fail_closed_and_rolls_back_pr
     let actor = positive_snowflake(nonce);
     let player_id = seed_player(&store, actor).await;
     set_account_level(&store, player_id, 10).await;
-    let rod_id = seed_ordinary_rod(
+    seed_ordinary_rod(
         &store,
         player_id,
         nonce,
@@ -297,41 +297,31 @@ async fn supported_terminal_router_keeps_gold_rods_fail_closed_and_rolls_back_pr
         operation
     };
 
-    let error = commit_supported_manual_fishing_cast_request_v1(
+    let first = commit_supported_manual_fishing_cast_request_v1(
         store.pool().begin().await.unwrap(),
         u64::try_from(actor).unwrap(),
         &key,
         FishingArea::River,
     )
     .await
-    .unwrap_err();
-    assert!(matches!(
-        error,
-        ManualFishingCastOwnerError::SupportedTerminalRouteUnavailable
-    ));
+    .unwrap();
+    assert_eq!(
+        first.route(),
+        ManualFishingSupportedTerminalRouteV1::Composed
+    );
     assert_eq!(
         operation_state(&store, operation.operation_id).await,
-        "PENDING"
+        "COMMITTED"
     );
-    assert_eq!(unlock_count(&store, player_id).await, 0);
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT current_durability FROM item_instances WHERE id = $1")
-            .bind(rod_id)
-            .fetch_one(store.pool())
-            .await
-            .unwrap(),
-        200
-    );
-    assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM asset_events WHERE operation_id = $1 AND mutation_key = 'fishing:cast:terminal'",
-        )
-        .bind(operation.operation_id)
-        .fetch_one(store.pool())
-        .await
-        .unwrap(),
-        0
-    );
+    let replay = commit_supported_manual_fishing_cast_request_v1(
+        store.pool().begin().await.unwrap(),
+        u64::try_from(actor).unwrap(),
+        &key,
+        FishingArea::River,
+    )
+    .await
+    .unwrap();
+    assert_eq!(replay, first);
 }
 
 #[tokio::test]

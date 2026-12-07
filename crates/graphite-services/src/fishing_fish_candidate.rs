@@ -40,13 +40,14 @@ pub fn preview_manual_fishing_unmodified_fish_candidate_v1(
     area: FishingArea,
     fish_slot: u8,
 ) -> Result<FishingFishInstanceDeliveryRequestV1, ManualFishingUnmodifiedFishCandidateError> {
-    preview_manual_fishing_fish_candidate_v2(rng, area, fish_slot, None, false, false, None)
+    preview_manual_fishing_fish_candidate_v2(rng, area, fish_slot, None, false, false, None, false)
 }
 
 /// Fish candidate preview with an optional Luck of the Sea level I-X, Rare Bait and Quality Bait.
 ///
 /// With `None` it is exactly the unmodified candidate; a level only reweights the species pool
 /// (rare-or-better rows) before the same pinned `FishSpecies` draw.
+#[allow(clippy::too_many_arguments)] // one argument per independent frozen modifier
 pub fn preview_manual_fishing_fish_candidate_v2(
     rng: ManualFishingRngContext,
     area: FishingArea,
@@ -55,14 +56,28 @@ pub fn preview_manual_fishing_fish_candidate_v2(
     rare_bait: bool,
     quality_bait: bool,
     luck_level: Option<u8>,
+    gold_rod: bool,
 ) -> Result<FishingFishInstanceDeliveryRequestV1, ManualFishingUnmodifiedFishCandidateError> {
     let species_pool = fishing_area_species_pool(area);
     if species_pool.is_empty() {
         return Err(ManualFishingUnmodifiedFishCandidateError::EmptySpeciesPool);
     }
-    let species_weights =
+    let mut species_weights =
         crate::manual_fishing_leveled_species_weights_v2(area, luck_of_the_sea_level, rare_bait)
             .map_err(|_| ManualFishingUnmodifiedFishCandidateError::UnsupportedLuckOfTheSeaLevel)?;
+    if gold_rod {
+        // Gold Rod: rare-or-better rows x23/20.
+        for (weight, row) in species_weights.iter_mut().zip(species_pool) {
+            let rare = matches!(
+                crate::fishing_species_policy(row.species).rarity,
+                crate::FishingRarity::Rare
+                    | crate::FishingRarity::Epic
+                    | crate::FishingRarity::Legendary
+                    | crate::FishingRarity::Mythic
+            );
+            *weight *= if rare { 23 } else { 20 };
+        }
+    }
     let species_index = rng.sample_weighted_v1(
         ManualFishingWeightedDrawV1::FishSpecies { fish_slot },
         &species_weights,
@@ -174,6 +189,7 @@ mod tests {
                 false,
                 false,
                 None,
+                false,
             )
             .unwrap();
             let quality = preview_manual_fishing_fish_candidate_v2(
@@ -184,6 +200,7 @@ mod tests {
                 false,
                 true,
                 None,
+                false,
             )
             .unwrap();
             // Same species draw (Quality changes neither species weights nor their RNG domain).
