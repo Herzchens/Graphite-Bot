@@ -111,6 +111,7 @@ mod shadow_walker_mutation;
 mod shop_buy;
 mod slot_orb;
 mod slot_orb_resolver;
+mod smelt_jobs;
 mod smelting;
 mod smelting_context;
 mod smelting_runtime;
@@ -686,6 +687,9 @@ pub use slot_orb_resolver::{
     OrdinarySlotOrbPreflightResolverError, OrdinarySlotOrbStateWriterError,
     SlotOrbCapacityStateError, lock_preview_slot_orb_attempt_for_owned_ordinary_equipment,
     write_successful_slot_orb_unlock_to_owned_ordinary_equipment,
+};
+pub use smelt_jobs::{
+    SMELT_MAX_UNITS_PER_JOB, SmeltAction, SmeltError, SmeltReceiptV1, commit_smelt_request_v1,
 };
 pub use smelting::{
     ORDINARY_SMELT_SECONDS_PER_UNIT, SmeltFuelKind, SmeltFuelPriorityEntry, SmeltFuelPriorityPlan,

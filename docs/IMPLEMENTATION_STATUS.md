@@ -58,11 +58,12 @@ The executable currently registers:
 - `/unbind`
 - `/forge`
 - `/repair`
+- `/smelt`
 - `/enchant` (Fishing Rods only)
 
 Text commands use the existing `g`, `graphite`, or bot-mention prefixes. SoulBind removal also accepts the canonical text token `unbind` and alias `ub`.
 
-A feature/policy helper existing in a crate does **not** make its gameplay command live. In particular, `/bind`, live +N attempts, Slot Orb application, `/smelt` is not registered. Registered commands cover only the scope described in the phase table above, and none has been smoke-tested on real Discord.
+A feature/policy helper existing in a crate does **not** make its gameplay command live. In particular, `/bind`, live +N attempts, and Slot Orb application are unavailable. Registered commands cover only the scope described in the phase table above, and none has been smoke-tested on real Discord.
 
 ## Phase 6: current authoritative implementation
 
@@ -264,7 +265,6 @@ The following must not be inferred from nearby policy code:
 - `/bind` is unavailable until the full binding lifecycle and production resource authorities are complete.
 - `/enchant` is unavailable until book/Orb/economy/RNG/operation settlement is complete and unresolved numeric rules are frozen.
 - live +N attempts are unavailable until attempt cost/RNG/modifier settlement is complete; no `N^1.55` approximation may be invented.
-- `/smelt` remains unavailable until their owning atomic lifecycles are complete.
 - `/fish` is unavailable despite substantial Fishing policy, permanent area-access state, progression settlement prelocks, pinned operation RNG context, and transaction-composable Rod-durability state work.
 - Manual Fishing RNG/preflight now rejects operations whose persisted `kind`/`policy_version` are not the canonical `MANUAL_FISHING_CAST` v1 contract, preventing a pending operation from another gameplay domain from being reused as Fishing RNG authority.
 - Services can now create or resume the canonical PENDING manual-Fishing operation from `(Discord actor, external request key, area)`: request hashing is domain-separated and area-scoped, player/kind/version/provenance conflicts fail closed, RNG root creation is one-time, and the caller transaction still owns rollback. COMMITTED replay remains intentionally blocked until a typed terminal Fishing receipt exists.

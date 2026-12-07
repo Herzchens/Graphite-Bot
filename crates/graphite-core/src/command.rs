@@ -30,12 +30,15 @@ pub enum CommandId {
     Forge,
     Repair,
     Enchant,
+    Smelt,
 }
 
 impl CommandId {
     #[must_use]
     pub fn from_token(token: &str) -> Option<Self> {
-        if token.eq_ignore_ascii_case("enchant") {
+        if token.eq_ignore_ascii_case("smelt") {
+            Some(Self::Smelt)
+        } else if token.eq_ignore_ascii_case("enchant") {
             Some(Self::Enchant)
         } else if token.eq_ignore_ascii_case("repair") {
             Some(Self::Repair)
