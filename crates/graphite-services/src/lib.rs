@@ -94,6 +94,7 @@ mod npc_sale;
 mod ordinary_forge;
 mod pay;
 mod percentage_fee;
+mod quest_board;
 mod quest_policy;
 mod repair;
 mod request_operation;
@@ -607,6 +608,12 @@ pub use pay::{
     PAY_MIN_ACCOUNT_AGE_SECONDS, PAY_MIN_ACCOUNT_LEVEL, PAY_OPERATION_KIND,
     PAY_OPERATION_POLICY_VERSION, PayError, PayReceiptV1, commit_pay_request_v1, pay_cap_24h,
     pay_request_hash_v1,
+};
+pub use quest_board::{
+    QUEST_CLAIM_OPERATION_KIND, QUEST_OPERATION_POLICY_VERSION, QUEST_REROLL_OPERATION_KIND,
+    QuestBoardError, QuestClaimReceiptV1, QuestRerollReceiptV1, QuestView,
+    commit_quest_claim_request_v1, commit_quest_reroll_request_v1, load_quest_boards_v1,
+    quest_claim_request_hash_v1, quest_reroll_request_hash_v1,
 };
 pub use quest_policy::{
     CHAT_XP_COOLDOWN_SECONDS, CHAT_XP_MAX, CHAT_XP_MIN, COOP_MAX_CLAIMS_PER_DAY, COOP_MAX_PARTY,
