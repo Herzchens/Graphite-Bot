@@ -1,4 +1,5 @@
 mod action_speed;
+mod clan_policy;
 mod combat_armor;
 mod combat_monsters;
 mod enchant_apply;
@@ -111,6 +112,17 @@ pub use action_speed::{
     MIN_MINE_FISH_COOLDOWN_MILLIS, ManualMineFishCooldownPolicy, SharedActionSpeedBonusPolicy,
     cap_shared_action_speed_bonus, compose_shared_action_speed_bonus,
     manual_mine_fish_cooldown_policy, max_shared_action_speed_bonus,
+};
+pub use clan_policy::{
+    CLAN_ACTIVE_WEEKLY_XP, CLAN_CREATE_ACTIVITY_EXP, CLAN_CREATE_MIN_ACCOUNT_LEVEL,
+    CLAN_CREATE_MONEY, CLAN_MAX_LEVEL, CLAN_MAX_MEMBERS, CLAN_MEMBER_COOLDOWN_HOURS,
+    CLAN_MILESTONES, CLAN_QUEST_SLOTS, ClanMilestone, ClanPolicyError, ClanRerollPayer,
+    ClanWeeklyReward, clan_apply_multipliers, clan_cumulative_progress, clan_inactivity_decay,
+    clan_level_for_progress, clan_level_multiplier_hundredths,
+    clan_member_band_multiplier_hundredths, clan_owner_escalation_surcharge,
+    clan_owner_reward_base, clan_paid_reroll_cost, clan_progress_cost, clan_reroll_allocation,
+    clan_reroll_votes_required, clan_top_contributor_count, clan_week_is_active,
+    clan_weekly_member_reward, clan_weekly_progress_gain,
 };
 pub use combat_armor::{
     ARMOR_UNBREAKING_MAX_LEVEL, ARMOR_UNBREAKING_REDUCTION_PPM_PER_LEVEL, ArmorAllocationError,
