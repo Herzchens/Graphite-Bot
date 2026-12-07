@@ -25,7 +25,7 @@ use crate::request_operation::{
 };
 use crate::{
     CLAN_CREATE_ACTIVITY_EXP, CLAN_CREATE_MIN_ACCOUNT_LEVEL, CLAN_CREATE_MONEY, CLAN_MAX_MEMBERS,
-    CLAN_MEMBER_COOLDOWN_HOURS,
+    CLAN_MEMBER_COOLDOWN_HOURS, ClanPolicyError, clan_level_for_progress,
 };
 
 const POLICY_VERSION: i32 = 1;
@@ -75,6 +75,8 @@ pub enum ClanError {
     Wallet(#[from] WalletSpendError),
     #[error(transparent)]
     ActivityXp(#[from] ActivityXpError),
+    #[error(transparent)]
+    Policy(#[from] ClanPolicyError),
     #[error("serialization failed: {0}")]
     Serde(#[from] serde_json::Error),
     #[error("database error: {0}")]
@@ -147,6 +149,8 @@ pub struct ClanView {
     pub tag: String,
     pub name: String,
     pub join_mode: String,
+    pub level: u8,
+    pub progress_xp: i64,
     pub weekly_xp: i64,
     /// Highest contributors first.
     pub members: Vec<ClanMemberView>,
@@ -628,7 +632,7 @@ pub async fn commit_clan_request_v1(
 /// The caller's clan with this week's (Monday 00:00 Asia/Bangkok) derived contribution.
 pub async fn load_clan(pool: &PgPool, discord_user_id: u64) -> Result<Option<ClanView>, ClanError> {
     let rows = sqlx::query(
-        "SELECT c.tag, c.name, c.join_mode, p.discord_user_id, m.role, \
+        "SELECT c.tag, c.name, c.join_mode, c.progress_xp, p.discord_user_id, m.role, \
                 COALESCE((SELECT SUM((e.payload->'receipt'->>'amount')::BIGINT) FROM progression_events e \
                    JOIN operations o ON o.id = e.operation_id \
                   WHERE e.player_id = m.player_id AND e.event_kind = 'ACTIVITY_XP_GRANTED' \
@@ -665,6 +669,8 @@ pub async fn load_clan(pool: &PgPool, discord_user_id: u64) -> Result<Option<Cla
         tag: first.try_get("tag")?,
         name: first.try_get("name")?,
         join_mode: first.try_get("join_mode")?,
+        level: clan_level_for_progress(first.try_get("progress_xp")?),
+        progress_xp: first.try_get("progress_xp")?,
         weekly_xp: members.iter().map(|member| member.weekly_xp).sum(),
         members,
     }))

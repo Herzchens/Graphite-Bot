@@ -1551,9 +1551,11 @@ fn parse_clan_request(args: &str) -> Option<ClanRequest> {
 
 fn render_clan(view: &graphite_services::ClanView) -> String {
     let mut content = format!(
-        "**[{}] {}** | {} | {}/40 members | Weekly XP: {}",
+        "**[{}] {}** Lv {} ({} progress) | {} | {}/40 members | Weekly XP: {}",
         view.tag,
         view.name,
+        view.level,
+        view.progress_xp,
         view.join_mode,
         view.members.len(),
         view.weekly_xp
@@ -2741,6 +2743,9 @@ fn spawn_bank_interest_worker(bank_interest: BankInterestService, store: PgStore
             interval.tick().await;
             if let Err(error) = graphite_services::expire_trades(store.pool()).await {
                 error!(%error, "trade timeout sweep failed");
+            }
+            if let Err(error) = graphite_services::settle_due_clan_weeks(store.pool()).await {
+                error!(%error, "clan weekly settlement sweep failed");
             }
             for _ in 0..BANK_INTEREST_MAX_BATCHES_PER_TICK {
                 match bank_interest

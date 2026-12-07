@@ -150,3 +150,38 @@ pub(crate) async fn finalize_request_operation(
     .await?;
     Ok(())
 }
+
+/// A system-owned operation for a settlement that mutates a player other than the requester: the
+/// asset and progression primitives require the operation to belong to the player they change.
+pub(crate) async fn child_operation(
+    tx: &mut Transaction<'_, Postgres>,
+    player_id: Uuid,
+    kind: &str,
+    key: &str,
+) -> Result<Uuid, RequestOperationError> {
+    let operation_id = OperationId::new().as_uuid();
+    sqlx::query(
+        "INSERT INTO operations (id, external_request_key, actor_discord_user_id, player_id, kind, \
+         state, policy_version, request_hash, rng_root) \
+         SELECT $1, $2, discord_user_id, id, $4, 'PENDING', 1, $5, $6 FROM players WHERE id = $3",
+    )
+    .bind(operation_id)
+    .bind(key)
+    .bind(player_id)
+    .bind(kind)
+    .bind(blake3::hash(key.as_bytes()).as_bytes().as_slice())
+    .bind(RootSeed::generate().as_bytes().as_slice())
+    .execute(&mut **tx)
+    .await?;
+    Ok(operation_id)
+}
+
+pub(crate) async fn close_child_operation(
+    tx: &mut Transaction<'_, Postgres>,
+    operation_id: Uuid,
+    player_id: Uuid,
+    topic: &str,
+) -> Result<(), RequestOperationError> {
+    let receipt = serde_json::json!({"operation_id": operation_id, "player_id": player_id});
+    finalize_request_operation(tx, operation_id, player_id, topic, &receipt).await
+}

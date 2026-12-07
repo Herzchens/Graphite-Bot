@@ -129,6 +129,103 @@ async fn creation_costs_are_atomic_and_membership_follows_roles_and_cooldowns() 
     ));
 }
 
+#[tokio::test]
+async fn finished_weeks_settle_once_with_progress_and_rewards() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (owner, owner_id) = register(&store).await;
+    sqlx::query(
+        "UPDATE player_progression SET account_xp = $1, activity_xp_points = 25000 WHERE player_id = $2",
+    )
+    .bind(graphite_progression::account_total_xp_for_level(50).unwrap())
+    .bind(owner_id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    sqlx::query("UPDATE player_balances SET wallet = 500000 WHERE player_id = $1")
+        .bind(owner_id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let tag = format!("S{}", &Uuid::now_v7().simple().to_string()[28..]);
+    let clan_id = act(
+        &store,
+        owner,
+        ClanAction::Create {
+            tag: tag.clone(),
+            name: format!("Settle {tag}"),
+        },
+    )
+    .await
+    .unwrap()
+    .clan_id;
+    // Backdate the clan one week and record 100,000 manual Activity EXP inside that week.
+    for statement in [
+        "UPDATE clans SET created_at = now() - interval '7 days' WHERE id = $1",
+        "UPDATE clan_members SET joined_at = now() - interval '14 days' WHERE clan_id = $1",
+    ] {
+        sqlx::query(statement)
+            .bind(clan_id)
+            .execute(store.pool())
+            .await
+            .unwrap();
+    }
+    let operation = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO operations (id, external_request_key, actor_discord_user_id, player_id, kind, \
+         state, policy_version, request_hash, rng_root, result, committed_at) \
+         VALUES ($1, $2, $3, $4, 'MANUAL_MINING', 'COMMITTED', 1, decode(repeat('00', 32), 'hex'), \
+         decode(repeat('00', 32), 'hex'), '{}', now() - interval '7 days')",
+    )
+    .bind(operation)
+    .bind(key())
+    .bind(i64::try_from(owner).unwrap())
+    .bind(owner_id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO progression_events (id, operation_id, mutation_key, player_id, event_kind, payload) \
+         VALUES ($1, $2, 'test', $3, 'ACTIVITY_XP_GRANTED', '{\"receipt\": {\"amount\": 100000}}')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(operation)
+    .bind(owner_id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+
+    graphite_services::settle_due_clan_weeks(store.pool())
+        .await
+        .unwrap();
+    graphite_services::settle_due_clan_weeks(store.pool())
+        .await
+        .unwrap();
+    let (weeks, gain): (i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*), SUM(progress_gain)::BIGINT FROM clan_weekly_settlements WHERE clan_id = $1",
+    )
+    .bind(clan_id)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!((weeks, gain), (1, 20_000));
+    // M1 + M2 = 15,000 Money and 300 AEXP, plus the 5% owner pool of 5,000.
+    let (wallet, activity): (i64, i64) = sqlx::query_as(
+        "SELECT b.wallet, g.activity_xp_points FROM player_balances b \
+           JOIN player_progression g ON g.player_id = b.player_id WHERE b.player_id = $1",
+    )
+    .bind(owner_id)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!((wallet, activity), (20_000, 300));
+    assert_eq!(
+        load_clan(store.pool(), owner).await.unwrap().unwrap().level,
+        2
+    );
+}
+
 async fn act(store: &PgStore, who: u64, action: ClanAction) -> Result<ClanReceiptV1, ClanError> {
     commit_clan_request_v1(store.pool().begin().await.unwrap(), who, &key(), &action).await
 }
