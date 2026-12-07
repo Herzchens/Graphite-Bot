@@ -143,11 +143,13 @@ pub async fn commit_pay_request_v1(
     .ok_or(PayError::RecipientNotRegistered)?;
 
     // Lock both balances in a canonical id order so two opposite pays cannot deadlock.
+    // NO KEY UPDATE: each sender already key-share locks its own player row through the
+    // `operations` foreign key, which `FOR UPDATE` would conflict with.
     let rows = sqlx::query(
         "SELECT p.id, p.status, p.rebirth_count, b.wallet, \
                 FLOOR(EXTRACT(EPOCH FROM (clock_timestamp() - p.created_at)))::BIGINT AS age_seconds \
            FROM players p JOIN player_balances b ON b.player_id = p.id \
-          WHERE p.id = ANY($1) ORDER BY p.id FOR UPDATE OF p, b",
+          WHERE p.id = ANY($1) ORDER BY p.id FOR NO KEY UPDATE OF p, b",
     )
     .bind(vec![sender_id, recipient_id])
     .fetch_all(&mut *tx)
