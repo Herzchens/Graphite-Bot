@@ -275,6 +275,8 @@ The following must not be inferred from nearby policy code:
 - resources without authoritative production ItemDefinition stack caps must not be activated merely because content/policy keys exist.
 - Casino and Warden are Deferred and must stay unavailable until the owner explicitly reactivates/designs them.
 
+- `/quests` is live for personal Daily/Weekly boards (view, claim all completed, reroll) with PROPOSED objective goals; Rare item pools, co-op/global objectives, Stats and Achievements are not implemented.
+
 ## Maintenance rule
 
 Update this file when a merged slice materially changes what is actually executable, persisted, or authoritatively transaction-composable. Do not copy every pure helper into the phase table, and do not describe a preview/preflight/writer as a live feature unless an owning lifecycle and application adapter actually expose the complete safe mutation path.

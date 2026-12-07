@@ -20,6 +20,7 @@ pub enum CommandId {
     Pay,
     Sell,
     Buy,
+    Quests,
 }
 
 impl CommandId {
@@ -80,6 +81,11 @@ impl CommandId {
             Some(Self::Sell)
         } else if token.eq_ignore_ascii_case("buy") {
             Some(Self::Buy)
+        } else if token.eq_ignore_ascii_case("quests")
+            || token.eq_ignore_ascii_case("quest")
+            || token.eq_ignore_ascii_case("q")
+        {
+            Some(Self::Quests)
         } else {
             None
         }

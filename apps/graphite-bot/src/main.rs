@@ -16,7 +16,8 @@ use graphite_economy::{
 use graphite_items::{ItemError, ItemService, ItemView};
 use graphite_services::{
     FishingArea, ManualFishingCastSummaryOutcomeV1, ManualFishingCastSummaryV1,
-    OrdinarySoulBindUnbindPreflightError, SoulBindUnbindLifecycleError, SoulBindUnbindService,
+    OrdinarySoulBindUnbindPreflightError, QuestBoard, SoulBindUnbindLifecycleError,
+    SoulBindUnbindService,
 };
 use graphite_services::{
     ManualMiningReceiptV1, MiningDepth, commit_manual_mining_request_v1, commit_pay_request_v1,
@@ -89,6 +90,16 @@ enum CommandPayload {
         item: String,
         quantity: Option<i64>,
     },
+    /// `None` means the quest arguments were malformed.
+    Quests(Option<QuestRequest>),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum QuestRequest {
+    View,
+    Claim,
+    /// Zero-based slot.
+    Reroll(QuestBoard, u8),
 }
 
 struct CommandRequest {
@@ -123,7 +134,7 @@ impl App {
     async fn execute(&self, request: CommandRequest) -> Reply {
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
+                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -171,6 +182,14 @@ impl App {
             }
             CommandId::Fish => {
                 self.fish_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
+                    request.payload,
+                )
+                .await
+            }
+            CommandId::Quests => {
+                self.quest_reply(
                     request.discord_user_id,
                     request.external_request_key,
                     request.payload,
@@ -689,6 +708,74 @@ impl App {
         }
     }
 
+    async fn quest_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        payload: CommandPayload,
+    ) -> Reply {
+        let CommandPayload::Quests(Some(request)) = payload else {
+            return Reply::private(QUEST_USAGE);
+        };
+        let tx = match self.store.pool().begin().await {
+            Ok(tx) => tx,
+            Err(error) => {
+                error!(%error, "failed to begin the quest transaction");
+                return Reply::private("Unable to open quests right now.");
+            }
+        };
+        let result = match request {
+            QuestRequest::View => graphite_services::load_quest_boards_v1(tx, discord_user_id)
+                .await
+                .map(|quests| render_quests(&quests)),
+            QuestRequest::Claim => graphite_services::commit_quest_claim_request_v1(
+                tx,
+                discord_user_id,
+                &external_request_key,
+            )
+            .await
+            .map(|receipt| {
+                format!(
+                    "Claimed {} quest(s): {} Money, {} Activity EXP, {} Account XP.{} Wallet: {}.",
+                    receipt.quests_claimed,
+                    receipt.money,
+                    receipt.activity_xp,
+                    receipt.account_xp,
+                    if receipt.level_money_reward > 0 {
+                        format!(" Level reward: {} Money.", receipt.level_money_reward)
+                    } else {
+                        String::new()
+                    },
+                    receipt.wallet_after
+                )
+            }),
+            QuestRequest::Reroll(board, slot) => graphite_services::commit_quest_reroll_request_v1(
+                tx,
+                discord_user_id,
+                &external_request_key,
+                board,
+                slot,
+            )
+            .await
+            .map(|receipt| {
+                format!(
+                    "Rerolled for {} Money. New quest: [{}] {} 0/{}.",
+                    receipt.cost,
+                    receipt.difficulty,
+                    quest_objective(&receipt.template),
+                    receipt.goal
+                )
+            }),
+        };
+        match result {
+            Ok(content) => Reply::private(content),
+            Err(error) => {
+                warn!(%error, "quest request rejected");
+                Reply::private(format!("Quest request failed: {error}"))
+            }
+        }
+    }
+
     async fn buy_reply(
         &self,
         discord_user_id: u64,
@@ -938,6 +1025,81 @@ fn render_mine_receipt(receipt: &ManualMiningReceiptV1) -> String {
     )
     .expect("writing to a String cannot fail");
     text
+}
+
+const QUEST_USAGE: &str =
+    "Usage: `/quests`, `g quests claim`, or `g quests reroll <daily|weekly> <1-3>`.";
+
+/// `[view|claim|reroll <daily|weekly> <slot>]`; slots are shown one-based.
+fn parse_quest_request(args: &str) -> Option<QuestRequest> {
+    let words: Vec<String> = args
+        .split_ascii_whitespace()
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        [] | ["view"] => Some(QuestRequest::View),
+        ["claim"] => Some(QuestRequest::Claim),
+        ["reroll", board, slot] => {
+            let board = match *board {
+                "daily" => QuestBoard::Daily,
+                "weekly" => QuestBoard::Weekly,
+                _ => return None,
+            };
+            let slot = slot.parse::<u8>().ok()?.checked_sub(1)?;
+            Some(QuestRequest::Reroll(board, slot))
+        }
+        _ => None,
+    }
+}
+
+fn quest_objective(template: &str) -> &str {
+    match template {
+        "MINE_EXPEDITIONS" => "Complete mining expeditions",
+        "MINE_BLOCKS" => "Mine blocks",
+        "FISH_CASTS" => "Complete fishing casts",
+        "KILL_MONSTERS" => "Kill monsters while mining",
+        other => other,
+    }
+}
+
+fn render_quests(quests: &[graphite_services::QuestView]) -> String {
+    let mut lines = vec!["**Quests** (reset 00:00 Asia/Bangkok, weekly on Monday)".to_owned()];
+    for quest in quests {
+        let status = if quest.claimed {
+            " ✅ claimed"
+        } else if quest.progress >= quest.goal {
+            " 🎁 ready to claim"
+        } else {
+            ""
+        };
+        lines.push(format!(
+            "{}{} {} [{}] {} {}/{} — {} Money, {} AEXP, {} XP{status}",
+            if quest.current { "" } else { "Earlier " },
+            quest.board,
+            quest.slot + 1,
+            quest.difficulty,
+            quest_objective(&quest.template),
+            quest.progress,
+            quest.goal,
+            quest.reward_money,
+            quest.reward_aexp,
+            quest.reward_account_xp,
+        ));
+    }
+    // Discord rejects messages over 2,000 characters; many carried-over quests could exceed it.
+    let mut content = String::new();
+    for line in lines {
+        if content.len() + line.len() > 1_900 {
+            content.push_str("\n…claim your finished quests to see the rest.");
+            break;
+        }
+        if !content.is_empty() {
+            content.push('\n');
+        }
+        content.push_str(&line);
+    }
+    content
 }
 
 /// `g sell <item words...> [quantity|all]`; a trailing number or `all` is the quantity.
@@ -1291,6 +1453,21 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
             }
             CommandPayload::Pay { recipient, amount }
         }
+        CommandId::Quests => {
+            let mut action = "view";
+            let mut board = "";
+            let mut slot = None;
+            for option in options {
+                match (option.name.as_str(), &option.value) {
+                    ("action", CommandDataOptionValue::String(value)) => action = value,
+                    ("board", CommandDataOptionValue::String(value)) => board = value,
+                    ("slot", CommandDataOptionValue::Integer(value)) => slot = Some(*value),
+                    _ => {}
+                }
+            }
+            let slot = slot.map(|slot| slot.to_string()).unwrap_or_default();
+            CommandPayload::Quests(parse_quest_request(&format!("{action} {board} {slot}")))
+        }
         CommandId::Buy => {
             let mut item = String::new();
             let mut quantity = None;
@@ -1362,6 +1539,7 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
         CommandId::Mine => CommandPayload::Mine(parse_mining_depth(args)),
         CommandId::Pay => parse_text_pay(args),
         CommandId::Sell => parse_text_sell(args),
+        CommandId::Quests => CommandPayload::Quests(parse_quest_request(args)),
         CommandId::Buy => match parse_text_sell(args) {
             CommandPayload::Sell { item, quantity } => CommandPayload::Buy { item, quantity },
             other => other,
@@ -1506,6 +1684,24 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                 )
                 .required(true)
                 .min_int_value(1),
+            ),
+        CreateCommand::new("quests")
+            .description("View, claim or reroll your Daily and Weekly quests")
+            .add_option(
+                CreateCommandOption::new(CommandOptionType::String, "action", "Default: view")
+                    .add_string_choice("View", "view")
+                    .add_string_choice("Claim completed", "claim")
+                    .add_string_choice("Reroll", "reroll"),
+            )
+            .add_option(
+                CreateCommandOption::new(CommandOptionType::String, "board", "Board to reroll")
+                    .add_string_choice("Daily", "daily")
+                    .add_string_choice("Weekly", "weekly"),
+            )
+            .add_option(
+                CreateCommandOption::new(CommandOptionType::Integer, "slot", "Quest to reroll")
+                    .min_int_value(1)
+                    .max_int_value(3),
             ),
         CreateCommand::new("buy")
             .description("Buy wide-stock goods from the Shop")
@@ -1728,6 +1924,24 @@ mod fish_tests {
             panic!("expected pay payload");
         };
         assert_eq!((recipient, amount), (None, None));
+    }
+
+    #[test]
+    fn quest_arguments_parse_one_based_slots_and_reject_garbage() {
+        use super::{QuestRequest, parse_quest_request};
+        assert_eq!(parse_quest_request(""), Some(QuestRequest::View));
+        assert_eq!(parse_quest_request("view  "), Some(QuestRequest::View));
+        assert_eq!(parse_quest_request("CLAIM"), Some(QuestRequest::Claim));
+        assert_eq!(
+            parse_quest_request("reroll weekly 3"),
+            Some(QuestRequest::Reroll(
+                graphite_services::QuestBoard::Weekly,
+                2
+            ))
+        );
+        for bad in ["reroll daily 0", "reroll daily", "reroll hourly 1", "drop"] {
+            assert_eq!(parse_quest_request(bad), None, "{bad}");
+        }
     }
 
     #[test]
