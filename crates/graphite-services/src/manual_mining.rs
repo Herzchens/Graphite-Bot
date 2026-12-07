@@ -346,7 +346,7 @@ pub async fn commit_manual_mining_request_v1(
             .await?;
     }
 
-    let drops: Vec<ManualMiningDropV1> = if died {
+    let mut drops: Vec<ManualMiningDropV1> = if died {
         Vec::new()
     } else {
         totals
@@ -357,6 +357,7 @@ pub async fn commit_manual_mining_request_v1(
             })
             .collect()
     };
+    apply_smelt(&mut tx, &mut drops, kit.smelt, root, operation).await?;
     for drop in &drops {
         apply_stack_delivery_mutation(
             &mut tx,
@@ -628,13 +629,13 @@ fn armor_enchants(enchants: Option<&serde_json::Value>) -> Option<(u8, u8)> {
     Some(levels)
 }
 
-/// `(Sharpness or Efficiency, Unbreaking, Fortune)` levels of a Sword (`primary` = Sharpness) or
+/// `(Sharpness or Efficiency, Unbreaking, Fortune, Smelt)` levels of a Sword (`primary` = Sharpness) or
 /// Pickaxe (`primary` = Efficiency), or `None` when the tool carries an uncomposed enchant.
 fn tool_enchants(
     enchants: Option<&serde_json::Value>,
     primary: CanonicalEnchant,
-) -> Option<(u8, u8, u8)> {
-    let mut levels = (0, 0, 0);
+) -> Option<(u8, u8, u8, u8)> {
+    let mut levels = (0, 0, 0, 0);
     let Some(enchants) = enchants else {
         return Some(levels);
     };
@@ -646,6 +647,9 @@ fn tool_enchants(
             CanonicalEnchant::Unbreaking => levels.1 = level,
             CanonicalEnchant::Fortune if primary == CanonicalEnchant::Efficiency => {
                 levels.2 = level;
+            }
+            CanonicalEnchant::Smelt if primary == CanonicalEnchant::Efficiency => {
+                levels.3 = level;
             }
             enchant if enchant == primary => levels.0 = level,
             _ => return None,
@@ -687,6 +691,60 @@ fn is_fortune_ore(key: &str) -> bool {
         )
 }
 
+/// Smelt X: each raw ore unit has a 20% chance (2% per level) to arrive as its ingot, with no fuel,
+/// time or Smelting EXP.
+async fn apply_smelt(
+    tx: &mut Transaction<'_, Postgres>,
+    drops: &mut Vec<ManualMiningDropV1>,
+    level: u8,
+    root: RootSeed,
+    operation: OperationId,
+) -> Result<(), ManualMiningError> {
+    if level == 0 {
+        return Ok(());
+    }
+    // One-to-one recipes only; Ancient Debris is a special drop and stays raw.
+    let recipes: Vec<(String, String)> = sqlx::query_as(
+        "SELECT i.content_key, r.output_content_key FROM active_content_registry a \
+           JOIN content_recipes r ON r.policy_version = a.version AND r.recipe_kind = 'SMELT' \
+           JOIN content_recipe_inputs i ON i.policy_version = r.policy_version \
+            AND i.recipe_key = r.recipe_key \
+          WHERE r.output_quantity = 1 AND i.quantity = 1 \
+            AND i.content_key <> 'resource.ancient_debris'",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut ingots = std::collections::BTreeMap::<String, i64>::new();
+    for drop in drops.iter_mut() {
+        let Some((_, output)) = recipes.iter().find(|(input, _)| *input == drop.content_key) else {
+            continue;
+        };
+        let mut smelted = 0;
+        for unit in 0..drop.quantity {
+            let domain = format!("mining.manual.v1.smelt.{}.{unit}", drop.content_key);
+            if DomainRng::derive(root, operation, &domain).sample_uniform_below(50)?
+                < u64::from(level)
+            {
+                smelted += 1;
+            }
+        }
+        if smelted > 0 {
+            drop.quantity -= smelted;
+            *ingots.entry(output.clone()).or_insert(0) += smelted;
+        }
+    }
+    drops.retain(|drop| drop.quantity > 0);
+    drops.extend(
+        ingots
+            .into_iter()
+            .map(|(content_key, quantity)| ManualMiningDropV1 {
+                content_key,
+                quantity,
+            }),
+    );
+    Ok(())
+}
+
 /// Half-up `value × (denominator + step × level) / denominator`.
 fn enchanted_stat(value: u32, level: u8, step: u32, denominator: u32) -> u32 {
     let scaled = u64::from(value) * u64::from(denominator + step * u32::from(level));
@@ -724,6 +782,7 @@ struct ExpeditionKit {
     petrify: bool,
     efficiency: u8,
     fortune: u8,
+    smelt: u8,
     pickaxe_unbreaking: u8,
     sword_unbreaking: u8,
     protection_levels: u32,
@@ -849,6 +908,7 @@ async fn preflight_equipment(
     let mut protection_levels = 0_u32;
     let mut efficiency = 0;
     let mut fortune = 0;
+    let mut smelt = 0;
     let mut pickaxe_unbreaking = 0;
     let mut sword_unbreaking = 0;
     let mut rod = false;
@@ -879,7 +939,7 @@ async fn preflight_equipment(
         let tool_level = level.filter(|level| {
             is_ordinary && composed_tool.is_some() && *level <= MAX_LIVE_UPGRADE_LEVEL
         });
-        let (primary, unbreaking, fortune_level) = composed_tool.unwrap_or_default();
+        let (primary, unbreaking, fortune_level, smelt_level) = composed_tool.unwrap_or_default();
 
         let data: serde_json::Value = row.try_get("data")?;
         let ordinary = data
@@ -898,6 +958,7 @@ async fn preflight_equipment(
                     let level = tool_level.unwrap_or(0);
                     efficiency = primary;
                     fortune = fortune_level;
+                    smelt = smelt_level;
                     pickaxe_unbreaking = unbreaking;
                     // Efficiency X: +50% roll range, applied after +N.
                     let roll = |base: u8| {
@@ -1012,6 +1073,7 @@ async fn preflight_equipment(
         petrify,
         efficiency,
         fortune,
+        smelt,
         pickaxe_unbreaking,
         sword_unbreaking,
         protection_levels,
@@ -1148,5 +1210,44 @@ mod fortune_tests {
         assert_eq!(totals["resource.ore.iron"], 120);
         assert_eq!(totals["resource.stone"], 100);
         assert_eq!(totals["resource.gem.diamond"], 100);
+    }
+}
+
+#[cfg(test)]
+mod smelt_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn smelt_moves_some_ore_to_ingots_and_leaves_other_drops() {
+        let Ok(url) = std::env::var("DATABASE_URL") else {
+            return;
+        };
+        let store = graphite_store::PgStore::connect(&url).await.unwrap();
+        store.migrate().await.unwrap();
+        let mut tx = store.pool().begin().await.unwrap();
+        let drop = |key: &str| ManualMiningDropV1 {
+            content_key: key.to_owned(),
+            quantity: 1000,
+        };
+        let mut drops = vec![drop("resource.ore.iron"), drop("resource.ancient_debris")];
+        apply_smelt(
+            &mut tx,
+            &mut drops,
+            10,
+            RootSeed::generate(),
+            OperationId::new(),
+        )
+        .await
+        .unwrap();
+        let quantity = |key: &str| {
+            drops
+                .iter()
+                .find(|drop| drop.content_key == key)
+                .map_or(0, |drop| drop.quantity)
+        };
+        let ingots = quantity("resource.ingot.iron");
+        assert!((100..300).contains(&ingots), "{ingots}");
+        assert_eq!(quantity("resource.ore.iron") + ingots, 1000);
+        assert_eq!(quantity("resource.ancient_debris"), 1000);
     }
 }

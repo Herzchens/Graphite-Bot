@@ -61,7 +61,8 @@ async fn tools_take_only_composed_enchants() {
         ("equipment.sword.iron", "SMITE", false),
         ("equipment.pickaxe.iron", "EFFICIENCY", true),
         ("equipment.pickaxe.iron", "FORTUNE", true),
-        ("equipment.pickaxe.iron", "SMELT", false),
+        ("equipment.pickaxe.iron", "SMELT", true),
+        ("equipment.pickaxe.iron", "TREASURE", false),
     ] {
         let target = item(&store, player, definition, "TOOL_LOCKER").await;
         let book = book(&store, player, enchant, 3).await;
