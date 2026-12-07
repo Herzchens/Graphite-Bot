@@ -498,3 +498,35 @@ async fn forged_pickaxe_uses_its_tier_roll_range_and_wears() {
     );
     assert_eq!(item_state(&store, pickaxe).await.1, 2_299);
 }
+
+#[tokio::test]
+async fn upgraded_pickaxe_scales_its_roll_range() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (discord, player) = register(&store).await;
+    let pickaxe = equip_ordinary(&store, player, "PICKAXE", "equipment.pickaxe.iron").await;
+    equip_ordinary(&store, player, "SWORD", "equipment.sword.iron").await;
+    sqlx::query(
+        "UPDATE item_instance_equipment_structural_state SET upgrade_level = 10 \
+          WHERE item_instance_id = $1",
+    )
+    .bind(pickaxe)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let receipt = commit_manual_mining_request_v1(
+        store.pool().begin().await.unwrap(),
+        discord,
+        &format!("test:mine:{}", Uuid::now_v7()),
+        MiningDepth::Surface,
+    )
+    .await
+    .unwrap();
+    // Iron 6..=10 times MainMult(10) = 1.419, rounded half-up.
+    assert!(
+        (9..=14).contains(&receipt.roll_count),
+        "{}",
+        receipt.roll_count
+    );
+}

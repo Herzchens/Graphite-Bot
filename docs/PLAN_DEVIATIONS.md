@@ -3850,3 +3850,7 @@ Evidence: spec equipment rules make applying a valid finished book guaranteed, w
 ## Live ordinary Smelting (frozen math; PROPOSED lifecycle)
 
 Evidence: spec §40 fixes 20 s per input, fuel heat, partial processing, stop returns and 1 AEXP per 8 completed units. Migration 0041 adds missing ore/ingot definitions and `smelt_jobs`. PROPOSED: one fuel kind per job (mixed-fuel stop return is undefined), at most 64 units per job, only fuel-covered raw is accepted, claim/stop settle the oldest matching job. No Smelt enchant bypass, speed modifiers or Hard Freeze pause (no freeze transitions exist; this must be added with sanctions). Not smoke-tested on real Discord.
+
+## Live `/upgrade` +N (frozen costs and odds; PROPOSED scope)
+
+Evidence: costs, exact AEXP, outcome table and MainMult are frozen. PROPOSED: only unenchanted, unbound ordinary Sword/Pickaxe (Wood..Obsidian) in the Tool Locker, because only their +N stats are composed by Mining; Pickaxe roll bounds and Sword damage use half-up `base × MainMult`; live ceiling +20 because the spec crit table row at +50 (35%) disagrees with the curve that fits +0..+30. No Protection Orb (no source), Sparkling or Stabilize. Not smoke-tested on real Discord.

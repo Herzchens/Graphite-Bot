@@ -124,6 +124,7 @@ mod soulbind_unbind_preflight;
 mod trade;
 mod upgrade_aexp;
 mod upgrade_appraisal;
+mod upgrade_attempt;
 mod upgrade_cost;
 mod upgrade_outcome;
 mod upgrade_state_writer;
@@ -745,6 +746,10 @@ pub use upgrade_aexp::{
 pub use upgrade_appraisal::{
     ExactUpgradeFactor, UpgradeAppraisalError, UpgradeAppraisalFactors, UpgradeScaledBaseAppraisal,
     scale_base_appraisal_by_upgrade, upgrade_appraisal_factors,
+};
+pub use upgrade_attempt::{
+    MAX_LIVE_UPGRADE_LEVEL, UpgradeAttemptAction, UpgradeAttemptError, UpgradeAttemptReceiptV1,
+    commit_upgrade_attempt_request_v1,
 };
 pub use upgrade_cost::{
     UpgradeAttemptCostError, UpgradeAttemptResourceCostPreview,

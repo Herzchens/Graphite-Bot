@@ -52,9 +52,23 @@ pub struct ManualMiningEncounterV1 {
     pub player_died: bool,
 }
 
+/// Spec crit table through +20: 5% + 0.3N + 0.01N² percentage points.
+fn crit_rate_ppm(level: u64) -> u32 {
+    let level = u32::try_from(level.min(20)).expect("at most 20");
+    STARTER_CRIT_RATE_PPM + 3_000 * level + 100 * level * level
+}
+
+/// Spec crit table through +20: 150% + 1.5N + 0.05N², rounded half-up.
+fn crit_damage_hundredths(level: u64) -> u32 {
+    let level = u32::try_from(level.min(20)).expect("at most 20");
+    STARTER_CRIT_DAMAGE_HUNDREDTHS + (30 * level + level * level + 10) / 20
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct KitInput {
     pub sword_damage: u32,
+    /// +N of the Sword, at most +20; drives crit rate and crit damage.
+    pub sword_level: u64,
     pub armor: [Option<ArmorPieceState>; 4],
 }
 
@@ -146,8 +160,8 @@ pub fn run_expedition_combat(
         let pack_size = u8::try_from(pack.len()).expect("pack of at most three");
         let profile = PlayerCombatProfile {
             sword_damage: kit.sword_damage,
-            crit_rate_ppm: STARTER_CRIT_RATE_PPM,
-            crit_damage_hundredths: STARTER_CRIT_DAMAGE_HUNDREDTHS,
+            crit_rate_ppm: crit_rate_ppm(kit.sword_level),
+            crit_damage_hundredths: crit_damage_hundredths(kit.sword_level),
             protection_ppm: 0,
             dodge_ppm: 0,
             armor: armor.clone(),
@@ -280,6 +294,20 @@ pub fn settle_kill_rewards(
 mod tests {
     use super::*;
 
+    #[test]
+    fn crit_stats_match_the_spec_table() {
+        for (level, rate, damage) in [
+            (0, 50_000, 150),
+            (5, 67_500, 159),
+            (10, 90_000, 170),
+            (15, 117_500, 184),
+            (20, 150_000, 200),
+        ] {
+            assert_eq!(super::crit_rate_ppm(level), rate);
+            assert_eq!(super::crit_damage_hundredths(level), damage);
+        }
+    }
+
     fn kit(armor_each: u32) -> KitInput {
         let piece = |i: u8, integrity| {
             Some(ArmorPieceState {
@@ -291,6 +319,7 @@ mod tests {
         };
         KitInput {
             sword_damage: 3,
+            sword_level: 0,
             armor: [
                 piece(0, armor_each),
                 piece(1, armor_each),

@@ -27,14 +27,14 @@ use uuid::Uuid;
 
 use crate::{
     ArmorPieceState, EquipmentTier, ExpeditionCombatError, KillRewardTotals, KitInput,
-    ManualActionCooldownError, ManualActionKind, ManualMiningEncounterV1, ManualMiningOutcome,
-    MiningCapabilityError, MiningDeathError, MiningDepth, MiningGeologyError,
+    MAX_LIVE_UPGRADE_LEVEL, ManualActionCooldownError, ManualActionKind, ManualMiningEncounterV1,
+    ManualMiningOutcome, MiningCapabilityError, MiningDeathError, MiningDepth, MiningGeologyError,
     MiningPressureStateError, apply_mining_disturbance, enforce_and_arm_manual_action_cooldown,
     lock_recovered_mining_pressure, manual_mine_fish_cooldown_policy, manual_mining_base_aexp,
     mining_operating_cost_policy, mining_pickaxe_allows_resource,
     mining_pressure_weighted_natural_rows, physical_block_pressure_contribution,
     run_expedition_combat, settle_kill_rewards, settle_true_death_inventory, true_death_aexp_loss,
-    true_death_wallet_burn,
+    true_death_wallet_burn, upgrade_appraisal_factors,
 };
 
 pub const MANUAL_MINING_OPERATION_KIND: &str = "MANUAL_MINING";
@@ -561,9 +561,24 @@ async fn lock_operation(
     })
 }
 
+/// `base × MainMult(N)`, rounded half-up (PROPOSED rounding).
+fn upgraded_stat(base: u32, level: u64) -> Result<u32, ManualMiningError> {
+    let factor = upgrade_appraisal_factors(level)
+        .map_err(|_| ManualMiningError::EquipmentIntegrityMismatch)?
+        .main_multiplier;
+    let scaled =
+        (u128::from(base) * factor.numerator() + factor.denominator() / 2) / factor.denominator();
+    u32::try_from(scaled).map_err(|_| ManualMiningError::EquipmentIntegrityMismatch)
+}
+
+fn upgraded_roll(base: u8, level: u64) -> Result<u8, ManualMiningError> {
+    u8::try_from(upgraded_stat(u32::from(base), level)?)
+        .map_err(|_| ManualMiningError::EquipmentIntegrityMismatch)
+}
+
 /// Equipment facts the expedition needs, captured while the slots are locked.
 /// Ordinary tiers composed by this slice: `(tier, Pickaxe rolls, Sword damage)`. Gold side-grade
-/// effects, enchants and +N are not composed yet and fail closed.
+/// effects and enchants are not composed yet and fail closed.
 fn ordinary_tool_stats(tier: &str) -> Option<(EquipmentTier, (u8, u8), u32)> {
     use EquipmentTier as T;
     Some(match tier {
@@ -584,6 +599,7 @@ struct ExpeditionKit {
     worn_sword: Option<Uuid>,
     roll_range: (u8, u8),
     sword_damage: u32,
+    sword_level: u64,
     armor: [Option<(Uuid, ArmorPieceState)>; 4],
 }
 
@@ -613,6 +629,7 @@ impl ExpeditionKit {
     fn combat_input(&self) -> KitInput {
         KitInput {
             sword_damage: self.sword_damage,
+            sword_level: self.sword_level,
             armor: self.armor.map(|piece| piece.map(|(_, state)| state)),
         }
     }
@@ -665,8 +682,9 @@ async fn preflight_equipment(
                 i.is_broken, i.location, i.current_durability, d.data, \
                 (d.is_ordinary_equipment \
                  AND NOT EXISTS (SELECT 1 FROM item_instance_embedded_enchants e WHERE e.item_instance_id = i.id) \
-                 AND EXISTS (SELECT 1 FROM item_instance_equipment_structural_state x \
-                              WHERE x.item_instance_id = i.id AND x.upgrade_level = 0)) AS plain_ordinary \
+                ) AS unenchanted_ordinary, \
+                (SELECT LEAST(x.upgrade_level, 1000)::BIGINT FROM item_instance_equipment_structural_state x \
+                  WHERE x.item_instance_id = i.id) AS upgrade_level \
            FROM equipment_slots s \
            JOIN item_instances i ON i.id = s.item_instance_id AND i.owner_player_id = s.player_id \
            JOIN item_definition_versions d ON d.key = i.definition_key AND d.version = i.definition_version \
@@ -680,6 +698,7 @@ async fn preflight_equipment(
     let mut worn_pickaxe = None;
     let mut worn_sword = None;
     let mut sword_damage = None;
+    let mut sword_level = 0;
     let mut rod = false;
     let mut armor: [Option<(Uuid, ArmorPieceState)>; 4] = [None; 4];
     let mut armor_seen = false;
@@ -692,12 +711,17 @@ async fn preflight_equipment(
         let is_broken: bool = row.try_get("is_broken")?;
         let unbreakable: bool = row.try_get("is_unbreakable")?;
         let starter: bool = row.try_get("is_starter")?;
-        let plain_ordinary: bool = row.try_get("plain_ordinary")?;
+        let unenchanted: bool = row.try_get("unenchanted_ordinary")?;
+        let level: Option<i64> = row.try_get("upgrade_level")?;
+        // Swords and Pickaxes compose +N up to the live ceiling; armor +N is not composed.
+        let level = level.and_then(|level| u64::try_from(level).ok());
+        let tool_level = level.filter(|level| unenchanted && *level <= MAX_LIVE_UPGRADE_LEVEL);
+        let plain_ordinary = unenchanted && level == Some(0);
         let data: serde_json::Value = row.try_get("data")?;
         let ordinary = data
             .get("tier")
             .and_then(serde_json::Value::as_str)
-            .filter(|_| plain_ordinary)
+            .filter(|_| tool_level.is_some())
             .and_then(ordinary_tool_stats);
         match slot.as_str() {
             "PICKAXE" => {
@@ -707,7 +731,14 @@ async fn preflight_equipment(
                         return Err(ManualMiningError::BrokenEquipment("Pickaxe"));
                     }
                     worn_pickaxe = Some(row.try_get("id")?);
-                    pickaxe = Some((tier, rolls));
+                    let level = tool_level.unwrap_or(0);
+                    pickaxe = Some((
+                        tier,
+                        (
+                            upgraded_roll(rolls.0, level)?,
+                            upgraded_roll(rolls.1, level)?,
+                        ),
+                    ));
                     continue;
                 }
                 if key != STARTER_PICKAXE_KEY || !starter || !unbreakable || is_broken {
@@ -730,7 +761,8 @@ async fn preflight_equipment(
                 }
                 if let Some((_, _, damage)) = ordinary {
                     worn_sword = Some(row.try_get("id")?);
-                    sword_damage = Some(damage);
+                    sword_level = tool_level.unwrap_or(0);
+                    sword_damage = Some(upgraded_stat(damage, sword_level)?);
                     continue;
                 }
                 if combat && !(starter && unbreakable) {
@@ -792,6 +824,7 @@ async fn preflight_equipment(
         worn_sword,
         roll_range,
         sword_damage,
+        sword_level,
         armor,
     })
 }
