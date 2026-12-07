@@ -83,6 +83,7 @@ mod mining_pressure_state;
 mod mining_special_proc;
 mod mosaic;
 mod ordinary_forge;
+mod pay;
 mod percentage_fee;
 mod repair;
 mod reservation;
@@ -536,6 +537,12 @@ pub use mosaic::{
 pub use ordinary_forge::{
     FreshForgeOutcomePolicy, FreshForgeOutputLocation, FreshOrdinaryForgePolicyError,
     FreshOrdinaryForgePreview, preview_fresh_ordinary_forge,
+};
+pub use pay::{
+    PAY_BASE_CAP_24H, PAY_COOLDOWN_MILLIS, PAY_HARD_CAP_24H, PAY_MAX_PER_HOUR,
+    PAY_MIN_ACCOUNT_AGE_SECONDS, PAY_MIN_ACCOUNT_LEVEL, PAY_OPERATION_KIND,
+    PAY_OPERATION_POLICY_VERSION, PayError, PayReceiptV1, commit_pay_request_v1, pay_cap_24h,
+    pay_request_hash_v1,
 };
 pub use repair::{
     RepairCancelRefund, RepairMaterial, RepairMathError, RepairPreview, RepairSlot, RepairTier,

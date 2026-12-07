@@ -17,6 +17,7 @@ pub enum CommandId {
     Unbind,
     Fish,
     Mine,
+    Pay,
 }
 
 impl CommandId {
@@ -71,6 +72,8 @@ impl CommandId {
             Some(Self::Fish)
         } else if token.eq_ignore_ascii_case("mine") || token.eq_ignore_ascii_case("m") {
             Some(Self::Mine)
+        } else if token.eq_ignore_ascii_case("pay") {
+            Some(Self::Pay)
         } else {
             None
         }
@@ -163,6 +166,7 @@ mod tests {
             ("g f", CommandId::Fish),
             ("gmine", CommandId::Mine),
             ("g m", CommandId::Mine),
+            ("gpay", CommandId::Pay),
         ];
 
         for (input, expected) in cases {
