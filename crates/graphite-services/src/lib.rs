@@ -1,6 +1,7 @@
 mod action_speed;
 mod clan_policy;
 mod combat_armor;
+mod combat_encounter;
 mod combat_monsters;
 mod enchant_apply;
 mod enchant_apply_resolver;
@@ -132,6 +133,12 @@ pub use combat_armor::{
     ArmorDamageAllocation, ArmorPieceIntegrity, ArmorUnbreakingError, ArmorUnbreakingOutcome,
     allocate_armor_damage, apply_armor_unbreaking, guardian_activity_level_loss, totem_save_cost,
     true_death_activity_exp_loss,
+};
+pub use combat_encounter::{
+    ArmorPieceState, EncounterError, EncounterState, EncounterStatus,
+    MAX_CONSECUTIVE_DENIED_PLAYER_ATTACKS, MAX_CONSECUTIVE_SIDE_ACTIONS, MAX_ENCOUNTER_TURNS,
+    MobState, PlayerCombatProfile, SurvivalContext, SurvivalFamily, SurvivalResolution,
+    protection_chance_ppm, resolve_lethal_state,
 };
 pub use combat_monsters::{
     CombatTableError, EncounterPoolEntry, Monster, MonsterStatMultipliers, base_monster_money,
