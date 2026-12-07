@@ -2,11 +2,14 @@
 //! and consumes the book.
 //!
 //! Only ordinary non-Gold Rods are accepted, because Mining does not yet compose enchants and an
-//! enchanted Pickaxe, Sword or armor piece would be refused there. SoulBound targets are refused
-//! until the appraisal top-up charge is composed.
+//! enchanted Pickaxe, Sword or armor piece would be refused there. A SoulBound Rod pays the 60%
+//! appraisal top-up, which the player must confirm.
 
 use blake3::Hasher;
 use graphite_core::OperationId;
+use graphite_economy::{
+    WalletSpendError, WalletSpendRequest, apply_wallet_spend, lock_new_wallet_spend_context,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{Postgres, Transaction};
@@ -16,8 +19,10 @@ use uuid::Uuid;
 use crate::request_operation::{
     RequestOperationError, RequestResolution, finalize_request_operation, lock_request_operation,
 };
+use crate::soulbind_state::is_soulbound;
 use crate::{
-    CanonicalEnchant, OrdinaryEnchantApplyStateWriterError,
+    CanonicalEnchant, OrdinaryEnchantApplyStateWriterError, OrdinaryEquipmentEnhancedResolverError,
+    SoulBindPolicyError, lock_owned_ordinary_equipment_enhanced_appraisal, preview_soulbind_top_up,
     write_standard_finished_book_application_to_owned_ordinary_equipment,
 };
 
@@ -25,8 +30,16 @@ use crate::{
 pub enum EnchantBookError {
     #[error("that Enchant Book is not in your Item Bag, or it is favorite/protected")]
     BookUnavailable,
-    #[error("only your ordinary, non-Gold, unbound Fishing Rods can be enchanted for now")]
+    #[error("only your ordinary, non-Gold Fishing Rods can be enchanted for now")]
     TargetUnsupported,
+    #[error("this SoulBound Rod owes a {money} Money top-up; add `{money}` to confirm")]
+    TopUpRequired { money: i64 },
+    #[error(transparent)]
+    Appraisal(#[from] OrdinaryEquipmentEnhancedResolverError),
+    #[error(transparent)]
+    SoulBind(#[from] SoulBindPolicyError),
+    #[error(transparent)]
+    Wallet(#[from] WalletSpendError),
     #[error("Discord snowflake is outside the signed database range")]
     SnowflakeOutOfRange,
     #[error(transparent)]
@@ -61,6 +74,7 @@ pub async fn commit_enchant_book_request_v1(
     external_request_key: &str,
     book_id: Uuid,
     item_id: Uuid,
+    confirmed_top_up: i64,
 ) -> Result<EnchantBookReceiptV1, EnchantBookError> {
     let actor =
         i64::try_from(discord_user_id).map_err(|_| EnchantBookError::SnowflakeOutOfRange)?;
@@ -68,6 +82,7 @@ pub async fn commit_enchant_book_request_v1(
     hasher.update(b"graphite:enchant:v1");
     hasher.update(book_id.as_bytes());
     hasher.update(item_id.as_bytes());
+    hasher.update(&confirmed_top_up.to_le_bytes());
     let (operation_id, player_id) = match lock_request_operation::<EnchantBookReceiptV1>(
         &mut tx,
         actor,
@@ -87,6 +102,8 @@ pub async fn commit_enchant_book_request_v1(
             player_id,
         } => (operation_id, player_id),
     };
+    // Lock order: operation -> balance -> player/items.
+    lock_new_wallet_spend_context(&mut tx, operation_id, player_id).await?;
     // Player first (as equip does), so concurrent applications and equips serialize.
     sqlx::query("SELECT 1 FROM players WHERE id = $1 FOR NO KEY UPDATE")
         .bind(player_id)
@@ -95,10 +112,8 @@ pub async fn commit_enchant_book_request_v1(
     let supported: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM item_instances i \
            JOIN item_definition_versions d ON d.key = i.definition_key AND d.version = i.definition_version \
-           LEFT JOIN item_instance_soulbind_state b ON b.item_instance_id = i.id \
           WHERE i.id = $1 AND i.owner_player_id = $2 AND i.location IN ('TOOL_LOCKER', 'EQUIPPED') \
-            AND d.category = 'FISHING_ROD' AND d.is_ordinary_equipment AND d.data->>'tier' <> 'GOLD' \
-            AND NOT COALESCE(b.is_soulbound, FALSE))",
+            AND d.category = 'FISHING_ROD' AND d.is_ordinary_equipment AND d.data->>'tier' <> 'GOLD')",
     )
     .bind(item_id)
     .bind(player_id)
@@ -121,10 +136,43 @@ pub async fn commit_enchant_book_request_v1(
     let enchant = CanonicalEnchant::from_persisted_key(&enchant_key)
         .ok_or(EnchantBookError::BookUnavailable)?;
     let level = u8::try_from(stored_level).map_err(|_| EnchantBookError::BookUnavailable)?;
+    let bound = is_soulbound(&mut tx, item_id).await?;
+    let before = if bound {
+        Some(
+            lock_owned_ordinary_equipment_enhanced_appraisal(&mut tx, player_id, item_id)
+                .await?
+                .enhanced_canonical_appraisal,
+        )
+    } else {
+        None
+    };
     write_standard_finished_book_application_to_owned_ordinary_equipment(
         &mut tx, player_id, item_id, enchant, level,
     )
     .await?;
+    if let Some(before) = before {
+        let after = lock_owned_ordinary_equipment_enhanced_appraisal(&mut tx, player_id, item_id)
+            .await?
+            .enhanced_canonical_appraisal;
+        let top_up = preview_soulbind_top_up(before, after)?.money_charge;
+        if top_up != confirmed_top_up {
+            // Returning drops the transaction, so the application above is rolled back.
+            return Err(EnchantBookError::TopUpRequired { money: top_up });
+        }
+        if top_up > 0 {
+            apply_wallet_spend(
+                &mut tx,
+                &WalletSpendRequest {
+                    operation_id,
+                    player_id,
+                    amount: top_up,
+                    source: "SOULBIND_TOP_UP".to_owned(),
+                    provenance: json!({"item_id": item_id}),
+                },
+            )
+            .await?;
+        }
+    }
     sqlx::query("UPDATE item_instances SET location = 'DESTROYED' WHERE id = $1")
         .bind(book_id)
         .execute(&mut *tx)

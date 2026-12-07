@@ -3862,3 +3862,7 @@ Evidence: spec §41/§77.16 fix recipes, costs, durations, the 40% Layer chance 
 ## Live `/bind`, `/rebirth` and the SoulBind Rune source (PROPOSED rate)
 
 Evidence: spec §18 fixes the package and restricts the Rune to the endgame rare-special pool; the frozen chest tables already give Mythic chests a Rune family weight. PROPOSED: each Rune-family entry in a Mythic chest pays exactly one Rune to accounts with Rebirth >= 1 (others get nothing). No new probability is introduced; Mythic chests exist only from Danger D2 (0.5%) to D4 (2%). The Rune has no price entry, so it cannot be traded or sold. SoulBound top-ups remain uncomposed. Not smoke-tested on real Discord.
+
+## SoulBound top-up composition (frozen 60%; PROPOSED confirmation)
+
+Evidence: spec §18 charges 60% of any positive appraisal delta atomically. `/upgrade` quotes and requires Wallet to cover cost plus top-up, but charges the top-up only on success, so a success can never be rolled back for lack of Money. A downgrade refunds nothing and a later re-advance pays again. Promotion charges it with the confirmation; `/enchant` requires the exact amount as an extra argument.

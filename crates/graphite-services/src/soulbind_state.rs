@@ -284,6 +284,20 @@ async fn database_clock_timestamp(
     Ok(row.try_get("evaluated_at")?)
 }
 
+/// Whether appraisal increases on this item owe the SoulBind top-up.
+pub(crate) async fn is_soulbound(
+    tx: &mut Transaction<'_, Postgres>,
+    item_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM item_instance_soulbind_state \
+          WHERE item_instance_id = $1 AND is_soulbound)",
+    )
+    .bind(item_id)
+    .fetch_one(&mut **tx)
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

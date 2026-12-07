@@ -265,7 +265,7 @@ modifier states are likewise not inferred. Consequently no adapter may register 
 
 The following must not be inferred from nearby policy code:
 
-- SoulBound appraisal top-ups are not composed, so `/upgrade`, `/enchant` and tier promotion reject SoulBound items.
+- SoulBound items pay the 60% appraisal top-up in `/upgrade`, `/enchant` (Rods) and tier promotion.
 - `/enchant` is unavailable until book/Orb/economy/RNG/operation settlement is complete and unresolved numeric rules are frozen.
 - +N is unavailable for armor, Rods, Gold, enchanted or SoulBound gear and above +20.
 - `/fish` is unavailable despite substantial Fishing policy, permanent area-access state, progression settlement prelocks, pinned operation RNG context, and transaction-composable Rod-durability state work.

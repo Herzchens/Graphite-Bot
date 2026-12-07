@@ -1,4 +1,8 @@
-use graphite_services::{SoulBindBindError, commit_soulbind_bind_request_v1};
+use graphite_services::{
+    EquipmentSlot, EquipmentTier, SoulBindBindError, UpgradeAttemptAction, UpgradeAttemptError,
+    commit_soulbind_bind_request_v1, commit_upgrade_attempt_request_v1,
+    preview_upgrade_attempt_resource_cost,
+};
 use graphite_store::{PgStore, TosDocument};
 use uuid::Uuid;
 
@@ -85,6 +89,44 @@ async fn binding_requires_rebirth_and_consumes_the_package_once() {
     .unwrap();
     assert!(bound);
     assert_eq!(left, 0);
+
+    // +1 is guaranteed, so the SoulBound top-up is charged on top of the attempt cost.
+    sqlx::query(
+        "INSERT INTO item_stacks (player_id, definition_key, definition_version, location, quantity)          VALUES ($1, 'resource.netherite_scrap', 1, 'ITEM_BAG', 1)",
+    )
+    .bind(player)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let upgrade = |target, money| {
+        let store = store.clone();
+        async move {
+            commit_upgrade_attempt_request_v1(
+                store.pool().begin().await.unwrap(),
+                discord,
+                &key(),
+                UpgradeAttemptAction {
+                    item_id: item,
+                    confirmed_target_level: target,
+                    confirmed_money_cost: money,
+                },
+            )
+            .await
+        }
+    };
+    let Err(UpgradeAttemptError::Quote { money: quoted, .. }) = upgrade(0, 0).await else {
+        panic!("expected a quote");
+    };
+    let plain = preview_upgrade_attempt_resource_cost(
+        EquipmentTier::Netherite,
+        EquipmentSlot::Sword,
+        None,
+        1,
+    )
+    .unwrap()
+    .money_cost;
+    assert!(quoted > plain);
+    assert_eq!(upgrade(1, quoted).await.unwrap().money_spent, quoted);
 }
 
 fn key() -> String {
