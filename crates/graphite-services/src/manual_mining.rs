@@ -304,6 +304,8 @@ pub async fn commit_manual_mining_request_v1(
         *totals.entry(rows[index].content_key).or_insert(0) += 1;
     }
 
+    apply_fortune(&mut totals, kit.fortune, root, operation)?;
+
     let after = apply_mining_disturbance(
         &mut tx,
         player_id,
@@ -626,13 +628,13 @@ fn armor_enchants(enchants: Option<&serde_json::Value>) -> Option<(u8, u8)> {
     Some(levels)
 }
 
-/// `(Sharpness or Efficiency, Unbreaking)` levels of a Sword (`primary` = Sharpness) or Pickaxe
-/// (`primary` = Efficiency), or `None` when the tool carries an uncomposed enchant.
+/// `(Sharpness or Efficiency, Unbreaking, Fortune)` levels of a Sword (`primary` = Sharpness) or
+/// Pickaxe (`primary` = Efficiency), or `None` when the tool carries an uncomposed enchant.
 fn tool_enchants(
     enchants: Option<&serde_json::Value>,
     primary: CanonicalEnchant,
-) -> Option<(u8, u8)> {
-    let mut levels = (0, 0);
+) -> Option<(u8, u8, u8)> {
+    let mut levels = (0, 0, 0);
     let Some(enchants) = enchants else {
         return Some(levels);
     };
@@ -642,11 +644,47 @@ fn tool_enchants(
             .filter(|level| *level <= 10)?;
         match CanonicalEnchant::from_persisted_key(key)? {
             CanonicalEnchant::Unbreaking => levels.1 = level,
+            CanonicalEnchant::Fortune if primary == CanonicalEnchant::Efficiency => {
+                levels.2 = level;
+            }
             enchant if enchant == primary => levels.0 = level,
             _ => return None,
         }
     }
     Some(levels)
+}
+
+/// Fortune X: +20% expected quantity of ordinary ore, without extra wear, pressure or EXP.
+fn apply_fortune(
+    totals: &mut std::collections::BTreeMap<&'static str, i64>,
+    level: u8,
+    root: RootSeed,
+    operation: OperationId,
+) -> Result<(), RngError> {
+    for (key, quantity) in totals.iter_mut() {
+        if !is_fortune_ore(key) {
+            continue;
+        }
+        // 2% per level = level/50; the remainder becomes one bonus unit by chance.
+        let scaled = *quantity * i64::from(level);
+        let domain = format!("mining.manual.v1.fortune.{key}");
+        let bonus = DomainRng::derive(root, operation, &domain).sample_uniform_below(50)?
+            < u64::try_from(scaled % 50).unwrap_or(0);
+        *quantity += scaled / 50 + i64::from(bonus);
+    }
+    Ok(())
+}
+
+fn is_fortune_ore(key: &str) -> bool {
+    key.starts_with("resource.ore.")
+        || matches!(
+            key,
+            "resource.coal"
+                | "resource.bauxite"
+                | "resource.lapis"
+                | "resource.redstone"
+                | "resource.quartz.nether"
+        )
 }
 
 /// Half-up `value × (denominator + step × level) / denominator`.
@@ -685,6 +723,7 @@ struct ExpeditionKit {
     sword_level: u64,
     petrify: bool,
     efficiency: u8,
+    fortune: u8,
     pickaxe_unbreaking: u8,
     sword_unbreaking: u8,
     protection_levels: u32,
@@ -809,6 +848,7 @@ async fn preflight_equipment(
     let mut petrify = false;
     let mut protection_levels = 0_u32;
     let mut efficiency = 0;
+    let mut fortune = 0;
     let mut pickaxe_unbreaking = 0;
     let mut sword_unbreaking = 0;
     let mut rod = false;
@@ -839,7 +879,7 @@ async fn preflight_equipment(
         let tool_level = level.filter(|level| {
             is_ordinary && composed_tool.is_some() && *level <= MAX_LIVE_UPGRADE_LEVEL
         });
-        let (primary, unbreaking) = composed_tool.unwrap_or_default();
+        let (primary, unbreaking, fortune_level) = composed_tool.unwrap_or_default();
 
         let data: serde_json::Value = row.try_get("data")?;
         let ordinary = data
@@ -857,6 +897,7 @@ async fn preflight_equipment(
                     worn_pickaxe = Some(row.try_get("id")?);
                     let level = tool_level.unwrap_or(0);
                     efficiency = primary;
+                    fortune = fortune_level;
                     pickaxe_unbreaking = unbreaking;
                     // Efficiency X: +50% roll range, applied after +N.
                     let roll = |base: u8| {
@@ -970,6 +1011,7 @@ async fn preflight_equipment(
         sword_level,
         petrify,
         efficiency,
+        fortune,
         pickaxe_unbreaking,
         sword_unbreaking,
         protection_levels,
@@ -1088,5 +1130,23 @@ mod tests {
             manual_mining_request_hash_v1(MiningDepth::Surface),
             manual_mining_request_hash_v1(MiningDepth::Shallow)
         );
+    }
+}
+
+#[cfg(test)]
+mod fortune_tests {
+    use super::*;
+
+    #[test]
+    fn fortune_adds_twenty_percent_to_ore_only() {
+        let mut totals = std::collections::BTreeMap::from([
+            ("resource.ore.iron", 100),
+            ("resource.stone", 100),
+            ("resource.gem.diamond", 100),
+        ]);
+        apply_fortune(&mut totals, 10, RootSeed::generate(), OperationId::new()).unwrap();
+        assert_eq!(totals["resource.ore.iron"], 120);
+        assert_eq!(totals["resource.stone"], 100);
+        assert_eq!(totals["resource.gem.diamond"], 100);
     }
 }

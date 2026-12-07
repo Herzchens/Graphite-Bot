@@ -3890,3 +3890,7 @@ Evidence: spec fixes success, fees and failure consumption per target level. PRO
 ## Live `/slot`: Slot Orb bought at the point of use (frozen table; PROPOSED acquisition)
 
 Evidence: spec fixes success, +N eligibility, Orb base price, appraisal-percentage fee and failure consumption, but no acquisition source (delegated to implementation). PROPOSED: the attempt itself charges base price plus fee, so no Orb inventory item exists yet; the fishing Slot Orb fragments have no redemption. +N is currently only obtainable on Swords and Pickaxes up to +20, so only those can qualify. Not smoke-tested on real Discord.
+
+## Fortune in manual Mining (frozen Level X value; PROPOSED eligibility)
+
+Evidence: spec fixes +20% expected quantity at Level X on eligible ordinary ore, with no extra durability and special/mutation drops excluded. PROPOSED: linear 2% per level; eligible rows are metal ores, coal, bauxite, lapis, redstone and Nether quartz (stone-like blocks, gems and Ancient Debris excluded); the fractional part is one stochastic bonus unit per resource. Fortune adds no pressure or Activity EXP. Not smoke-tested on real Discord.

@@ -650,6 +650,13 @@ async fn tool_enchants_are_composed_and_others_fail_closed() {
         .await
         .unwrap();
     enchant("FORTUNE").await;
+    mine().await.unwrap();
+    sqlx::query("DELETE FROM player_manual_action_cooldowns WHERE player_id = $1")
+        .bind(player)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    enchant("SMELT").await;
     assert!(matches!(
         mine().await,
         Err(ManualMiningError::UnsupportedPickaxe)
