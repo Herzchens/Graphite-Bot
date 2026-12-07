@@ -19,7 +19,7 @@ Status sync baseline: runtime/code state through the manual-Fishing RNG-context 
 | 9 | Combat / monsters / death protection | **Started (policy kernels only).** Armor damage allocator, armor Unbreaking accumulator, true-death/Guardian/Totem formulas, encounter pools, mob stat/reward tables and Money formula. No encounter engine, status effects, loot/chests, death settlement or command yet. |
 | 10 | Quest / stats / achievements / profile | Basic profile surface exists; the broader Quest/stats/achievements system remains pending. |
 | 11 | Market / Trade / Pay | **In progress.** `/pay` is implemented and registered (exact gates, rolling 24h cap, cooldown, hourly limit, idempotent balanced ledger; not smoke-tested on real Discord). Market and Direct Trade remain pending. |
-| 12 | Clan | Pending. |
+| 12 | Clan | **Started (policy kernels only).** Progression cost/gain/decay, reroll costs/allocation/escalation, milestone rewards and multipliers. No membership, contribution, settlement, quests or command yet. |
 | 13 | Automation | Pending. |
 | 14 | Events / modifier registry | Pending. |
 | 15 | Anti-cheat / CAPTCHA / operator case tools | Pending. |
