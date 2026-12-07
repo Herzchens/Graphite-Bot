@@ -125,6 +125,7 @@ impl PendingManualFishingCastV1<'_> {
                 loadout.luck_of_the_sea,
                 loadout.rare_bait,
                 loadout.quality_bait,
+                loadout.luck,
             )?);
         }
         let numeric = candidates

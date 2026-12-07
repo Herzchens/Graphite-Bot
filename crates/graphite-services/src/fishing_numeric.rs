@@ -72,6 +72,9 @@ pub struct FishingFishInstanceNumericV1 {
     pub species: FishingSpecies,
     pub variant: FishingVariant,
     pub quality_bait_active: bool,
+    /// Plain Luck level that shifted the weight center, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub luck_level: Option<u8>,
     pub weight_quantile_ppm: u32,
     pub biological_noise_quantile_ppm: u32,
     weight_ratio_scaled: u64,
@@ -156,6 +159,28 @@ pub fn resolve_fish_instance_numeric_v1(
     biological_noise_quantile_ppm: u32,
     quality_bait_active: bool,
 ) -> Result<FishingFishInstanceNumericV1, FishingNumericError> {
+    resolve_fish_instance_numeric_v2(
+        species,
+        variant,
+        weight_quantile_ppm,
+        biological_noise_quantile_ppm,
+        quality_bait_active,
+        None,
+    )
+}
+
+/// Version 1 plus plain Luck I-X: the sampled weight center is multiplied by
+/// `(1 + 0.02 x level)^(20/17)`, the inverse of the `ratio^0.85` size valuation, so expected size
+/// value rises 2% per level (less the negligible upper-clamp tail). Species, variant odds and the
+/// Money formula are unchanged; heavier fish keep their higher over-capability risk.
+pub fn resolve_fish_instance_numeric_v2(
+    species: FishingSpecies,
+    variant: FishingVariant,
+    weight_quantile_ppm: u32,
+    biological_noise_quantile_ppm: u32,
+    quality_bait_active: bool,
+    luck_level: Option<u8>,
+) -> Result<FishingFishInstanceNumericV1, FishingNumericError> {
     validate_draw(weight_quantile_ppm)?;
     validate_draw(biological_noise_quantile_ppm)?;
 
@@ -179,6 +204,14 @@ pub fn resolve_fish_instance_numeric_v1(
             i128::from(sampled_fish_weight_center_factor.numerator()),
             i128::from(sampled_fish_weight_center_factor.denominator()),
         )?;
+    }
+
+    if let Some(level) = luck_level {
+        if !(1..=10).contains(&level) {
+            return Err(FishingNumericError::InvalidNumericDomain);
+        }
+        let value_target = FIXED_SCALE + FIXED_SCALE * i128::from(level) / 50;
+        weight_ratio = mul_fixed(weight_ratio, pow_positive_fixed(value_target, 20, 17)?)?;
     }
 
     weight_ratio = weight_ratio.clamp(WEIGHT_RATIO_MIN_FIXED, WEIGHT_RATIO_MAX_FIXED);
@@ -226,6 +259,7 @@ pub fn resolve_fish_instance_numeric_v1(
         species,
         variant,
         quality_bait_active,
+        luck_level,
         weight_quantile_ppm,
         biological_noise_quantile_ppm,
         weight_ratio_scaled: u64::try_from(weight_ratio_u128)

@@ -210,7 +210,7 @@ pub async fn deliver_fishing_fish_instance_v1(
         FishingFishDeliveryLocation::PendingCatchBag => "TEMP_OVERFLOW",
     };
 
-    let state = json!({
+    let mut state = json!({
         "provenance": "FISHING_CATCH",
         "numeric_policy_version": request.numeric.policy_version,
         "species": species,
@@ -227,6 +227,9 @@ pub async fn deliver_fishing_fish_instance_v1(
         "npc_value_money": request.numeric.npc_value_money,
         "quality_bait_active": request.numeric.quality_bait_active,
     });
+    if let Some(level) = request.numeric.luck_level {
+        state["luck_level"] = level.into();
+    }
 
     sqlx::query(
         r#"

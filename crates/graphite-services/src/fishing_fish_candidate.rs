@@ -4,7 +4,7 @@ use crate::{
     FishingArea, FishingFishInstanceDeliveryRequestV1, FishingNumericError, FishingVariant,
     ManualFishingPpmDrawV1, ManualFishingRngContext, ManualFishingRngDrawError,
     ManualFishingWeightedDrawV1, fishing_area_species_pool, fishing_variant_catalog,
-    resolve_fish_instance_numeric_v1,
+    resolve_fish_instance_numeric_v2,
 };
 
 pub const BASE_FISH_VARIANT_WEIGHT_SCALE_V1: u64 = 200;
@@ -40,7 +40,7 @@ pub fn preview_manual_fishing_unmodified_fish_candidate_v1(
     area: FishingArea,
     fish_slot: u8,
 ) -> Result<FishingFishInstanceDeliveryRequestV1, ManualFishingUnmodifiedFishCandidateError> {
-    preview_manual_fishing_fish_candidate_v2(rng, area, fish_slot, None, false, false)
+    preview_manual_fishing_fish_candidate_v2(rng, area, fish_slot, None, false, false, None)
 }
 
 /// Fish candidate preview with an optional Luck of the Sea level I-X, Rare Bait and Quality Bait.
@@ -54,6 +54,7 @@ pub fn preview_manual_fishing_fish_candidate_v2(
     luck_of_the_sea_level: Option<u8>,
     rare_bait: bool,
     quality_bait: bool,
+    luck_level: Option<u8>,
 ) -> Result<FishingFishInstanceDeliveryRequestV1, ManualFishingUnmodifiedFishCandidateError> {
     let species_pool = fishing_area_species_pool(area);
     if species_pool.is_empty() {
@@ -103,12 +104,13 @@ pub fn preview_manual_fishing_fish_candidate_v2(
         rng.sample_ppm_v1(ManualFishingPpmDrawV1::FishWeight { fish_slot })?;
     let biological_noise_quantile_ppm =
         rng.sample_ppm_v1(ManualFishingPpmDrawV1::FishBiologicalNoise { fish_slot })?;
-    let numeric = resolve_fish_instance_numeric_v1(
+    let numeric = resolve_fish_instance_numeric_v2(
         species,
         variant,
         weight_quantile_ppm,
         biological_noise_quantile_ppm,
         quality_bait,
+        luck_level,
     )?;
 
     Ok(FishingFishInstanceDeliveryRequestV1 {
@@ -171,6 +173,7 @@ mod tests {
                 None,
                 false,
                 false,
+                None,
             )
             .unwrap();
             let quality = preview_manual_fishing_fish_candidate_v2(
@@ -180,6 +183,7 @@ mod tests {
                 None,
                 false,
                 true,
+                None,
             )
             .unwrap();
             // Same species draw (Quality changes neither species weights nor their RNG domain).

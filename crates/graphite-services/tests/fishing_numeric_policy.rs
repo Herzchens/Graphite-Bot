@@ -271,3 +271,30 @@ fn line_break_rejects_within_capability_and_draw_domain_rejects_one_million() {
         ))
     );
 }
+
+#[test]
+fn plain_luck_raises_expected_size_value_two_percent_per_level() {
+    // Deterministic quantile sweep over the whole weight distribution for one species.
+    let total = |level: Option<u8>| -> i64 {
+        (0..2_000_u32)
+            .map(|step| {
+                graphite_services::resolve_fish_instance_numeric_v2(
+                    graphite_services::FishingSpecies::LeviathanFry,
+                    graphite_services::FishingVariant::Normal,
+                    step * 500 + 250,
+                    500_000,
+                    false,
+                    level,
+                )
+                .unwrap()
+                .npc_value_money
+            })
+            .sum()
+    };
+    let base = total(None) as f64;
+    for level in 1..=10_u8 {
+        let gain = total(Some(level)) as f64 / base - 1.0;
+        let target = 0.02 * f64::from(level);
+        assert!((gain - target).abs() < 0.004, "level {level}: {gain}");
+    }
+}
