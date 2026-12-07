@@ -15,10 +15,11 @@ use graphite_economy::{
 };
 use graphite_items::{ItemError, ItemService, ItemView};
 use graphite_services::{
-    AutomationPurchase, ClanAction, ClanJoinMode, EquipmentSlot, EquipmentTier, FishingArea,
-    Machine, ManualFishingCastSummaryOutcomeV1, ManualFishingCastSummaryV1,
-    OrdinarySoulBindUnbindPreflightError, QuestBoard, RepairAction, SmeltAction, SmeltFuelKind,
-    SoulBindUnbindLifecycleError, SoulBindUnbindService, TradeAction, UpgradeAttemptAction,
+    AdvancedForgeAction, AdvancedForgeStackRecipe, AutomationPurchase, ClanAction, ClanJoinMode,
+    EquipmentSlot, EquipmentTier, FishingArea, Machine, ManualFishingCastSummaryOutcomeV1,
+    ManualFishingCastSummaryV1, OrdinarySoulBindUnbindPreflightError, QuestBoard, RepairAction,
+    SmeltAction, SmeltFuelKind, SoulBindUnbindLifecycleError, SoulBindUnbindService, TradeAction,
+    UpgradeAttemptAction,
 };
 use graphite_services::{
     ManualMiningReceiptV1, MiningDepth, commit_manual_mining_request_v1, commit_pay_request_v1,
@@ -118,6 +119,7 @@ enum CommandPayload {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ForgeRequest {
     Claim,
+    Advanced(AdvancedForgeAction),
     /// `confirm` is the exact previewed Money cost; `None` previews.
     Craft {
         tier: EquipmentTier,
@@ -958,6 +960,29 @@ impl App {
             }
         };
         let result = match request {
+            ForgeRequest::Advanced(action) => {
+                return match graphite_services::commit_advanced_forge_request_v1(
+                    tx,
+                    discord_user_id,
+                    &external_request_key,
+                    action,
+                )
+                .await
+                {
+                    Ok(receipt) => Reply::private(match receipt.ready_at_unix {
+                        Some(ready) => format!(
+                            "Working on `{}`. Ready <t:{ready}:R>; then use `forge collect`.",
+                            receipt.output_key
+                        ),
+                        None if receipt.succeeded => format!("Collected `{}`.", receipt.output_key),
+                        None => format!("`{}` failed; the inputs are gone.", receipt.output_key),
+                    }),
+                    Err(error) => {
+                        warn!(%error, "advanced forge request rejected");
+                        Reply::private(format!("Forge: {error}"))
+                    }
+                };
+            }
             ForgeRequest::Claim => graphite_services::commit_forge_claim_request_v1(
                 tx,
                 discord_user_id,
@@ -1836,13 +1861,37 @@ fn parse_repair_request(args: &str) -> Option<RepairAction> {
     }
 }
 
-const FORGE_USAGE: &str = "Usage: `g forge <wood|stone|copper|gold|iron|diamond|obsidian> <pickaxe|sword|rod|helmet|chest|legs|boots> [confirm <cost>]` or `g forge claim`.";
+const FORGE_USAGE: &str = "Usage: `g forge <wood|stone|copper|gold|iron|diamond|obsidian> <pickaxe|sword|rod|helmet|chest|legs|boots> [confirm <cost>]` or `g forge claim`. Advanced: `g forge <netherite-billet|graphite-precursor|graphite-layer|graphite-billet> [confirm]`, `g forge promote <item id> [confirm]`, `g forge collect`.";
+
+fn parse_advanced_forge(words: &[&str]) -> Option<AdvancedForgeAction> {
+    use AdvancedForgeStackRecipe as R;
+    let (words, confirmed) = match words {
+        [rest @ .., "confirm"] => (rest, true),
+        rest => (rest, false),
+    };
+    let craft = |recipe| Some(AdvancedForgeAction::Craft { recipe, confirmed });
+    match words {
+        ["collect"] if !confirmed => Some(AdvancedForgeAction::Collect),
+        ["netherite-billet"] => craft(R::NetheriteBillet),
+        ["graphite-precursor"] => craft(R::GraphitePrecursor),
+        ["graphite-layer"] => craft(R::GraphiteLayer),
+        ["graphite-billet"] => craft(R::GraphiteBillet),
+        ["promote", item] => Some(AdvancedForgeAction::Promote {
+            item_id: item.parse().ok()?,
+            confirmed,
+        }),
+        _ => None,
+    }
+}
 
 fn parse_forge_request(args: &str) -> Option<ForgeRequest> {
     use EquipmentSlot as S;
     use EquipmentTier as T;
     let lower = args.to_ascii_lowercase();
     let mut words: Vec<&str> = lower.split_ascii_whitespace().collect();
+    if let Some(action) = parse_advanced_forge(&words) {
+        return Some(ForgeRequest::Advanced(action));
+    }
     let mut confirm = None;
     if let [.., "confirm", cost] = words.as_slice() {
         confirm = Some(cost.parse::<i64>().ok().filter(|cost| *cost > 0)?);

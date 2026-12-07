@@ -185,10 +185,8 @@ async fn attempt(
     if !matches!(
         appraisal.slot,
         EquipmentSlot::Sword | EquipmentSlot::Pickaxe
-    ) || matches!(
-        appraisal.tier,
-        EquipmentTier::Gold | EquipmentTier::Netherite | EquipmentTier::Graphite
-    ) {
+    ) || appraisal.tier == EquipmentTier::Gold
+    {
         return Err(UpgradeAttemptError::ItemUnavailable);
     }
     let current = appraisal.upgrade_level;

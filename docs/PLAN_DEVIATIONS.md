@@ -3854,3 +3854,7 @@ Evidence: spec §40 fixes 20 s per input, fuel heat, partial processing, stop re
 ## Live `/upgrade` +N (frozen costs and odds; PROPOSED scope)
 
 Evidence: costs, exact AEXP, outcome table and MainMult are frozen. PROPOSED: only unenchanted, unbound ordinary Sword/Pickaxe (Wood..Obsidian) in the Tool Locker, because only their +N stats are composed by Mining; Pickaxe roll bounds and Sword damage use half-up `base × MainMult`; live ceiling +20 because the spec crit table row at +50 (35%) disagrees with the curve that fits +0..+30. No Protection Orb (no source), Sparkling or Stabilize. Not smoke-tested on real Discord.
+
+## Live advanced Forge and tier promotion (frozen costs; PROPOSED gaps)
+
+Evidence: spec §41/§77.16 fix recipes, costs, durations, the 40% Layer chance and floor durability projection. PROPOSED: no cancellation for any advanced job; component stack cap 64; Netherite/Graphite repair duration reuses the Obsidian basis; SoulBound items cannot be promoted (top-up not composed). `/upgrade` and Mining now compose Netherite/Graphite tools. Not smoke-tested on real Discord.
