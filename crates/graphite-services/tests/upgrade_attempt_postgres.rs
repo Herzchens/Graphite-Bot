@@ -44,6 +44,15 @@ async fn confirmed_attempt_charges_once_and_replays_its_outcome() {
         .unwrap()
         .items[0]
         .item_instance_id;
+    // A supported enchant must not block the upgrade.
+    sqlx::query(
+        "INSERT INTO item_instance_embedded_enchants (item_instance_id, enchant_key, level) \
+         VALUES ($1, 'SHARPNESS', 1)",
+    )
+    .bind(item)
+    .execute(store.pool())
+    .await
+    .unwrap();
 
     let mut action = UpgradeAttemptAction {
         item_id: item,
