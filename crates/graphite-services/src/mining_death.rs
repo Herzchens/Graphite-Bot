@@ -103,6 +103,38 @@ pub async fn settle_true_death_inventory(
         }
     }
 
+    // §77.15: equipped ordinary tools are destroyed; ordinary armor and SoulBound gear survive
+    // Broken in the Tool Locker.
+    let equipped = sqlx::query(
+        "SELECT i.id, s.slot, COALESCE(b.is_soulbound, FALSE) AS bound \
+           FROM equipment_slots s JOIN item_instances i ON i.id = s.item_instance_id \
+           LEFT JOIN item_instance_soulbind_state b ON b.item_instance_id = i.id \
+          WHERE s.player_id = $1 AND NOT i.is_starter ORDER BY i.id FOR UPDATE OF s, i",
+    )
+    .bind(player_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    for item in equipped {
+        let id: Uuid = item.try_get("id")?;
+        let slot: String = item.try_get("slot")?;
+        let survives = item.try_get::<bool, _>("bound")? || slot.starts_with("ARMOR_");
+        sqlx::query("DELETE FROM equipment_slots WHERE item_instance_id = $1")
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+        let update = if survives {
+            "UPDATE item_instances SET location = 'TOOL_LOCKER', \
+             current_durability = CASE WHEN max_durability IS NULL THEN NULL ELSE 0 END, \
+             is_broken = max_durability IS NOT NULL WHERE id = $1"
+        } else {
+            "UPDATE item_instances SET location = 'DESTROYED' WHERE id = $1"
+        };
+        sqlx::query(update).bind(id).execute(&mut **tx).await?;
+        if survives && slot.starts_with("ARMOR_") {
+            loss.broken_armor_pieces += 1;
+        }
+    }
+
     // Starter armor survives ownership but is zeroed (PROPOSED: it stays equipped and Broken).
     let broken = sqlx::query(
         "UPDATE item_instances SET current_durability = 0, is_broken = TRUE \
@@ -112,7 +144,7 @@ pub async fn settle_true_death_inventory(
     .bind(player_id)
     .execute(&mut **tx)
     .await?;
-    loss.broken_armor_pieces = u32::try_from(broken.rows_affected()).unwrap_or(u32::MAX);
+    loss.broken_armor_pieces += u32::try_from(broken.rows_affected()).unwrap_or(u32::MAX);
     Ok(loss)
 }
 

@@ -377,3 +377,124 @@ async fn test_store() -> Option<PgStore> {
     store.migrate().await.unwrap();
     Some(store)
 }
+
+/// Replaces whatever occupies `slot` with a fresh ordinary item of `definition`.
+async fn equip_ordinary(store: &PgStore, player: Uuid, slot: &str, definition: &str) -> Uuid {
+    let item = Uuid::now_v7();
+    let mut tx = store.pool().begin().await.unwrap();
+    sqlx::query(
+        "WITH old AS (DELETE FROM equipment_slots WHERE player_id = $1 AND slot = $2 RETURNING item_instance_id) \
+         UPDATE item_instances SET location = 'TOOL_LOCKER' WHERE id IN (SELECT item_instance_id FROM old)",
+    )
+    .bind(player)
+    .bind(slot)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO item_instances (id, definition_key, definition_version, owner_player_id, \
+         created_by_operation_id, location, current_durability, max_durability) \
+         SELECT $1, d.key, d.version, $2, (SELECT id FROM operations WHERE player_id = $2 LIMIT 1), \
+                'EQUIPPED', (d.data->>'ordinary_durability')::BIGINT, (d.data->>'ordinary_durability')::BIGINT \
+           FROM item_definition_versions d WHERE d.key = $3 AND d.version = 1",
+    )
+    .bind(item)
+    .bind(player)
+    .bind(definition)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO item_instance_equipment_structural_state (item_instance_id, creation_roll_numerator, \
+         creation_roll_denominator, upgrade_level, normal_enchant_slot_capacity, special_enchant_slot_capacity) \
+         VALUES ($1, 1, 2, 0, 4, 3)",
+    )
+    .bind(item)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO equipment_slots (player_id, slot, item_instance_id) VALUES ($1, $2, $3)",
+    )
+    .bind(player)
+    .bind(slot)
+    .bind(item)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    item
+}
+
+async fn item_state(store: &PgStore, item: Uuid) -> (String, i64) {
+    sqlx::query_as("SELECT location, current_durability FROM item_instances WHERE id = $1")
+        .bind(item)
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn true_death_destroys_equipped_ordinary_tools_and_returns_armor_broken() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (_, player) = register(&store).await;
+    let rod = equip_ordinary(&store, player, "FISHING_ROD", "equipment.rod.iron").await;
+    let sword = equip_ordinary(&store, player, "SWORD", "equipment.sword.iron").await;
+    let helmet = equip_ordinary(
+        &store,
+        player,
+        "ARMOR_HELMET",
+        "equipment.armor.iron.helmet",
+    )
+    .await;
+    let operation: Uuid =
+        sqlx::query_scalar("SELECT id FROM operations WHERE player_id = $1 LIMIT 1")
+            .bind(player)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+
+    let mut tx = store.pool().begin().await.unwrap();
+    graphite_services::settle_true_death_inventory(
+        &mut tx,
+        operation,
+        player,
+        graphite_core::RootSeed::generate(),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    assert_eq!(item_state(&store, rod).await.0, "DESTROYED");
+    assert_eq!(item_state(&store, sword).await.0, "DESTROYED");
+    assert_eq!(
+        item_state(&store, helmet).await,
+        ("TOOL_LOCKER".to_owned(), 0)
+    );
+}
+
+#[tokio::test]
+async fn forged_pickaxe_uses_its_tier_roll_range_and_wears() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (discord, player) = register(&store).await;
+    let pickaxe = equip_ordinary(&store, player, "PICKAXE", "equipment.pickaxe.iron").await;
+    equip_ordinary(&store, player, "SWORD", "equipment.sword.iron").await;
+    let receipt = commit_manual_mining_request_v1(
+        store.pool().begin().await.unwrap(),
+        discord,
+        &format!("test:mine:{}", Uuid::now_v7()),
+        MiningDepth::Surface,
+    )
+    .await
+    .unwrap();
+    assert!(
+        (6..=10).contains(&receipt.roll_count),
+        "{}",
+        receipt.roll_count
+    );
+    assert_eq!(item_state(&store, pickaxe).await.1, 2_299);
+}

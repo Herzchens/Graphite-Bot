@@ -1,7 +1,7 @@
 //! Manual `/mine` expedition (Mining v1 + Combat v1).
 //!
-//! Scope is deliberately fail-closed: only the system-bound Starter Wood Pickaxe, Starter Sword and
-//! Starter armor are supported until ordinary gear wear/enchants are composed, and the Nether
+//! Scope is deliberately fail-closed: Starter gear and unenchanted +0 ordinary gear (Gold side-grade
+//! tools excluded) are supported, and the Nether
 //! depths stay locked until the Portal unlock exists. Surface has no encounter and costs nothing;
 //! deeper Overworld depths charge the exact operating cost, run the encounter phase, and settle
 //! ore, kill rewards and Wallet in one transaction (spec §23, §77.3, §77.9). True death voids the
@@ -96,11 +96,11 @@ pub enum ManualMiningError {
     NetherLocked,
     #[error("cancel your locked trade before a death-risk expedition")]
     LockedTradeEscrow,
-    #[error("deeper depths currently require the Starter Sword")]
+    #[error("this Sword (Gold, enchanted or +N) is not supported by Mining yet")]
     UnsupportedSword,
-    #[error("deeper depths currently require Starter armor pieces")]
+    #[error("enchanted or +N armor is not supported by Mining yet")]
     UnsupportedArmor,
-    #[error("only the Starter Wood Pickaxe is supported by this Mining slice")]
+    #[error("this Pickaxe (Gold, enchanted or +N) is not supported by Mining yet")]
     UnsupportedPickaxe,
     #[error("manual mining requires an equipped {0}")]
     MissingEquipment(&'static str),
@@ -258,13 +258,13 @@ pub async fn commit_manual_mining_request_v1(
 
     let rows: Vec<_> = mining_pressure_weighted_natural_rows(depth, pressure)?
         .into_iter()
-        .filter_map(|row| {
-            match mining_pickaxe_allows_resource(EquipmentTier::Wood, row.content_key) {
+        .filter_map(
+            |row| match mining_pickaxe_allows_resource(kit.pickaxe_tier, row.content_key) {
                 Ok(true) => Some(Ok(row)),
                 Ok(false) => None,
                 Err(error) => Some(Err(error)),
-            }
-        })
+            },
+        )
         .collect::<Result<_, _>>()?;
     if rows.is_empty() {
         return Err(ManualMiningError::NoEligibleResource);
@@ -304,6 +304,14 @@ pub async fn commit_manual_mining_request_v1(
         _ => KillRewardTotals::default(),
     };
 
+    let sword_turns = combat.as_ref().map_or(0, |combat| {
+        combat
+            .encounters
+            .iter()
+            .map(|encounter| i64::from(encounter.turns))
+            .sum()
+    });
+    kit.persist_tool_wear(&mut tx, sword_turns).await?;
     if let Some(combat) = &combat {
         kit.persist_armor(&mut tx, player_id, &combat.armor_after)
             .await?;
@@ -554,13 +562,54 @@ async fn lock_operation(
 }
 
 /// Equipment facts the expedition needs, captured while the slots are locked.
+/// Ordinary tiers composed by this slice: `(tier, Pickaxe rolls, Sword damage)`. Gold side-grade
+/// effects, enchants and +N are not composed yet and fail closed.
+fn ordinary_tool_stats(tier: &str) -> Option<(EquipmentTier, (u8, u8), u32)> {
+    use EquipmentTier as T;
+    Some(match tier {
+        "WOOD" => (T::Wood, (1, 5), 3),
+        "STONE" => (T::Stone, (2, 6), 4),
+        "COPPER" => (T::Copper, (4, 8), 5),
+        "IRON" => (T::Iron, (6, 10), 7),
+        "DIAMOND" => (T::Diamond, (9, 14), 10),
+        "OBSIDIAN" => (T::Obsidian, (12, 18), 14),
+        _ => return None,
+    })
+}
+
 struct ExpeditionKit {
+    pickaxe_tier: EquipmentTier,
+    /// Ordinary tools that wear; `None` for the unbreakable Starter.
+    worn_pickaxe: Option<Uuid>,
+    worn_sword: Option<Uuid>,
     roll_range: (u8, u8),
     sword_damage: u32,
     armor: [Option<(Uuid, ArmorPieceState)>; 4],
 }
 
 impl ExpeditionKit {
+    /// PROPOSED wear: one Pickaxe durability per expedition, one Sword durability per combat turn.
+    async fn persist_tool_wear(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        sword_turns: i64,
+    ) -> Result<(), ManualMiningError> {
+        for (item, wear) in [(self.worn_pickaxe, 1), (self.worn_sword, sword_turns)] {
+            let Some(item) = item.filter(|_| wear > 0) else {
+                continue;
+            };
+            sqlx::query(
+                "UPDATE item_instances SET current_durability = GREATEST(current_durability - $2, 0), \
+                 is_broken = current_durability <= $2 WHERE id = $1 AND location = 'EQUIPPED'",
+            )
+            .bind(item)
+            .bind(wear)
+            .execute(&mut **tx)
+            .await?;
+        }
+        Ok(())
+    }
+
     fn combat_input(&self) -> KitInput {
         KitInput {
             sword_damage: self.sword_damage,
@@ -613,17 +662,23 @@ async fn preflight_equipment(
 ) -> Result<ExpeditionKit, ManualMiningError> {
     let rows = sqlx::query(
         "SELECT s.slot, i.id, i.definition_key, i.definition_version, i.is_starter, i.is_unbreakable, \
-                i.is_broken, i.location, i.current_durability, d.data \
+                i.is_broken, i.location, i.current_durability, d.data, \
+                (d.is_ordinary_equipment \
+                 AND NOT EXISTS (SELECT 1 FROM item_instance_embedded_enchants e WHERE e.item_instance_id = i.id) \
+                 AND EXISTS (SELECT 1 FROM item_instance_equipment_structural_state x \
+                              WHERE x.item_instance_id = i.id AND x.upgrade_level = 0)) AS plain_ordinary \
            FROM equipment_slots s \
            JOIN item_instances i ON i.id = s.item_instance_id AND i.owner_player_id = s.player_id \
            JOIN item_definition_versions d ON d.key = i.definition_key AND d.version = i.definition_version \
-          WHERE s.player_id = $1 FOR UPDATE OF s",
+          WHERE s.player_id = $1 FOR UPDATE OF s, i",
     )
     .bind(player_id)
     .fetch_all(&mut **tx)
     .await?;
 
     let mut pickaxe = None;
+    let mut worn_pickaxe = None;
+    let mut worn_sword = None;
     let mut sword_damage = None;
     let mut rod = false;
     let mut armor: [Option<(Uuid, ArmorPieceState)>; 4] = [None; 4];
@@ -637,13 +692,27 @@ async fn preflight_equipment(
         let is_broken: bool = row.try_get("is_broken")?;
         let unbreakable: bool = row.try_get("is_unbreakable")?;
         let starter: bool = row.try_get("is_starter")?;
+        let plain_ordinary: bool = row.try_get("plain_ordinary")?;
+        let data: serde_json::Value = row.try_get("data")?;
+        let ordinary = data
+            .get("tier")
+            .and_then(serde_json::Value::as_str)
+            .filter(|_| plain_ordinary)
+            .and_then(ordinary_tool_stats);
         match slot.as_str() {
             "PICKAXE" => {
                 let key: String = row.try_get("definition_key")?;
+                if let Some((tier, rolls, _)) = ordinary {
+                    if is_broken {
+                        return Err(ManualMiningError::BrokenEquipment("Pickaxe"));
+                    }
+                    worn_pickaxe = Some(row.try_get("id")?);
+                    pickaxe = Some((tier, rolls));
+                    continue;
+                }
                 if key != STARTER_PICKAXE_KEY || !starter || !unbreakable || is_broken {
                     return Err(ManualMiningError::UnsupportedPickaxe);
                 }
-                let data: serde_json::Value = row.try_get("data")?;
                 let read = |name: &str| {
                     data.get(name)
                         .and_then(serde_json::Value::as_u64)
@@ -653,16 +722,20 @@ async fn preflight_equipment(
                     .zip(read("roll_max"))
                     .filter(|(min, max)| *min >= 1 && min <= max)
                     .ok_or(ManualMiningError::EquipmentIntegrityMismatch)?;
-                pickaxe = Some((min, max));
+                pickaxe = Some((EquipmentTier::Wood, (min, max)));
             }
             "SWORD" => {
                 if is_broken && !unbreakable {
                     return Err(ManualMiningError::BrokenEquipment("Sword"));
                 }
+                if let Some((_, _, damage)) = ordinary {
+                    worn_sword = Some(row.try_get("id")?);
+                    sword_damage = Some(damage);
+                    continue;
+                }
                 if combat && !(starter && unbreakable) {
                     return Err(ManualMiningError::UnsupportedSword);
                 }
-                let data: serde_json::Value = row.try_get("data")?;
                 sword_damage = Some(
                     data.get("base_damage")
                         .and_then(serde_json::Value::as_u64)
@@ -680,7 +753,7 @@ async fn preflight_equipment(
             other => {
                 if let Some(index) = ARMOR_SLOTS.iter().position(|name| *name == other) {
                     armor_seen = true;
-                    if combat && !starter {
+                    if combat && !starter && !plain_ordinary {
                         return Err(ManualMiningError::UnsupportedArmor);
                     }
                     let durability: Option<i64> = row.try_get("current_durability")?;
@@ -711,8 +784,13 @@ async fn preflight_equipment(
     if !armor_seen {
         return Err(ManualMiningError::MissingEquipment("Armor"));
     }
+    let (pickaxe_tier, roll_range) =
+        pickaxe.ok_or(ManualMiningError::MissingEquipment("Pickaxe"))?;
     Ok(ExpeditionKit {
-        roll_range: pickaxe.ok_or(ManualMiningError::MissingEquipment("Pickaxe"))?,
+        pickaxe_tier,
+        worn_pickaxe,
+        worn_sword,
+        roll_range,
         sword_damage,
         armor,
     })
