@@ -123,7 +123,7 @@ impl App {
     async fn execute(&self, request: CommandRequest) -> Reply {
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /buy, /sell, /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
+                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -752,6 +752,35 @@ impl App {
             return Reply::private(
                 "Usage: `/sell <item> [quantity]` or `g sell <item> [quantity|all]`.",
             );
+        }
+        let wants_catch = matches!(
+            item.trim().to_ascii_lowercase().as_str(),
+            "catch" | "fish" | "catchbag" | "catch bag"
+        );
+        if wants_catch {
+            let tx = match self.store.pool().begin().await {
+                Ok(tx) => tx,
+                Err(error) => {
+                    error!(%error, "failed to begin the catch sale transaction");
+                    return Reply::private("Unable to sell right now.");
+                }
+            };
+            return match graphite_services::commit_catch_sale_request_v1(
+                tx,
+                discord_user_id,
+                &external_request_key,
+            )
+            .await
+            {
+                Ok(receipt) => Reply::public(format!(
+                    "Sold {} fish for {} Money. Wallet: {}.",
+                    receipt.fish_sold, receipt.total, receipt.wallet_after
+                )),
+                Err(error) => {
+                    warn!(%error, "catch sale rejected");
+                    Reply::private(format!("You cannot sell that: {error}"))
+                }
+            };
         }
         let tx = match self.store.pool().begin().await {
             Ok(tx) => tx,

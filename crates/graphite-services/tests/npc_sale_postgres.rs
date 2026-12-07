@@ -199,3 +199,66 @@ async fn test_store() -> Option<PgStore> {
     store.migrate().await.unwrap();
     Some(store)
 }
+
+#[tokio::test]
+async fn catch_sale_pays_each_fish_its_stored_value_destroys_lots_and_replays() {
+    use graphite_services::{CatchSaleError, commit_catch_sale_request_v1};
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (discord, player) = register(&store).await;
+    let operation = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO operations (id, external_request_key, actor_discord_user_id, player_id, kind, \
+         state, policy_version, request_hash, rng_root) \
+         SELECT $1, $2, discord_user_id, id, 'MANUAL_FISHING', 'PENDING', 1, $3, $4 FROM players WHERE id = $5",
+    )
+    .bind(operation)
+    .bind(format!("test:catch-seed:{operation}"))
+    .bind([1_u8; 32].as_slice())
+    .bind([2_u8; 32].as_slice())
+    .bind(player)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    for value in [120_i64, 80, 300] {
+        sqlx::query(
+            "INSERT INTO item_instances (id, definition_key, definition_version, owner_player_id, \
+             created_by_operation_id, location, catch_weight_grams, state) \
+             VALUES ($1, 'fishing.fish.bluegill', 1, $2, $3, 'CATCH_BAG', 100, $4)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(player)
+        .bind(operation)
+        .bind(serde_json::json!({"npc_value_money": value}))
+        .execute(store.pool())
+        .await
+        .unwrap();
+    }
+    let key = format!("test:catch-sale:{}", Uuid::now_v7());
+    let receipt = commit_catch_sale_request_v1(store.pool().begin().await.unwrap(), discord, &key)
+        .await
+        .unwrap();
+    assert_eq!((receipt.fish_sold, receipt.total), (3, 500));
+    assert_eq!(wallet(&store, player).await, receipt.wallet_after);
+    let replay = commit_catch_sale_request_v1(store.pool().begin().await.unwrap(), discord, &key)
+        .await
+        .unwrap();
+    assert_eq!(replay, receipt);
+    let again = commit_catch_sale_request_v1(
+        store.pool().begin().await.unwrap(),
+        discord,
+        &format!("test:catch-sale:{}", Uuid::now_v7()),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(again, CatchSaleError::NothingToSell));
+    let remaining: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM item_instances WHERE owner_player_id = $1 AND location = 'CATCH_BAG'",
+    )
+    .bind(player)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(remaining, 0);
+}

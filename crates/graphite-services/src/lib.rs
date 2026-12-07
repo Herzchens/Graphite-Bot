@@ -1,4 +1,5 @@
 mod action_speed;
+mod catch_sale;
 mod clan_policy;
 mod combat_armor;
 mod combat_encounter;
@@ -122,6 +123,10 @@ pub use action_speed::{
     MIN_MINE_FISH_COOLDOWN_MILLIS, ManualMineFishCooldownPolicy, SharedActionSpeedBonusPolicy,
     cap_shared_action_speed_bonus, compose_shared_action_speed_bonus,
     manual_mine_fish_cooldown_policy, max_shared_action_speed_bonus,
+};
+pub use catch_sale::{
+    CATCH_SALE_OPERATION_KIND, CATCH_SALE_OPERATION_POLICY_VERSION, CatchSaleError,
+    CatchSaleReceiptV1, catch_sale_request_hash_v1, commit_catch_sale_request_v1,
 };
 pub use clan_policy::{
     CLAN_ACTIVE_WEEKLY_XP, CLAN_CREATE_ACTIVITY_EXP, CLAN_CREATE_MIN_ACCOUNT_LEVEL,
