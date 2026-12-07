@@ -14,10 +14,13 @@ use graphite_economy::{
     BankInterestService, BankService, WalletSpendError,
 };
 use graphite_items::{ItemError, ItemService, ItemView};
-use graphite_services::commit_supported_manual_fishing_cast_request_v1;
 use graphite_services::{
     FishingArea, ManualFishingCastSummaryOutcomeV1, ManualFishingCastSummaryV1,
     OrdinarySoulBindUnbindPreflightError, SoulBindUnbindLifecycleError, SoulBindUnbindService,
+};
+use graphite_services::{
+    ManualMiningReceiptV1, MiningDepth, commit_manual_mining_request_v1,
+    commit_supported_manual_fishing_cast_request_v1,
 };
 use graphite_store::{PgStore, StoreError, TosDocument};
 use serenity::{
@@ -103,7 +106,7 @@ impl App {
     async fn execute(&self, request: CommandRequest) -> Reply {
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
+                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine (Surface only). Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -156,6 +159,10 @@ impl App {
                     request.payload,
                 )
                 .await
+            }
+            CommandId::Mine => {
+                self.mine_reply(request.discord_user_id, request.external_request_key)
+                    .await
             }
             CommandId::Unbind => {
                 self.unbind_reply(
@@ -595,6 +602,30 @@ impl App {
         }
     }
 
+    async fn mine_reply(&self, discord_user_id: u64, external_request_key: String) -> Reply {
+        let tx = match self.store.pool().begin().await {
+            Ok(tx) => tx,
+            Err(error) => {
+                error!(%error, "failed to begin the mining transaction");
+                return Reply::private("Unable to mine right now.");
+            }
+        };
+        match commit_manual_mining_request_v1(
+            tx,
+            discord_user_id,
+            &external_request_key,
+            MiningDepth::Surface,
+        )
+        .await
+        {
+            Ok(receipt) => Reply::public(render_mine_receipt(&receipt)),
+            Err(error) => {
+                warn!(%error, "manual mining expedition rejected");
+                Reply::private(format!("You cannot mine right now: {error}"))
+            }
+        }
+    }
+
     async fn unbind_reply(
         &self,
         discord_user_id: u64,
@@ -627,6 +658,22 @@ impl App {
             Err(error) => Err(bank_interest_error_reply(error)),
         }
     }
+}
+
+fn render_mine_receipt(receipt: &ManualMiningReceiptV1) -> String {
+    let drops = receipt
+        .drops
+        .iter()
+        .map(|drop| format!("{} x{}", drop.content_key, drop.quantity))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "You mined {} block(s) at the Surface: {drops}. +{} XP, +{} Mining EXP. Next mine in {:.1}s.",
+        receipt.roll_count,
+        graphite_services::MANUAL_MINING_ACCOUNT_XP_REWARD,
+        receipt.base_activity_xp,
+        f64::from(receipt.cooldown_millis) / 1000.0
+    )
 }
 
 fn parse_fishing_area(token: &str) -> Option<FishingArea> {
@@ -950,6 +997,7 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
             CommandPayload::ItemId(parse_single_uuid(args))
         }
         CommandId::Fish => CommandPayload::Fish(parse_fishing_area(args)),
+        CommandId::Mine => CommandPayload::None,
         _ => CommandPayload::None,
     }
 }
@@ -1055,6 +1103,7 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                     .add_string_choice("Deep Sea", "deep_sea")
                     .add_string_choice("Abyss", "abyss"),
             ),
+        CreateCommand::new("mine").description("Mine at the Surface with your equipped kit"),
         item_id_command(
             "unbind",
             "Remove ordinary SoulBind from an owned item instance",
@@ -1224,6 +1273,29 @@ async fn main() -> Result<()> {
 
 #[cfg(test)]
 mod fish_tests {
+    #[test]
+    fn mine_receipt_renders_drops_xp_and_cooldown() {
+        let receipt = graphite_services::ManualMiningReceiptV1 {
+            operation_id: uuid::Uuid::nil(),
+            player_id: uuid::Uuid::nil(),
+            depth_index: 0,
+            roll_count: 3,
+            pressure_before_scaled: 0,
+            pressure_after_scaled: 0,
+            drops: vec![graphite_services::ManualMiningDropV1 {
+                content_key: "resource.stone".to_owned(),
+                quantity: 3,
+            }],
+            base_activity_xp: 3,
+            cooldown_millis: 10_000,
+        };
+        let text = super::render_mine_receipt(&receipt);
+        assert!(text.contains("3 block(s)"));
+        assert!(text.contains("resource.stone x3"));
+        assert!(text.contains("+2 XP, +3 Mining EXP"));
+        assert!(text.contains("10.0s"));
+    }
+
     use super::*;
 
     #[test]
