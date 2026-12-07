@@ -25,8 +25,8 @@ use sqlx::{Postgres, Row, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::ActionSpeedBonus;
 use crate::manual_mining_combat::SOULBIND_RUNE_KEY;
+use crate::{ActionSpeedBonus, CanonicalEnchant};
 use crate::{
     ArmorPieceState, EquipmentTier, ExpeditionCombatError, KillRewardTotals, KitInput,
     MAX_LIVE_UPGRADE_LEVEL, ManualActionCooldownError, ManualActionKind, ManualMiningEncounterV1,
@@ -602,6 +602,23 @@ fn upgraded_roll(base: u8, level: u64) -> Result<u8, ManualMiningError> {
         .map_err(|_| ManualMiningError::EquipmentIntegrityMismatch)
 }
 
+/// `(Protection, Unbreaking)` levels, or `None` when the piece carries an uncomposed enchant.
+fn armor_enchants(enchants: Option<&serde_json::Value>) -> Option<(u8, u8)> {
+    let mut levels = (0, 0);
+    let Some(enchants) = enchants else {
+        return Some(levels);
+    };
+    for (key, level) in enchants.as_object()? {
+        let level = u8::try_from(level.as_u64()?).ok()?;
+        match CanonicalEnchant::from_persisted_key(key)? {
+            CanonicalEnchant::Protection => levels.0 = level,
+            CanonicalEnchant::Unbreaking => levels.1 = level,
+            _ => return None,
+        }
+    }
+    Some(levels)
+}
+
 /// Equipment facts the expedition needs, captured while the slots are locked.
 /// Ordinary tiers composed by this slice: `(tier, Pickaxe rolls, Sword damage)`. Gold side-grade
 /// effects are composed below; enchants are not composed yet and fail closed.
@@ -630,6 +647,7 @@ struct ExpeditionKit {
     sword_damage: u32,
     sword_level: u64,
     petrify: bool,
+    protection_levels: u32,
     armor: [Option<(Uuid, ArmorPieceState)>; 4],
 }
 
@@ -661,6 +679,7 @@ impl ExpeditionKit {
             sword_damage: self.sword_damage,
             sword_level: self.sword_level,
             petrify: self.petrify,
+            protection_levels: self.protection_levels,
             armor: self.armor.map(|piece| piece.map(|(_, state)| state)),
         }
     }
@@ -711,9 +730,9 @@ async fn preflight_equipment(
     let rows = sqlx::query(
         "SELECT s.slot, i.id, i.definition_key, i.definition_version, i.is_starter, i.is_unbreakable, \
                 i.is_broken, i.location, i.current_durability, d.data, \
-                (d.is_ordinary_equipment \
-                 AND NOT EXISTS (SELECT 1 FROM item_instance_embedded_enchants e WHERE e.item_instance_id = i.id) \
-                ) AS unenchanted_ordinary, \
+                d.is_ordinary_equipment, \
+                (SELECT jsonb_object_agg(e.enchant_key, e.level) FROM item_instance_embedded_enchants e \
+                  WHERE e.item_instance_id = i.id) AS enchants, \
                 (SELECT LEAST(x.upgrade_level, 1000)::BIGINT FROM item_instance_equipment_structural_state x \
                   WHERE x.item_instance_id = i.id) AS upgrade_level \
            FROM equipment_slots s \
@@ -731,6 +750,7 @@ async fn preflight_equipment(
     let mut sword_damage = None;
     let mut sword_level = 0;
     let mut petrify = false;
+    let mut protection_levels = 0_u32;
     let mut rod = false;
     let mut armor: [Option<(Uuid, ArmorPieceState)>; 4] = [None; 4];
     let mut armor_seen = false;
@@ -743,12 +763,14 @@ async fn preflight_equipment(
         let is_broken: bool = row.try_get("is_broken")?;
         let unbreakable: bool = row.try_get("is_unbreakable")?;
         let starter: bool = row.try_get("is_starter")?;
-        let unenchanted: bool = row.try_get("unenchanted_ordinary")?;
+        let is_ordinary: bool = row.try_get("is_ordinary_equipment")?;
+        let enchants: Option<serde_json::Value> = row.try_get("enchants")?;
+        let unenchanted = is_ordinary && enchants.is_none();
         let level: Option<i64> = row.try_get("upgrade_level")?;
         // Swords and Pickaxes compose +N up to the live ceiling; armor +N is not composed.
         let level = level.and_then(|level| u64::try_from(level).ok());
         let tool_level = level.filter(|level| unenchanted && *level <= MAX_LIVE_UPGRADE_LEVEL);
-        let plain_ordinary = unenchanted && level == Some(0);
+
         let data: serde_json::Value = row.try_get("data")?;
         let ordinary = data
             .get("tier")
@@ -818,8 +840,17 @@ async fn preflight_equipment(
             other => {
                 if let Some(index) = ARMOR_SLOTS.iter().position(|name| *name == other) {
                     armor_seen = true;
-                    if combat && !starter && !plain_ordinary {
+                    let composed = armor_enchants(enchants.as_ref());
+                    if combat
+                        && !starter
+                        && !(is_ordinary && level == Some(0) && composed.is_some())
+                    {
                         return Err(ManualMiningError::UnsupportedArmor);
+                    }
+                    let (protection, unbreaking) = composed.unwrap_or_default();
+                    // A Broken piece gives no protection (§24).
+                    if !is_broken {
+                        protection_levels += u32::from(protection);
                     }
                     let durability: Option<i64> = row.try_get("current_durability")?;
                     let integrity = if is_broken {
@@ -834,7 +865,7 @@ async fn preflight_equipment(
                         ArmorPieceState {
                             piece_index: u8::try_from(index).expect("four slots"),
                             integrity,
-                            unbreaking_level: 0,
+                            unbreaking_level: unbreaking,
                             carry_ppm: 0,
                         },
                     ));
@@ -859,6 +890,7 @@ async fn preflight_equipment(
         sword_damage,
         sword_level,
         petrify,
+        protection_levels,
         armor,
     })
 }

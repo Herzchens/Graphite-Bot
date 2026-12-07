@@ -1,4 +1,4 @@
-//! Live `/enchant` for Fishing Rods: applying a finished book is guaranteed (Spec equipment rules)
+//! Live `/enchant` for Fishing Rods and armor (Protection/Unbreaking): applying a finished book is guaranteed (Spec equipment rules)
 //! and consumes the book.
 //!
 //! Only ordinary non-Gold Rods are accepted, because Mining does not yet compose enchants and an
@@ -30,7 +30,9 @@ use crate::{
 pub enum EnchantBookError {
     #[error("that Enchant Book is not in your Item Bag, or it is favorite/protected")]
     BookUnavailable,
-    #[error("only your ordinary, non-Gold Fishing Rods can be enchanted for now")]
+    #[error(
+        "only ordinary non-Gold Fishing Rods, or armor with Protection or Unbreaking, can be enchanted for now"
+    )]
     TargetUnsupported,
     #[error("this SoulBound Rod owes a {money} Money top-up; add `{money}` to confirm")]
     TopUpRequired { money: i64 },
@@ -113,7 +115,8 @@ pub async fn commit_enchant_book_request_v1(
         "SELECT EXISTS(SELECT 1 FROM item_instances i \
            JOIN item_definition_versions d ON d.key = i.definition_key AND d.version = i.definition_version \
           WHERE i.id = $1 AND i.owner_player_id = $2 AND i.location IN ('TOOL_LOCKER', 'EQUIPPED') \
-            AND d.category = 'FISHING_ROD' AND d.is_ordinary_equipment AND d.data->>'tier' <> 'GOLD')",
+            AND d.category IN ('FISHING_ROD', 'ARMOR') AND d.is_ordinary_equipment \
+            AND d.data->>'tier' <> 'GOLD')",
     )
     .bind(item_id)
     .bind(player_id)
@@ -135,6 +138,22 @@ pub async fn commit_enchant_book_request_v1(
     let (enchant_key, stored_level) = book.ok_or(EnchantBookError::BookUnavailable)?;
     let enchant = CanonicalEnchant::from_persisted_key(&enchant_key)
         .ok_or(EnchantBookError::BookUnavailable)?;
+    // Armor accepts only the enchants Mining composes; anything else would strand the piece.
+    let armor: bool = sqlx::query_scalar(
+        "SELECT d.category = 'ARMOR' FROM item_instances i JOIN item_definition_versions d \
+           ON d.key = i.definition_key AND d.version = i.definition_version WHERE i.id = $1",
+    )
+    .bind(item_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if armor
+        && !matches!(
+            enchant,
+            CanonicalEnchant::Protection | CanonicalEnchant::Unbreaking
+        )
+    {
+        return Err(EnchantBookError::TargetUnsupported);
+    }
     let level = u8::try_from(stored_level).map_err(|_| EnchantBookError::BookUnavailable)?;
     let bound = is_soulbound(&mut tx, item_id).await?;
     let before = if bound {

@@ -554,3 +554,58 @@ async fn gold_pickaxe_mines_faster_with_its_own_roll_range() {
         receipt.cooldown_millis
     );
 }
+
+#[tokio::test]
+async fn protection_armor_is_composed_and_other_armor_enchants_fail_closed() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (discord, player) = register(&store).await;
+    sqlx::query("UPDATE player_balances SET wallet = 10000 WHERE player_id = $1")
+        .bind(player)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let helmet = equip_ordinary(
+        &store,
+        player,
+        "ARMOR_HELMET",
+        "equipment.armor.iron.helmet",
+    )
+    .await;
+    let enchant = |key: &'static str| {
+        let store = store.clone();
+        async move {
+            sqlx::query(
+                "INSERT INTO item_instance_embedded_enchants (item_instance_id, enchant_key, level) \
+                 VALUES ($1, $2, 3)",
+            )
+            .bind(helmet)
+            .bind(key)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        }
+    };
+    let mine = || async {
+        commit_manual_mining_request_v1(
+            store.pool().begin().await.unwrap(),
+            discord,
+            &format!("test:mine:{}", Uuid::now_v7()),
+            MiningDepth::Shallow,
+        )
+        .await
+    };
+    enchant("PROTECTION").await;
+    mine().await.unwrap();
+    enchant("THORN").await;
+    sqlx::query("DELETE FROM player_manual_action_cooldowns WHERE player_id = $1")
+        .bind(player)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert!(matches!(
+        mine().await,
+        Err(ManualMiningError::UnsupportedArmor)
+    ));
+}
