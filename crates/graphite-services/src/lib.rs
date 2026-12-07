@@ -1,4 +1,6 @@
 mod action_speed;
+mod combat_armor;
+mod combat_monsters;
 mod enchant_apply;
 mod enchant_apply_resolver;
 mod enchant_appraisal;
@@ -108,6 +110,18 @@ pub use action_speed::{
     MIN_MINE_FISH_COOLDOWN_MILLIS, ManualMineFishCooldownPolicy, SharedActionSpeedBonusPolicy,
     cap_shared_action_speed_bonus, compose_shared_action_speed_bonus,
     manual_mine_fish_cooldown_policy, max_shared_action_speed_bonus,
+};
+pub use combat_armor::{
+    ARMOR_UNBREAKING_MAX_LEVEL, ARMOR_UNBREAKING_REDUCTION_PPM_PER_LEVEL, ArmorAllocationError,
+    ArmorDamageAllocation, ArmorPieceIntegrity, ArmorUnbreakingError, ArmorUnbreakingOutcome,
+    allocate_armor_damage, apply_armor_unbreaking, guardian_activity_level_loss, totem_save_cost,
+    true_death_activity_exp_loss,
+};
+pub use combat_monsters::{
+    CombatTableError, EncounterPoolEntry, Monster, MonsterStatMultipliers, base_monster_money,
+    creeper_burst_damage, encounter_pool, monster_direct_hit_damage, monster_kill_aexp,
+    monster_max_hp, monster_money, monster_reward_multiplier_hundredths, monster_stat_multipliers,
+    pack_budget_hundredths,
 };
 pub use enchant_apply::{
     EnchantApplyAction, EnchantApplyError, EnchantApplyPreview, EnchantSlotCapacity,
