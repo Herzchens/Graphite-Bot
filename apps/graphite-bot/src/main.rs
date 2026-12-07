@@ -31,7 +31,7 @@ use serenity::{
         EventHandler, GatewayIntents, GuildId, Interaction, Message, Ready,
     },
     builder::{
-        CreateCommand, CreateCommandOption, CreateInteractionResponse,
+        CreateAllowedMentions, CreateCommand, CreateCommandOption, CreateInteractionResponse,
         CreateInteractionResponseMessage,
     },
 };
@@ -92,6 +92,8 @@ enum CommandPayload {
     },
     /// `None` means the quest arguments were malformed.
     Quests(Option<QuestRequest>),
+    /// `Some(None)` views; `Some(Some(hidden))` changes visibility; `None` is malformed.
+    Leaderboard(Option<Option<bool>>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -134,7 +136,7 @@ impl App {
     async fn execute(&self, request: CommandRequest) -> Reply {
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
+                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -187,6 +189,10 @@ impl App {
                     request.payload,
                 )
                 .await
+            }
+            CommandId::Leaderboard => {
+                self.leaderboard_reply(request.discord_user_id, request.payload)
+                    .await
             }
             CommandId::Quests => {
                 self.quest_reply(
@@ -317,14 +323,27 @@ impl App {
             return reply;
         }
         match self.store.profile_for_discord(discord_user_id).await {
-            Ok(Some(profile)) => Reply::public(format!(
-                "Graphite profile `{}`\nCreated: {}\nStarter loadout: {}/7\nWallet: {} | Bank: {}",
-                profile.player_id,
-                profile.created_at,
-                profile.starter_item_count,
-                profile.wallet.get(),
-                profile.bank.get()
-            )),
+            Ok(Some(profile)) => {
+                let stats =
+                    match graphite_services::load_player_stats(self.store.pool(), discord_user_id)
+                        .await
+                    {
+                        Ok(stats) => stats,
+                        Err(error) => {
+                            error!(%error, "failed to load profile statistics");
+                            return Reply::private("Unable to load your profile right now.");
+                        }
+                    };
+                Reply::public(format!(
+                    "Graphite profile `{}`\nCreated: {}\nStarter loadout: {}/7\nWallet: {} | Bank: {}\n{}",
+                    profile.player_id,
+                    profile.created_at,
+                    profile.starter_item_count,
+                    profile.wallet.get(),
+                    profile.bank.get(),
+                    render_stats(&stats)
+                ))
+            }
             Ok(None) => {
                 Reply::private("No Graphite account exists yet. Use /register after reading /tos.")
             }
@@ -708,6 +727,47 @@ impl App {
         }
     }
 
+    async fn leaderboard_reply(&self, discord_user_id: u64, payload: CommandPayload) -> Reply {
+        let CommandPayload::Leaderboard(Some(visibility)) = payload else {
+            return Reply::private("Usage: `/leaderboard`, `g leaderboard hide` or `show`.");
+        };
+        if let Some(hidden) = visibility {
+            return match graphite_services::set_leaderboard_hidden(
+                self.store.pool(),
+                discord_user_id,
+                hidden,
+            )
+            .await
+            {
+                Ok(()) if hidden => Reply::private("You are now hidden from public leaderboards."),
+                Ok(()) => Reply::private("You are now listed on public leaderboards."),
+                Err(error) => Reply::private(format!("Leaderboard unavailable: {error}")),
+            };
+        }
+        match graphite_services::load_account_leaderboard(self.store.pool(), discord_user_id).await
+        {
+            Ok(board) => {
+                let mut content = String::from("**Account level leaderboard**");
+                for entry in &board.entries {
+                    content.push_str(&format!(
+                        "\n#{} <@{}> — Lv {} ({} XP)",
+                        entry.rank, entry.discord_user_id, entry.account_level, entry.account_xp
+                    ));
+                }
+                content.push_str(&format!(
+                    "\nYour rank: #{}{}",
+                    board.viewer_rank,
+                    if board.viewer_hidden { " (hidden)" } else { "" }
+                ));
+                Reply::private(content)
+            }
+            Err(error) => {
+                warn!(%error, "leaderboard rejected");
+                Reply::private(format!("Leaderboard unavailable: {error}"))
+            }
+        }
+    }
+
     async fn quest_reply(
         &self,
         discord_user_id: u64,
@@ -1025,6 +1085,33 @@ fn render_mine_receipt(receipt: &ManualMiningReceiptV1) -> String {
     )
     .expect("writing to a String cannot fail");
     text
+}
+
+fn parse_leaderboard_request(args: &str) -> Option<Option<bool>> {
+    match args.trim().to_ascii_lowercase().as_str() {
+        "" | "view" => Some(None),
+        "hide" => Some(Some(true)),
+        "show" => Some(Some(false)),
+        _ => None,
+    }
+}
+
+fn render_stats(stats: &graphite_services::PlayerStats) -> String {
+    let next = stats.xp_to_next.map_or_else(
+        || "max".to_owned(),
+        |next| format!("{}/{next} XP", stats.xp_into_level),
+    );
+    format!(
+        "Level {} ({next}) | Activity EXP level {} ({} points)\nExpeditions: {} | Blocks: {} | Monsters: {} | Casts: {} | Quests claimed: {}",
+        stats.account_level,
+        stats.activity_level,
+        stats.activity_xp_points,
+        stats.successful_expeditions,
+        stats.blocks_mined,
+        stats.monsters_killed,
+        stats.fishing_casts,
+        stats.quests_claimed
+    )
 }
 
 const QUEST_USAGE: &str =
@@ -1358,6 +1445,8 @@ impl EventHandler for Handler {
         let response = CreateInteractionResponse::Message(
             CreateInteractionResponseMessage::new()
                 .content(reply.content)
+                // Replies render mentions but must never notify anyone.
+                .allowed_mentions(CreateAllowedMentions::new())
                 .ephemeral(reply.ephemeral),
         );
         if let Err(error) = command.create_response(&ctx.http, response).await {
@@ -1453,6 +1542,15 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
             }
             CommandPayload::Pay { recipient, amount }
         }
+        CommandId::Leaderboard => CommandPayload::Leaderboard(parse_leaderboard_request(
+            options
+                .iter()
+                .find_map(|option| match (option.name.as_str(), &option.value) {
+                    ("action", CommandDataOptionValue::String(value)) => Some(value.as_str()),
+                    _ => None,
+                })
+                .unwrap_or(""),
+        )),
         CommandId::Quests => {
             let mut action = "view";
             let mut board = "";
@@ -1540,6 +1638,7 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
         CommandId::Pay => parse_text_pay(args),
         CommandId::Sell => parse_text_sell(args),
         CommandId::Quests => CommandPayload::Quests(parse_quest_request(args)),
+        CommandId::Leaderboard => CommandPayload::Leaderboard(parse_leaderboard_request(args)),
         CommandId::Buy => match parse_text_sell(args) {
             CommandPayload::Sell { item, quantity } => CommandPayload::Buy { item, quantity },
             other => other,
@@ -1684,6 +1783,14 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                 )
                 .required(true)
                 .min_int_value(1),
+            ),
+        CreateCommand::new("leaderboard")
+            .description("View the Account level leaderboard or change your visibility")
+            .add_option(
+                CreateCommandOption::new(CommandOptionType::String, "action", "Default: view")
+                    .add_string_choice("View", "view")
+                    .add_string_choice("Hide me", "hide")
+                    .add_string_choice("Show me", "show"),
             ),
         CreateCommand::new("quests")
             .description("View, claim or reroll your Daily and Weekly quests")
