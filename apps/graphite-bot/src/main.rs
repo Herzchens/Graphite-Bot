@@ -210,7 +210,7 @@ impl App {
     async fn execute(&self, request: CommandRequest) -> Reply {
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher (upgrades only), /clan, /forge, /repair, /smelt, /upgrade, /bind, /rebirth, /enchant (rods), /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
+                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher (upgrades only), /clan, /forge, /repair, /smelt, /upgrade, /bind, /rebirth, /enchant, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -1920,7 +1920,7 @@ fn parse_smelt_request(args: &str) -> Option<SmeltAction> {
     }
 }
 
-const ENCHANT_USAGE: &str = "Usage: `g enchant <book id> <fishing rod id> [top-up]`.";
+const ENCHANT_USAGE: &str = "Usage: `g enchant <book id> <gear id> [top-up]`.";
 
 fn parse_enchant_request(args: &str) -> Option<(uuid::Uuid, uuid::Uuid, i64)> {
     match args.split_ascii_whitespace().collect::<Vec<_>>().as_slice() {

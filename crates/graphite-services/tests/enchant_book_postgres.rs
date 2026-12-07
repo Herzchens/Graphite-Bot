@@ -47,6 +47,37 @@ async fn a_book_enchants_a_rod_once_and_other_targets_are_refused() {
     assert_eq!(level, 3);
 }
 
+#[tokio::test]
+async fn tools_take_only_composed_enchants() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (discord, player) = register(&store).await;
+    for (definition, enchant, accepted) in [
+        ("equipment.sword.iron", "SHARPNESS", true),
+        ("equipment.sword.iron", "SMITE", false),
+        ("equipment.pickaxe.iron", "EFFICIENCY", true),
+        ("equipment.pickaxe.iron", "FORTUNE", false),
+    ] {
+        let target = item(&store, player, definition, "TOOL_LOCKER").await;
+        let book = book(&store, player, enchant, 3).await;
+        let result = commit_enchant_book_request_v1(
+            store.pool().begin().await.unwrap(),
+            discord,
+            &key(),
+            book,
+            target,
+            0,
+        )
+        .await;
+        assert_eq!(
+            result.is_ok(),
+            accepted,
+            "{definition} {enchant}: {result:?}"
+        );
+    }
+}
+
 async fn item(store: &PgStore, player: Uuid, definition: &str, location: &str) -> Uuid {
     let id = Uuid::now_v7();
     let mut tx = store.pool().begin().await.unwrap();

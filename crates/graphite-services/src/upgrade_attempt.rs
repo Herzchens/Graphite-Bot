@@ -59,7 +59,9 @@ pub enum UpgradeAttemptError {
         units: u64,
         material: &'static str,
     },
-    #[error("only an unenchanted ordinary Sword or Pickaxe in the Tool Locker can be upgraded")]
+    #[error(
+        "only an ordinary Sword or Pickaxe with supported enchants in the Tool Locker can be upgraded"
+    )]
     ItemUnavailable,
     #[error("you need {needed} Money in your Wallet")]
     InsufficientMoney { needed: i64 },
@@ -174,7 +176,8 @@ async fn attempt(
           WHERE i.id = $1 AND i.owner_player_id = $2 AND i.location = 'TOOL_LOCKER' \
             AND NOT i.is_starter \
             AND NOT EXISTS (SELECT 1 FROM item_instance_embedded_enchants e \
-                             WHERE e.item_instance_id = i.id) \
+                             WHERE e.item_instance_id = i.id \
+                               AND e.enchant_key NOT IN ('SHARPNESS', 'EFFICIENCY', 'UNBREAKING')) \
           FOR UPDATE OF i",
     )
     .bind(item_id)
