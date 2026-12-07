@@ -82,6 +82,7 @@ mod mining_pickaxe_durability;
 mod mining_pressure;
 mod mining_pressure_state;
 mod mining_special_proc;
+mod modifier_registry;
 mod mosaic;
 mod ordinary_forge;
 mod pay;
@@ -541,6 +542,14 @@ pub use mining_special_proc::{
     MINING_TRENCH_MAX_PROCS_PER_MANUAL_MINE, MINING_TRENCH_PROC_PPM_PER_LEVEL,
     MiningNukeProcPolicy, MiningSpecialProcPolicyError, MiningTrenchProcPolicy,
     mining_nuke_proc_policy, mining_trench_proc_policy,
+};
+pub use modifier_registry::{
+    Automation, CRIT_DAMAGE_CAP_BP, CRIT_DAMAGE_PIERCING_CAP_BP, CRIT_RATE_CAP_BP,
+    CRIT_RATE_PIERCING_CAP_BP, CombinedModifier, DODGE_CAP_BP, FISHING_EV_GUARDRAIL_HUNDREDTHS,
+    MAX_CONSECUTIVE_ACTIONS, MAX_EVENTS_PER_MINING_EXPEDITION, MINING_EV_GUARDRAIL_HUNDREDTHS,
+    ModifierApplicability, ModifierContext, ModifierEntry, ModifierError, ModifierFamily,
+    ModifierKind, ModifierScope, PROTECTION_CHANCE_CAP_BP, SnapshotPoint, apply_modifier_bonus,
+    combine_modifiers, modifier_applicability, modifier_applies, modifier_family_cap_bp,
 };
 pub use mosaic::{
     MOSAIC_DRAW_SCALE_PPM, MOSAIC_MAX_LEVEL, MOSAIC_MAX_REFUND_PPM, MOSAIC_REFUND_PPM_PER_LEVEL,
