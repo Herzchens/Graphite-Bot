@@ -103,6 +103,7 @@ mod player_stats;
 mod quest_board;
 mod quest_policy;
 mod repair;
+mod repair_jobs;
 mod request_operation;
 mod reservation;
 mod shadow_walker_mutation;
@@ -517,7 +518,7 @@ pub use forge::{
 };
 pub use forge_jobs::{
     ForgeClaimReceiptV1, ForgeError, ForgeRecipe, ForgeStartReceiptV1, ForgedItemV1,
-    commit_forge_claim_request_v1, commit_forge_start_request_v1, forge_recipe,
+    commit_forge_claim_request_v1, commit_forge_start_request_v1, forge_material_key, forge_recipe,
 };
 pub use graphite_core::{CanonicalEnchant, EnchantConflictScope, canonical_enchant_conflict_scope};
 pub use grinding::{
@@ -659,6 +660,7 @@ pub use repair::{
     RepairCancelRefund, RepairMaterial, RepairMathError, RepairPreview, RepairSlot, RepairTier,
     preview_full_repair, repair_cancel_refund,
 };
+pub use repair_jobs::{RepairAction, RepairError, RepairReceiptV1, commit_repair_request_v1};
 pub use request_operation::RequestOperationError;
 pub use reservation::{
     ReservationRole, ServiceJobReservationError, ServiceJobReservationReceipt,

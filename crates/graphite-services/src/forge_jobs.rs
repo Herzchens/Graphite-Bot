@@ -125,16 +125,8 @@ pub fn forge_recipe(tier: EquipmentTier, slot: EquipmentSlot) -> Result<ForgeRec
         S::Leggings => format!("equipment.armor.{tier_name}.legs"),
         S::Boots => format!("equipment.armor.{tier_name}.boots"),
     };
-    let primary = match recipe.primary_material {
-        EquipmentMaterial::WoodLog => "resource.wood.log",
-        EquipmentMaterial::Stone => "resource.stone",
-        EquipmentMaterial::CopperIngot => "resource.ingot.copper",
-        EquipmentMaterial::GoldIngot => "resource.ingot.gold",
-        EquipmentMaterial::IronIngot => "resource.ingot.iron",
-        EquipmentMaterial::Diamond => "resource.gem.diamond",
-        EquipmentMaterial::Obsidian => "resource.obsidian",
-        _ => return Err(ForgeError::UnsupportedRecipe),
-    };
+    let primary =
+        forge_material_key(recipe.primary_material).ok_or(ForgeError::UnsupportedRecipe)?;
     let mut materials = vec![(primary, recipe.primary_material_units)];
     if recipe.auxiliary_wood_logs > 0 {
         if primary == "resource.wood.log" {
@@ -147,6 +139,20 @@ pub fn forge_recipe(tier: EquipmentTier, slot: EquipmentSlot) -> Result<ForgeRec
         cost: recipe,
         definition_key: definition,
         materials,
+    })
+}
+
+/// The stackable item that supplies an ordinary equipment material.
+pub fn forge_material_key(material: EquipmentMaterial) -> Option<&'static str> {
+    Some(match material {
+        EquipmentMaterial::WoodLog => "resource.wood.log",
+        EquipmentMaterial::Stone => "resource.stone",
+        EquipmentMaterial::CopperIngot => "resource.ingot.copper",
+        EquipmentMaterial::GoldIngot => "resource.ingot.gold",
+        EquipmentMaterial::IronIngot => "resource.ingot.iron",
+        EquipmentMaterial::Diamond => "resource.gem.diamond",
+        EquipmentMaterial::Obsidian => "resource.obsidian",
+        _ => return None,
     })
 }
 
