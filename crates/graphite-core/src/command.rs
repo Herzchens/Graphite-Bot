@@ -15,6 +15,7 @@ pub enum CommandId {
     Unequip,
     Item,
     Unbind,
+    Fish,
 }
 
 impl CommandId {
@@ -65,6 +66,8 @@ impl CommandId {
             Some(Self::Item)
         } else if token.eq_ignore_ascii_case("unbind") || token.eq_ignore_ascii_case("ub") {
             Some(Self::Unbind)
+        } else if token.eq_ignore_ascii_case("fish") || token.eq_ignore_ascii_case("f") {
+            Some(Self::Fish)
         } else {
             None
         }
@@ -153,6 +156,8 @@ mod tests {
             ("ggear", CommandId::Equipment),
             ("gunbind", CommandId::Unbind),
             ("g ub", CommandId::Unbind),
+            ("gfish", CommandId::Fish),
+            ("g f", CommandId::Fish),
         ];
 
         for (input, expected) in cases {

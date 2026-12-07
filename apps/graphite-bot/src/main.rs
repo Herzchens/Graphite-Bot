@@ -14,7 +14,9 @@ use graphite_economy::{
     BankInterestService, BankService, WalletSpendError,
 };
 use graphite_items::{ItemError, ItemService, ItemView};
+use graphite_services::commit_supported_manual_fishing_cast_request_v1;
 use graphite_services::{
+    FishingArea, ManualFishingCastSummaryOutcomeV1, ManualFishingCastSummaryV1,
     OrdinarySoulBindUnbindPreflightError, SoulBindUnbindLifecycleError, SoulBindUnbindService,
 };
 use graphite_store::{PgStore, StoreError, TosDocument};
@@ -65,6 +67,8 @@ enum CommandPayload {
     },
     Bank(BankRequest),
     ItemId(Option<Uuid>),
+    /// `None` means the area text was not recognized.
+    Fish(Option<FishingArea>),
 }
 
 struct CommandRequest {
@@ -99,7 +103,7 @@ impl App {
     async fn execute(&self, request: CommandRequest) -> Reply {
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
+                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -144,6 +148,14 @@ impl App {
             CommandId::Item => {
                 self.item_reply(request.discord_user_id, request.payload)
                     .await
+            }
+            CommandId::Fish => {
+                self.fish_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
+                    request.payload,
+                )
+                .await
             }
             CommandId::Unbind => {
                 self.unbind_reply(
@@ -544,6 +556,45 @@ impl App {
         }
     }
 
+    async fn fish_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        payload: CommandPayload,
+    ) -> Reply {
+        let CommandPayload::Fish(Some(area)) = payload else {
+            return Reply::private(
+                "Unknown area. Use one of: starter_pool, river, lake, coast, deep_sea, abyss.",
+            );
+        };
+        let tx = match self.store.pool().begin().await {
+            Ok(tx) => tx,
+            Err(error) => {
+                error!(%error, "failed to begin the fishing transaction");
+                return Reply::private("Unable to fish right now.");
+            }
+        };
+        match commit_supported_manual_fishing_cast_request_v1(
+            tx,
+            discord_user_id,
+            &external_request_key,
+            area,
+        )
+        .await
+        {
+            Ok(receipt) => match receipt.summary() {
+                Some(summary) => Reply::public(render_fish_summary(&summary)),
+                None => Reply::private(
+                    "This cast was already committed earlier; its details are in your catch history.",
+                ),
+            },
+            Err(error) => {
+                warn!(%error, "manual fishing cast rejected");
+                Reply::private(format!("You cannot fish right now: {error}"))
+            }
+        }
+    }
+
     async fn unbind_reply(
         &self,
         discord_user_id: u64,
@@ -576,6 +627,76 @@ impl App {
             Err(error) => Err(bank_interest_error_reply(error)),
         }
     }
+}
+
+fn parse_fishing_area(token: &str) -> Option<FishingArea> {
+    let normalized = token.trim().to_ascii_lowercase().replace(['-', ' '], "_");
+    match normalized.as_str() {
+        "" | "starter_pool" | "starter" => Some(FishingArea::StarterPool),
+        "river" => Some(FishingArea::River),
+        "lake" => Some(FishingArea::Lake),
+        "coast" => Some(FishingArea::Coast),
+        "deep_sea" | "deepsea" => Some(FishingArea::DeepSea),
+        "abyss" => Some(FishingArea::Abyss),
+        _ => None,
+    }
+}
+
+fn render_fish_summary(summary: &ManualFishingCastSummaryV1) -> String {
+    use std::fmt::Write as _;
+    let mut content = format!("Cast in {:?}: ", summary.area);
+    match &summary.outcome {
+        ManualFishingCastSummaryOutcomeV1::Fish(fish) => {
+            let rows = fish
+                .iter()
+                .map(|row| {
+                    format!(
+                        "{} [{}] {:.2} kg",
+                        row.species,
+                        row.rarity,
+                        row.weight_grams as f64 / 1000.0
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            write!(content, "caught {rows}.").expect("writing to a String cannot fail");
+        }
+        ManualFishingCastSummaryOutcomeV1::NonFish { payload_count } => {
+            write!(content, "hauled up {payload_count} item payload(s).")
+                .expect("writing to a String cannot fail");
+        }
+        ManualFishingCastSummaryOutcomeV1::Books { count } => {
+            write!(content, "found {count} Enchant Book(s).")
+                .expect("writing to a String cannot fail");
+        }
+        ManualFishingCastSummaryOutcomeV1::LineBroken => content.push_str("the line broke."),
+        ManualFishingCastSummaryOutcomeV1::OverCapEscaped => {
+            content.push_str("the catch escaped.");
+        }
+    }
+    if summary.account_xp_granted > 0 || summary.activity_xp_granted > 0 {
+        write!(
+            content,
+            " +{} XP, +{} Fishing EXP.",
+            summary.account_xp_granted, summary.activity_xp_granted
+        )
+        .expect("writing to a String cannot fail");
+    }
+    if let Some(restored) = summary
+        .mending_restored_durability
+        .filter(|value| *value > 0)
+    {
+        write!(content, " Mending restored {restored} durability.")
+            .expect("writing to a String cannot fail");
+    }
+    write!(
+        content,
+        " Next cast in {:.1}s. Operation `{}`.",
+        f64::from(summary.cooldown_millis) / 1000.0,
+        summary.operation_id
+    )
+    .expect("writing to a String cannot fail");
+    content
 }
 
 fn append_item_line(content: &mut String, item: &ItemView) {
@@ -794,6 +915,15 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
             });
             CommandPayload::ItemId(item_id)
         }
+        CommandId::Fish => CommandPayload::Fish(parse_fishing_area(
+            options
+                .iter()
+                .find_map(|option| match (option.name.as_str(), &option.value) {
+                    ("area", CommandDataOptionValue::String(value)) => Some(value.as_str()),
+                    _ => None,
+                })
+                .unwrap_or(""),
+        )),
         _ => CommandPayload::None,
     }
 }
@@ -819,6 +949,7 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
         CommandId::Equip | CommandId::Unequip | CommandId::Item | CommandId::Unbind => {
             CommandPayload::ItemId(parse_single_uuid(args))
         }
+        CommandId::Fish => CommandPayload::Fish(parse_fishing_area(args)),
         _ => CommandPayload::None,
     }
 }
@@ -912,6 +1043,18 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
         item_id_command("equip", "Equip an item instance from Tool Locker"),
         item_id_command("unequip", "Move an equipped item instance to Tool Locker"),
         item_id_command("item", "Inspect one owned item instance"),
+        CreateCommand::new("fish")
+            .description("Cast your equipped Fishing Rod")
+            .add_option(
+                CreateCommandOption::new(CommandOptionType::String, "area", "Fishing area")
+                    .required(false)
+                    .add_string_choice("Starter Pool", "starter_pool")
+                    .add_string_choice("River", "river")
+                    .add_string_choice("Lake", "lake")
+                    .add_string_choice("Coast", "coast")
+                    .add_string_choice("Deep Sea", "deep_sea")
+                    .add_string_choice("Abyss", "abyss"),
+            ),
         item_id_command(
             "unbind",
             "Remove ordinary SoulBind from an owned item instance",
@@ -1077,4 +1220,17 @@ async fn main() -> Result<()> {
         .await?;
     client.start().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod fish_tests {
+    use super::*;
+
+    #[test]
+    fn fishing_areas_parse_and_unknown_text_is_rejected() {
+        assert_eq!(parse_fishing_area(""), Some(FishingArea::StarterPool));
+        assert_eq!(parse_fishing_area("Deep-Sea"), Some(FishingArea::DeepSea));
+        assert_eq!(parse_fishing_area("river"), Some(FishingArea::River));
+        assert_eq!(parse_fishing_area("moon"), None);
+    }
 }
