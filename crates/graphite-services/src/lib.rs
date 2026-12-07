@@ -76,6 +76,7 @@ mod master_enchant;
 mod mending;
 mod mining_aexp;
 mod mining_capability;
+mod mining_death;
 mod mining_depth;
 mod mining_geology;
 mod mining_natural_roll;
@@ -521,6 +522,10 @@ pub use mining_aexp::manual_mining_base_aexp;
 pub use mining_capability::{
     MiningCapabilityClass, MiningCapabilityError, mining_pickaxe_allows_resource,
     mining_pickaxe_max_capability, mining_resource_capability,
+};
+pub use mining_death::{
+    MiningDeathError, TrueDeathInventoryLoss, settle_true_death_inventory, true_death_aexp_loss,
+    true_death_wallet_burn,
 };
 pub use mining_depth::{
     ALL_MINING_DEPTHS, MINING_DEPTH_COUNT, MiningDepth, MiningDepthRiskPolicy, MiningWorld,
