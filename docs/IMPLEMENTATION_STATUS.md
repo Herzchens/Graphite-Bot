@@ -13,7 +13,7 @@ Status sync baseline: phase rows 10-13 and the command list reflect `main` at `a
 | 3 | Item definitions / instances / storage / equipment | Strong implemented foundation. Immutable pinned ItemDefinition versions, explicit ordinary-equipment classification, ItemInstance ownership, Item Bag/CatchBag/Tool Locker/equipment, pending delivery, structural Creation Roll/+N state, enchant slot capacities, embedded enchants, typed Favorite/Protected flags, and persisted SoulBind state are present. Equip/unequip are live and equip validates the currently implemented equipped-armor enchant conflict family. |
 | 4 | Fixed NPC price/content registry | Implemented policy/content foundation through registry v3, including ordinary smelting and advanced Forge stack mappings. NPC liquidation is live through `/sell` (registry `npc_buy_price`, Item Bag stacks, one ledger leg); Shop purchase is live through `/buy` (weekly-limited stock has a PROPOSED per-player cap); `/forge` crafts fresh Wood-Obsidian equipment (Netherite/Graphite promotion not implemented). |
 | 5 | Account / Activity progression | Implemented progression foundation. Account XP curve/rewards, transaction-composable Account XP settlement/prelock with exact keyed replay and synchronous Account Level Wallet reward integration, authoritative spendable Activity EXP, transaction-composable AEXP grant/spend/loss and settlement prelock, Rebirth persistence/reset, and fixed-point utility formulas exist. General live progression/chat/gameplay source adapters and progression commands remain pending. |
-| 6 | Repair / Forge / Smelt / Enchant / +N / SoulBind | **In progress, substantially implemented.** Authoritative appraisal/state foundations and multiple transaction-composable writers now exist. SoulBind **unbind** has a complete atomic/idempotent/auditable lifecycle and is exposed through Discord as `/unbind` / `ub`. Full SoulBind binding, live Enchant/Slot Orb/+N/Forge/Repair/Smelt lifecycles, and their commands remain incomplete for the blockers listed below. |
+| 6 | Repair / Forge / Smelt / Enchant / +N / SoulBind | **In progress, substantially implemented.** Authoritative appraisal/state foundations and multiple transaction-composable writers now exist. SoulBind **unbind** has a complete atomic/idempotent/auditable lifecycle and is exposed through Discord as `/unbind` / `ub`; binding as `/bind`. Live Enchant/Slot Orb/+N/Forge/Repair/Smelt lifecycles, and their commands remain incomplete for the blockers listed below. |
 | 7 | Fishing | **In progress, with substantial terminal lifecycle coverage.** Request-key operations, authoritative preflight/RNG, bait settlement, Fish/non-Fish/Finished-Book delivery, progression, Rod consequences, typed operation receipts and transactional terminal audit/outbox exist for the explicitly supported narrow routes. A service-owned terminal router now selects those routes from locked Rod/enchant/bait state instead of caller choice. every modifier loadout of an ordinary non-Gold Rod (Strengthen, Sharp Hook, Treasure I-X, Unbreaking I-X, Lure I-X, Luck of the Sea I-X, Multicatch, Multi Treasure, Bait Rack, Sturdy/School/Treasure/Rare/Quality Bait, plain Luck, manual Mending I) now commits through one composed pipeline with PROPOSED composition formulas (see `PLAN_DEVIATIONS.md`). Gold Rods, automation Mending and shared modifier-cap composition remain fail-closed. `/fish [area]` (also `g fish`) is now exposed by owner instruction; it only reaches the supported terminal router, so unsupported loadouts are rejected before any mutation. |
 | 8 | Mining / depletion | **In progress.** Policy kernels (depth, cost, natural rolls, AEXP, durability, Nuke/Trench) plus geological pressure arithmetic, pressure-weighted natural rows and the per-account x zone pressure table with transactional recovery/disturbance. `commit_manual_mining_request_v1` commits expeditions with Starter or unenchanted +0 ordinary gear from Surface to Obsidian Chasm (operating cost, encounters, kill rewards, true death settlement, one net ledger leg, replay); Nether depths, Gold tools and enchanted or +N gear fail closed; `/mine [depth]` and `g mine <depth>` select Surface through Obsidian Chasm (Nether names are accepted and answered with the locked error); not smoke-tested on real Discord. |
 | 9 | Combat / monsters / death protection | **Started (policy kernels only).** Armor damage allocator, armor Unbreaking accumulator, true-death/Guardian/Totem formulas, encounter pools, mob stat/reward tables and Money formula. A pure replayable encounter engine (turn guard, Poison/Burn/Wither, Witch, Creeper) and survival resolver exist; per-kill rewards and the encounter engine are wired into the transactional `/mine` service (Starter gear, Overworld depths) with true-death settlement; ordinary gear/enchants, Totem and survival enchants, concrete chest item pools do not exist yet. |
@@ -56,6 +56,8 @@ The executable currently registers:
 - `/autominer`
 - `/autofisher`
 - `/unbind`
+- `/bind`
+- `/rebirth`
 - `/forge` (including advanced components and Netherite/Graphite promotion)
 - `/repair`
 - `/smelt`
@@ -64,7 +66,7 @@ The executable currently registers:
 
 Text commands use the existing `g`, `graphite`, or bot-mention prefixes. SoulBind removal also accepts the canonical text token `unbind` and alias `ub`.
 
-A feature/policy helper existing in a crate does **not** make its gameplay command live. In particular, `/bind` and Slot Orb application are unavailable. Registered commands cover only the scope described in the phase table above, and none has been smoke-tested on real Discord.
+A feature/policy helper existing in a crate does **not** make its gameplay command live. In particular, Slot Orb application is unavailable. Registered commands cover only the scope described in the phase table above, and none has been smoke-tested on real Discord.
 
 ## Phase 6: current authoritative implementation
 
@@ -140,7 +142,7 @@ Persisted and authoritative SoulBind infrastructure is now present:
 
 The live unbind path derives current Enhanced Canonical Appraisal under the owning transaction, requires the item to be currently SoulBound with Favorite and Protected cleared, charges `ceil(20% × current Enhanced Canonical Appraisal)` from **Wallet only**, refunds no prior binding resources, writes the seven-day per-item rebind cooldown, and commits all canonical effects atomically. Bank is not auto-pulled for this service fee. Replaying the same external Discord delivery returns the committed operation result instead of charging or rewriting state again; reusing the same idempotency key for different input fails closed.
 
-Full SoulBind **binding** is still not live. Although policy, persisted state, bind preflight, transaction-composable stack consumption, and Activity EXP settlement primitives exist, the repository must still finish the owning bind lifecycle around authoritative production SoulBind Rune/material definitions and stack caps, Rebirth/package validation, Money/AEXP/material settlement, operation result/audit/outbox finalization, and the Discord adapter. `/bind` must remain unavailable until that whole path is proven.
+SoulBind **binding** is live through `/bind` for Netherite/Graphite equipment in the Tool Locker (Rebirth >= 1).
 
 True-death SoulBind protection and bound Netherite → Graphite promotion/top-up integration are also not yet complete lifecycle integrations.
 
@@ -263,7 +265,7 @@ modifier states are likewise not inferred. Consequently no adapter may register 
 
 The following must not be inferred from nearby policy code:
 
-- `/bind` is unavailable until the full binding lifecycle and production resource authorities are complete.
+- SoulBound appraisal top-ups are not composed, so `/upgrade`, `/enchant` and tier promotion reject SoulBound items.
 - `/enchant` is unavailable until book/Orb/economy/RNG/operation settlement is complete and unresolved numeric rules are frozen.
 - +N is unavailable for armor, Rods, Gold, enchanted or SoulBound gear and above +20.
 - `/fish` is unavailable despite substantial Fishing policy, permanent area-access state, progression settlement prelocks, pinned operation RNG context, and transaction-composable Rod-durability state work.

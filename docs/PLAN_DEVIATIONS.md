@@ -3858,3 +3858,7 @@ Evidence: costs, exact AEXP, outcome table and MainMult are frozen. PROPOSED: on
 ## Live advanced Forge and tier promotion (frozen costs; PROPOSED gaps)
 
 Evidence: spec §41/§77.16 fix recipes, costs, durations, the 40% Layer chance and floor durability projection. PROPOSED: no cancellation for any advanced job; component stack cap 64; Netherite/Graphite repair duration reuses the Obsidian basis; SoulBound items cannot be promoted (top-up not composed). `/upgrade` and Mining now compose Netherite/Graphite tools. Not smoke-tested on real Discord.
+
+## Live `/bind`, `/rebirth` and the SoulBind Rune source (PROPOSED rate)
+
+Evidence: spec §18 fixes the package and restricts the Rune to the endgame rare-special pool; the frozen chest tables already give Mythic chests a Rune family weight. PROPOSED: each Rune-family entry in a Mythic chest pays exactly one Rune to accounts with Rebirth >= 1 (others get nothing). No new probability is introduced; Mythic chests exist only from Danger D2 (0.5%) to D4 (2%). The Rune has no price entry, so it cannot be traded or sold. SoulBound top-ups remain uncomposed. Not smoke-tested on real Discord.
