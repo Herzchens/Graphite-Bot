@@ -152,6 +152,8 @@ pub enum AutomationError {
     Capability(#[from] crate::MiningCapabilityError),
     #[error(transparent)]
     Rng(#[from] graphite_core::RngError),
+    #[error("fish delivery failed: {0}")]
+    FishDelivery(String),
     #[error("the machine has no tool installed")]
     NoTool,
     #[error("that machine is already unlocked")]

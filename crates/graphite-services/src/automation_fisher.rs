@@ -1,0 +1,345 @@
+//! Auto Fisher trips (Spec §43).
+//!
+//! PROPOSED, fail-closed scope: only unenchanted +0 ordinary Rods; only landed fish within Rod
+//! capability pay out, so junk and treasure casts yield nothing and over-capability fish are lost.
+//! Radar applies only its junk reduction; Strength, bait and the size-tail bias are not applied.
+//! AEXP is 45% of manual play at three casts per 30 s, i.e. 27/20 of the manual fish value.
+
+use graphite_core::{DomainRng, OperationId, RootSeed};
+use graphite_items::{catch_bag_capacity_grams, catch_bag_used_grams};
+use graphite_progression::{
+    ActivityXpMutationKind, ActivityXpMutationRequest, apply_activity_xp_mutation,
+    lock_activity_xp_settlement_context,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sqlx::{Postgres, Row, Transaction};
+use uuid::Uuid;
+
+use crate::request_operation::{
+    RequestResolution, child_operation, close_child_operation, finalize_request_operation,
+    lock_request_operation,
+};
+use crate::{
+    AutomationError, AutomationTrack, EquippedFishingRodKind, FishingArea,
+    FishingFishInstanceDeliveryRequestV1, ManualFishingAexpOutcome, ManualFishingRngContext,
+    ManualFishingUnmodifiedCapabilityPreviewV1, MinerTripReceiptV1,
+    bridge_canonical_fish_weight_v1, deliver_fishing_fish_instance_v1, fishing_species_policy,
+    manual_fishing_base_outcome_aexp, preview_manual_composed_fish_capability_v1,
+    preview_manual_fishing_fish_candidate_v2,
+};
+
+const CAST_MILLIS: i64 = 30_000;
+/// Bounds one Collect transaction; the rest stays stored for the next one.
+const MAX_FISH_PER_COLLECT: usize = 100;
+
+pub(crate) const FISHING_AREAS: [(FishingArea, &str); 6] = [
+    (FishingArea::StarterPool, "STARTER_POOL"),
+    (FishingArea::River, "RIVER"),
+    (FishingArea::Lake, "LAKE"),
+    (FishingArea::Coast, "COAST"),
+    (FishingArea::DeepSea, "DEEP_SEA"),
+    (FishingArea::Abyss, "ABYSS"),
+];
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct FisherCollectReceiptV1 {
+    pub operation_id: Uuid,
+    pub player_id: Uuid,
+    pub activity_xp: i64,
+    pub delivered: i64,
+    /// Fish still stored on the machine because the CatchBag is full or the batch limit was hit.
+    pub remaining: i64,
+}
+
+pub(crate) async fn start_fisher(
+    tx: &mut Transaction<'_, Postgres>,
+    operation_id: Uuid,
+    player_id: Uuid,
+    area_index: u8,
+) -> Result<MinerTripReceiptV1, AutomationError> {
+    let &(area, area_code) = FISHING_AREAS
+        .get(usize::from(area_index))
+        .ok_or(AutomationError::DepthLocked)?;
+    let machine = sqlx::query(
+        "SELECT levels, fuel_coal, tool_item_id FROM automation_machines \
+          WHERE player_id = $1 AND machine = 'FISHER' FOR UPDATE",
+    )
+    .bind(player_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(AutomationError::NotUnlocked)?;
+    let levels: serde_json::Value = machine.try_get("levels")?;
+    let level = |track: AutomationTrack| {
+        levels
+            .get(track.code())
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0)
+    };
+    if area_index > 0 {
+        let unlocked: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM player_fishing_area_unlocks WHERE player_id = $1 AND area = $2)",
+        )
+        .bind(player_id)
+        .bind(area_code)
+        .fetch_one(&mut **tx)
+        .await?;
+        if !unlocked {
+            return Err(AutomationError::DepthLocked);
+        }
+    }
+    let busy: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM automation_trips WHERE player_id = $1 AND machine = 'FISHER')",
+    )
+    .bind(player_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if busy {
+        return Err(AutomationError::TripActive);
+    }
+    let tool: Uuid = machine
+        .try_get::<Option<Uuid>, _>("tool_item_id")?
+        .ok_or(AutomationError::NoTool)?;
+    let rod: Option<(serde_json::Value, i64)> = sqlx::query_as(
+        "SELECT d.data, i.current_durability FROM item_instances i \
+           JOIN item_definition_versions d ON d.key = i.definition_key AND d.version = i.definition_version \
+           JOIN item_instance_equipment_structural_state x ON x.item_instance_id = i.id \
+          WHERE i.id = $1 AND i.owner_player_id = $2 AND i.location = 'AUTOMATION_SLOT' \
+            AND d.is_ordinary_equipment AND NOT i.is_broken AND i.current_durability > 0 \
+            AND x.upgrade_level = 0 \
+            AND NOT EXISTS(SELECT 1 FROM item_instance_embedded_enchants e WHERE e.item_instance_id = i.id) \
+          FOR UPDATE OF i",
+    )
+    .bind(tool)
+    .bind(player_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let (data, durability) = rod.ok_or(AutomationError::UnsupportedTool)?;
+    let tier = crate::fishing_rod_state::ordinary_rod_tier_from_definition(&data)
+        .ok_or(AutomationError::UnsupportedTool)?;
+
+    let coal = i64::from(machine.try_get::<i32, _>("fuel_coal")?);
+    let millis_per_coal = 720_000 + 4_608 * level(AutomationTrack::Fuel);
+    let max_casts = (coal * millis_per_coal / CAST_MILLIS).min(durability);
+    if max_casts == 0 {
+        return Err(AutomationError::NoFuel);
+    }
+    let capacity_grams = (150 + 10 * level(AutomationTrack::Storage)) * 1_000;
+    let pool_cap = 3_000 + 160 * level(AutomationTrack::ExperiencePool);
+    let radar = 1.0 - (-(level(AutomationTrack::Radar) as f64) / 65.0).exp();
+    // Base 176 fish / 17 junk / 7 treasure, per thousand; Radar removes up to 35% of junk.
+    let weights = [
+        176_000,
+        17 * (1_000 - (350.0 * radar).round() as u64),
+        7_000,
+    ];
+
+    let root: Vec<u8> = sqlx::query_scalar("SELECT rng_root FROM operations WHERE id = $1")
+        .bind(operation_id)
+        .fetch_one(&mut **tx)
+        .await?;
+    let root = RootSeed::from_bytes(
+        root.try_into()
+            .map_err(|_| AutomationError::InvalidStoredState)?,
+    );
+    let operation = OperationId::from_uuid(operation_id);
+    let (mut casts, mut grams, mut manual_aexp) = (0_i64, 0_i64, 0_i64);
+    let mut fish = Vec::<FishingFishInstanceDeliveryRequestV1>::new();
+    while casts < max_casts && grams < capacity_grams && manual_aexp * 27 / 20 < pool_cap {
+        let domain = format!("automation.fisher.v1.{casts}.branch");
+        let branch = DomainRng::derive(root, operation, &domain).sample_weighted(&weights)?;
+        casts += 1;
+        if branch != 0 {
+            continue;
+        }
+        // Each cast gets its own deterministic Fishing RNG identity.
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(operation_id.as_bytes());
+        hasher.update(&casts.to_le_bytes());
+        let mut identity = [0_u8; 16];
+        identity.copy_from_slice(&hasher.finalize().as_bytes()[..16]);
+        let rng = ManualFishingRngContext::derived(root, Uuid::from_bytes(identity));
+        let candidate =
+            preview_manual_fishing_fish_candidate_v2(rng, area, 0, None, false, false, None, false)
+                .map_err(|_| AutomationError::InvalidStoredState)?;
+        let capability = preview_manual_composed_fish_capability_v1(
+            area,
+            EquippedFishingRodKind::Ordinary { tier },
+            &[candidate.numeric],
+            None,
+            false,
+            None,
+        )
+        .map_err(|_| AutomationError::UnsupportedTool)?;
+        if matches!(
+            capability,
+            ManualFishingUnmodifiedCapabilityPreviewV1::OverCapPending { .. }
+        ) {
+            continue;
+        }
+        let weight = fish_grams(&candidate)?;
+        if grams + weight > capacity_grams {
+            break;
+        }
+        grams += weight;
+        let rarity = fishing_species_policy(candidate.numeric.species).rarity;
+        manual_aexp +=
+            manual_fishing_base_outcome_aexp(ManualFishingAexpOutcome::LandedFish(rarity))
+                .unwrap_or(0);
+        fish.push(candidate);
+    }
+    sqlx::query(
+        "UPDATE item_instances SET current_durability = GREATEST(current_durability - $2, 0), \
+           is_broken = current_durability <= $2 WHERE id = $1",
+    )
+    .bind(tool)
+    .bind(casts)
+    .execute(&mut **tx)
+    .await?;
+    let coal_used = (casts * CAST_MILLIS + millis_per_coal - 1) / millis_per_coal;
+    sqlx::query(
+        "UPDATE automation_machines SET fuel_coal = fuel_coal - $2 \
+          WHERE player_id = $1 AND machine = 'FISHER'",
+    )
+    .bind(player_id)
+    .bind(i32::try_from(coal_used).map_err(|_| AutomationError::HopperLimit)?)
+    .execute(&mut **tx)
+    .await?;
+    let runtime_seconds = casts * CAST_MILLIS / 1_000;
+    crate::automation_trip::insert_trip(
+        tx,
+        player_id,
+        "FISHER",
+        area_index,
+        runtime_seconds,
+        json!(fish),
+        (manual_aexp * 27 / 20).min(pool_cap),
+    )
+    .await?;
+    Ok(MinerTripReceiptV1 {
+        operation_id,
+        player_id,
+        cycles: casts,
+        coal_used,
+        runtime_seconds,
+    })
+}
+
+fn fish_grams(fish: &FishingFishInstanceDeliveryRequestV1) -> Result<i64, AutomationError> {
+    bridge_canonical_fish_weight_v1(fish.numeric.weight_scaled_grams())
+        .ok()
+        .and_then(|bridge| i64::try_from(bridge.catch_bag_weight_grams).ok())
+        .ok_or(AutomationError::InvalidStoredState)
+}
+
+/// Moves returned fish into the CatchBag while they fit and pays the trip AEXP once.
+pub async fn commit_fisher_collect_v1(
+    mut tx: Transaction<'_, Postgres>,
+    discord_user_id: u64,
+    external_request_key: &str,
+) -> Result<FisherCollectReceiptV1, AutomationError> {
+    let actor = i64::try_from(discord_user_id).map_err(|_| AutomationError::SnowflakeOutOfRange)?;
+    let (operation_id, player_id) = match lock_request_operation::<FisherCollectReceiptV1>(
+        &mut tx,
+        actor,
+        external_request_key,
+        "AUTOMATION_FISHER_COLLECT",
+        1,
+        blake3::hash(b"graphite.operation.automation-fisher-collect.v1").as_bytes(),
+    )
+    .await?
+    {
+        RequestResolution::Replay(receipt) => {
+            tx.commit().await?;
+            return Ok(receipt);
+        }
+        RequestResolution::Pending {
+            operation_id,
+            player_id,
+        } => (operation_id, player_id),
+    };
+    lock_activity_xp_settlement_context(&mut tx, operation_id, player_id).await?;
+    let trip: Option<(serde_json::Value, i64, i64)> = sqlx::query_as(
+        "SELECT drops, activity_xp, \
+                GREATEST(0, CEIL(EXTRACT(EPOCH FROM (ends_at - clock_timestamp()))))::BIGINT \
+           FROM automation_trips WHERE player_id = $1 AND machine = 'FISHER' FOR UPDATE",
+    )
+    .bind(player_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (stored, activity_xp, wait) = trip.ok_or(AutomationError::NoTrip)?;
+    if wait > 0 {
+        return Err(AutomationError::StillRunning(wait));
+    }
+    let mut fish: Vec<FishingFishInstanceDeliveryRequestV1> = serde_json::from_value(stored)?;
+    let level: i32 = sqlx::query_scalar(
+        "SELECT catch_bag_level::INT FROM player_storage_profiles WHERE player_id = $1 FOR UPDATE",
+    )
+    .bind(player_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let capacity = catch_bag_capacity_grams(i64::from(level))
+        .map_err(|_| AutomationError::InvalidStoredState)?;
+    let mut delivered = 0;
+    while delivered < MAX_FISH_PER_COLLECT {
+        let Some(next) = fish.get(delivered) else {
+            break;
+        };
+        let used = catch_bag_used_grams(&mut tx, player_id)
+            .await
+            .map_err(|_| AutomationError::InvalidStoredState)?;
+        if i128::from(used) + i128::from(fish_grams(next)?) > i128::from(capacity) {
+            break;
+        }
+        let key = format!("automation:{operation_id}:fish:{delivered}");
+        let child = child_operation(&mut tx, player_id, "AUTOMATION_FISH", &key).await?;
+        deliver_fishing_fish_instance_v1(&mut tx, child, player_id, *next)
+            .await
+            .map_err(|error| AutomationError::FishDelivery(error.to_string()))?;
+        close_child_operation(&mut tx, child, player_id, "automation.fish_delivered").await?;
+        delivered += 1;
+    }
+    fish.drain(..delivered);
+    if activity_xp > 0 {
+        apply_activity_xp_mutation(
+            &mut tx,
+            &ActivityXpMutationRequest {
+                operation_id,
+                player_id,
+                mutation_key: "automation:aexp".to_owned(),
+                kind: ActivityXpMutationKind::Grant,
+                amount: activity_xp,
+                source: "AUTO_FISHER".to_owned(),
+                provenance: json!({"activity": "FISHING", "mode": "AUTOMATION"}),
+            },
+        )
+        .await?;
+    }
+    let statement = if fish.is_empty() {
+        "DELETE FROM automation_trips WHERE player_id = $1 AND machine = 'FISHER' AND $2::JSONB IS NOT NULL"
+    } else {
+        "UPDATE automation_trips SET drops = $2, activity_xp = 0 WHERE player_id = $1 AND machine = 'FISHER'"
+    };
+    sqlx::query(statement)
+        .bind(player_id)
+        .bind(json!(fish))
+        .execute(&mut *tx)
+        .await?;
+    let receipt = FisherCollectReceiptV1 {
+        operation_id,
+        player_id,
+        activity_xp,
+        delivered: i64::try_from(delivered).unwrap_or(0),
+        remaining: i64::try_from(fish.len()).unwrap_or(0),
+    };
+    finalize_request_operation(
+        &mut tx,
+        operation_id,
+        player_id,
+        "automation.collected",
+        &serde_json::to_value(&receipt)?,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(receipt)
+}

@@ -1,7 +1,7 @@
 use graphite_services::{
     AutomationError, AutomationPurchase, AutomationTrack, Machine,
-    commit_automation_fuel_request_v1, commit_automation_purchase_v1,
-    commit_automation_tool_request_v1, commit_miner_collect_v1, commit_miner_start_v1,
+    commit_automation_fuel_request_v1, commit_automation_purchase_v1, commit_automation_start_v1,
+    commit_automation_tool_request_v1, commit_fisher_collect_v1, commit_miner_collect_v1,
     commit_shop_buy_request_v1, issue_miner_challenge, load_machine,
 };
 use graphite_store::{PgStore, TosDocument};
@@ -163,12 +163,12 @@ async fn unlock_and_upgrade_spend_activity_xp_once_at_the_confirmed_price() {
     let answer = i32::from(left) + i32::from(right);
     for attempt in [answer + 1, answer] {
         assert!(matches!(
-            commit_miner_start_v1(store.pool(), discord, &key(), 0, attempt).await,
+            commit_automation_start_v1(store.pool(), discord, &key(), miner, 0, attempt).await,
             Err(AutomationError::ChallengeFailed)
         ));
     }
     assert!(matches!(
-        commit_miner_start_v1(store.pool(), discord, &key(), 1, 0).await,
+        commit_automation_start_v1(store.pool(), discord, &key(), miner, 1, 0).await,
         Err(AutomationError::ChallengeFailed)
     ));
     let (left, right) = issue_miner_challenge(store.pool(), discord, 0)
@@ -176,7 +176,7 @@ async fn unlock_and_upgrade_spend_activity_xp_once_at_the_confirmed_price() {
         .unwrap();
     let answer = i32::from(left) + i32::from(right);
     let start_key = key();
-    let trip = commit_miner_start_v1(store.pool(), discord, &start_key, 0, answer)
+    let trip = commit_automation_start_v1(store.pool(), discord, &start_key, miner, 0, answer)
         .await
         .unwrap();
     // Ten durability is two cycles of five work units, which one Coal covers.
@@ -185,7 +185,7 @@ async fn unlock_and_upgrade_spend_activity_xp_once_at_the_confirmed_price() {
         (2, 1, 240)
     );
     assert_eq!(
-        commit_miner_start_v1(store.pool(), discord, &start_key, 0, answer)
+        commit_automation_start_v1(store.pool(), discord, &start_key, miner, 0, answer)
             .await
             .unwrap(),
         trip
@@ -230,6 +230,94 @@ async fn unlock_and_upgrade_spend_activity_xp_once_at_the_confirmed_price() {
         commit_automation_purchase_v1(begin().await, discord, &key(), miner, upgrade, cost).await,
         Err(AutomationError::CostChanged { .. } | AutomationError::InsufficientActivityXp { .. })
     ));
+}
+
+#[tokio::test]
+async fn auto_fisher_stores_fish_and_delivers_them_once() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (discord, player) = register(&store).await;
+    let key = || format!("test:automation:{}", Uuid::now_v7());
+    let begin = || async { store.pool().begin().await.unwrap() };
+    sqlx::query(
+        "INSERT INTO automation_machines (player_id, machine, fuel_coal) VALUES ($1, 'FISHER', 5)",
+    )
+    .bind(player)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let rod = Uuid::now_v7();
+    let mut tx = begin().await;
+    sqlx::query(
+        "INSERT INTO item_instances (id, definition_key, definition_version, owner_player_id, \
+         created_by_operation_id, location, current_durability, max_durability) \
+         SELECT $1, d.key, d.version, $2, (SELECT id FROM operations WHERE player_id = $2 LIMIT 1), \
+                'AUTOMATION_SLOT', 40, 40 \
+           FROM item_definition_versions d WHERE d.key = 'equipment.rod.iron' AND d.version = 1",
+    )
+    .bind(rod)
+    .bind(player)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO item_instance_equipment_structural_state (item_instance_id, \
+         creation_roll_numerator, creation_roll_denominator, upgrade_level, \
+         normal_enchant_slot_capacity, special_enchant_slot_capacity) VALUES ($1, 1, 2, 0, 4, 3)",
+    )
+    .bind(rod)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE automation_machines SET tool_item_id = $2 WHERE player_id = $1")
+        .bind(player)
+        .bind(rod)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let (left, right) = issue_miner_challenge(store.pool(), discord, 0)
+        .await
+        .unwrap();
+    let trip = commit_automation_start_v1(
+        store.pool(),
+        discord,
+        &key(),
+        Machine::Fisher,
+        0,
+        i32::from(left) + i32::from(right),
+    )
+    .await
+    .unwrap();
+    // Forty durability is forty casts of 30 seconds.
+    assert_eq!((trip.cycles, trip.runtime_seconds), (40, 1_200));
+    sqlx::query(
+        "UPDATE automation_trips SET ends_at = now() - interval '1 second' WHERE player_id = $1",
+    )
+    .bind(player)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let collect_key = key();
+    let collected = commit_fisher_collect_v1(begin().await, discord, &collect_key)
+        .await
+        .unwrap();
+    assert!(collected.delivered > 0 && collected.activity_xp > 0);
+    assert_eq!(
+        commit_fisher_collect_v1(begin().await, discord, &collect_key)
+            .await
+            .unwrap(),
+        collected
+    );
+    let fish: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM item_instances WHERE owner_player_id = $1 AND location = 'CATCH_BAG'",
+    )
+    .bind(player)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(fish, collected.delivered);
 }
 
 async fn register(store: &PgStore) -> (u64, Uuid) {
