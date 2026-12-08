@@ -27,6 +27,7 @@ pub enum CommandId {
     AutoMiner,
     AutoFisher,
     Clan,
+    Minigame,
     Forge,
     Repair,
     Enchant,
@@ -131,6 +132,8 @@ impl CommandId {
             Some(Self::AutoFisher)
         } else if token.eq_ignore_ascii_case("clan") || token.eq_ignore_ascii_case("cl") {
             Some(Self::Clan)
+        } else if token.eq_ignore_ascii_case("minigame") || token.eq_ignore_ascii_case("mg") {
+            Some(Self::Minigame)
         } else {
             None
         }
