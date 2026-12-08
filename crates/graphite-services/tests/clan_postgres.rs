@@ -275,6 +275,72 @@ async fn rename_charges_the_owner_and_reserves_the_old_names() {
     ));
 }
 
+#[tokio::test]
+async fn five_weekly_quests_complete_from_member_activity() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (owner, owner_id) = register(&store).await;
+    sqlx::query(
+        "UPDATE player_progression SET account_xp = $1, activity_xp_points = 30000 WHERE player_id = $2",
+    )
+    .bind(graphite_progression::account_total_xp_for_level(50).unwrap())
+    .bind(owner_id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    sqlx::query("UPDATE player_balances SET wallet = 600000 WHERE player_id = $1")
+        .bind(owner_id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let tag = format!("Q{}", &Uuid::now_v7().simple().to_string()[28..]);
+    let clan_id = act(
+        &store,
+        owner,
+        ClanAction::Create {
+            tag: tag.clone(),
+            name: format!("Quest {tag}"),
+        },
+    )
+    .await
+    .unwrap()
+    .clan_id;
+    let before = load_clan(store.pool(), owner).await.unwrap().unwrap();
+    assert_eq!(before.quests.len(), 5);
+    assert_eq!(before.weekly_xp, 0);
+    // A committed expedition counts toward the block quest for the current week.
+    sqlx::query(
+        "UPDATE clan_members SET joined_at = now() - interval '1 minute' WHERE clan_id = $1",
+    )
+    .bind(clan_id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO operations (id, player_id, actor_discord_user_id, external_request_key, kind, \
+           state, policy_version, request_hash, rng_root, result, committed_at) \
+         SELECT $1, id, discord_user_id, $2, 'MANUAL_MINING', 'COMMITTED', 1, \
+                decode(repeat('00', 32), 'hex'), decode(repeat('00', 32), 'hex'), \
+                '{\"roll_count\": 4000}'::jsonb, now() FROM players WHERE id = $3",
+    )
+    .bind(Uuid::now_v7())
+    .bind(key())
+    .bind(owner_id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let after = load_clan(store.pool(), owner).await.unwrap().unwrap();
+    let done: i64 = after
+        .quests
+        .iter()
+        .filter(|quest| quest.progress >= quest.goal)
+        .map(|quest| quest.reward_xp)
+        .sum();
+    assert!(done >= 10_000);
+    assert_eq!(after.weekly_xp, done);
+}
+
 async fn act(store: &PgStore, who: u64, action: ClanAction) -> Result<ClanReceiptV1, ClanError> {
     commit_clan_request_v1(store.pool().begin().await.unwrap(), who, &key(), &action).await
 }

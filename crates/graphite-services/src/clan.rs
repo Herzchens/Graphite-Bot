@@ -160,6 +160,16 @@ pub struct ClanView {
     pub weekly_xp: i64,
     /// Highest contributors first.
     pub members: Vec<ClanMemberView>,
+    /// This week's quests; completed rewards are included in `weekly_xp`.
+    pub quests: Vec<ClanQuestView>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClanQuestView {
+    pub template: String,
+    pub goal: i64,
+    pub progress: i64,
+    pub reward_xp: i64,
 }
 
 struct Membership {
@@ -773,13 +783,38 @@ pub async fn load_clan(pool: &PgPool, discord_user_id: u64) -> Result<Option<Cla
             })
         })
         .collect::<Result<Vec<_>, ClanError>>()?;
+    let quests: Vec<(String, i64, i64, i64)> = sqlx::query_as(
+        "SELECT q.template, q.goal, q.progress, q.reward_xp FROM players me \
+           JOIN clan_members mine ON mine.player_id = me.id \
+          CROSS JOIN LATERAL graphite_clan_quests(mine.clan_id, \
+                date_trunc('week', now() AT TIME ZONE 'Asia/Bangkok') AT TIME ZONE 'Asia/Bangkok') q \
+          WHERE me.discord_user_id = $1 ORDER BY q.slot",
+    )
+    .bind(snowflake(discord_user_id)?)
+    .fetch_all(pool)
+    .await?;
+    let quests: Vec<ClanQuestView> = quests
+        .into_iter()
+        .map(|(template, goal, progress, reward_xp)| ClanQuestView {
+            template,
+            goal,
+            progress: progress.min(goal),
+            reward_xp,
+        })
+        .collect();
+    let quest_xp: i64 = quests
+        .iter()
+        .filter(|quest| quest.progress >= quest.goal)
+        .map(|quest| quest.reward_xp)
+        .sum();
     Ok(Some(ClanView {
         tag: first.try_get("tag")?,
         name: first.try_get("name")?,
         join_mode: first.try_get("join_mode")?,
         level: clan_level_for_progress(first.try_get("progress_xp")?),
         progress_xp: first.try_get("progress_xp")?,
-        weekly_xp: members.iter().map(|member| member.weekly_xp).sum(),
+        weekly_xp: members.iter().map(|member| member.weekly_xp).sum::<i64>() + quest_xp,
         members,
+        quests,
     }))
 }

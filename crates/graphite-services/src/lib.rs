@@ -158,7 +158,7 @@ pub use catch_sale::{
     CatchSaleReceiptV1, catch_sale_request_hash_v1, commit_catch_sale_request_v1,
 };
 pub use clan::{
-    ClanAction, ClanError, ClanJoinMode, ClanMemberView, ClanReceiptV1, ClanView,
+    ClanAction, ClanError, ClanJoinMode, ClanMemberView, ClanQuestView, ClanReceiptV1, ClanView,
     commit_clan_request_v1, load_clan,
 };
 pub use clan_policy::{

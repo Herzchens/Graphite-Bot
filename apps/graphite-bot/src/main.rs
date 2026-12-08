@@ -2362,6 +2362,12 @@ fn render_clan(view: &graphite_services::ClanView) -> String {
         view.members.len(),
         view.weekly_xp
     );
+    for quest in &view.quests {
+        content.push_str(&format!(
+            "\nQuest {}: {}/{} (+{} XP)",
+            quest.template, quest.progress, quest.goal, quest.reward_xp
+        ));
+    }
     // 40 lines of at most ~60 characters could exceed Discord's limit, so show the top 20.
     for member in view.members.iter().take(20) {
         content.push_str(&format!(
