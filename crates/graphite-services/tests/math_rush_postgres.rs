@@ -1,6 +1,7 @@
 use graphite_services::{
-    MathRushError, MathRushInput, WordleError, WordleInput, WordleStatus,
-    commit_math_rush_request_v1, commit_wordle_request_v1,
+    HangmanDifficulty, HangmanInput, HangmanStatus, MathRushError, MathRushInput, WordleError,
+    WordleInput, WordleStatus, commit_hangman_request_v1, commit_math_rush_request_v1,
+    commit_wordle_request_v1,
 };
 use graphite_store::{PgStore, TosDocument};
 use uuid::Uuid;
@@ -157,6 +158,40 @@ async fn wordle_pays_a_solve_once_and_blocks_the_other_game() {
         play(&key(), WordleInput::Start).await,
         Err(WordleError::Cooldown(_))
     ));
+}
+
+#[tokio::test]
+async fn hangman_pays_a_solve_once() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (discord, player) = register(&store).await;
+    let play = async |request: &str, input: HangmanInput| {
+        let tx = store.pool().begin().await.unwrap();
+        commit_hangman_request_v1(tx, discord, request, input).await
+    };
+    let key = || Uuid::now_v7().to_string();
+    play(&key(), HangmanInput::Start(HangmanDifficulty::Hard))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE minigame_hangman_runs SET secret = 'noon' WHERE player_id = $1")
+        .bind(player)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let miss = play(&key(), HangmanInput::Letter('z')).await.unwrap();
+    assert_eq!((miss.mistakes, miss.shown.as_str()), (1, "____"));
+    sqlx::query("UPDATE minigame_hangman_runs SET next_input_at = now() WHERE player_id = $1")
+        .bind(player)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let solve_key = key();
+    let answer = HangmanInput::Answer("noon".to_owned());
+    let solved = play(&solve_key, answer.clone()).await.unwrap();
+    assert_eq!(solved.status, HangmanStatus::Solved);
+    assert_eq!(solved.reward.unwrap().money, 1_250);
+    assert_eq!(play(&solve_key, answer).await.unwrap(), solved);
 }
 
 async fn register(store: &PgStore) -> (u64, Uuid) {

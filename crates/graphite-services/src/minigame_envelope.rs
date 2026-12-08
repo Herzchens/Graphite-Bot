@@ -175,3 +175,54 @@ pub(crate) async fn pay_minigame_reward(
         account_xp,
     })
 }
+
+/// Whether any rewarded Solo game of this player is still live.
+pub(crate) async fn solo_game_live(
+    tx: &mut Transaction<'_, Postgres>,
+    player_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM minigame_math_runs \
+         WHERE player_id = $1 AND deadline > clock_timestamp()) \
+         OR EXISTS(SELECT 1 FROM minigame_wordle_runs \
+         WHERE player_id = $1 AND expires_at > clock_timestamp()) \
+         OR EXISTS(SELECT 1 FROM minigame_hangman_runs \
+         WHERE player_id = $1 AND expires_at > clock_timestamp())",
+    )
+    .bind(player_id)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum SoloGame {
+    Math,
+    Wordle,
+    Hangman,
+}
+
+/// Seconds until `game` may start: its own start-to-start cooldown and the 30 s cross-game guard.
+pub(crate) async fn solo_start_wait(
+    tx: &mut Transaction<'_, Postgres>,
+    player_id: Uuid,
+    game: SoloGame,
+) -> Result<i64, sqlx::Error> {
+    let (math, wordle, hangman) = match game {
+        SoloGame::Math => (90, 30, 30),
+        SoloGame::Wordle => (30, 90, 30),
+        SoloGame::Hangman => (30, 30, 75),
+    };
+    sqlx::query_scalar(
+        "SELECT GREATEST(0, \
+         COALESCE(CEIL($2 - EXTRACT(EPOCH FROM (clock_timestamp() - paid_start_at))), 0), \
+         COALESCE(CEIL($3 - EXTRACT(EPOCH FROM (clock_timestamp() - wordle_start_at))), 0), \
+         COALESCE(CEIL($4 - EXTRACT(EPOCH FROM (clock_timestamp() - hangman_start_at))), 0) \
+         )::BIGINT FROM minigame_budgets WHERE player_id = $1",
+    )
+    .bind(player_id)
+    .bind(i64::from(math))
+    .bind(i64::from(wordle))
+    .bind(i64::from(hangman))
+    .fetch_one(&mut **tx)
+    .await
+}

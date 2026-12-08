@@ -12,7 +12,9 @@ use sqlx::{Postgres, Row, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::minigame_envelope::{EnvelopeError, MinigameRewardV1, pay_minigame_reward};
+use crate::minigame_envelope::{
+    EnvelopeError, MinigameRewardV1, SoloGame, pay_minigame_reward, solo_game_live, solo_start_wait,
+};
 use crate::request_operation::{
     RequestOperationError, RequestResolution, finalize_request_operation, lock_request_operation,
 };
@@ -53,7 +55,7 @@ pub enum WordleError {
     NoBoard,
     #[error("a board is already open")]
     BoardOpen,
-    #[error("finish your Math Rush run first")]
+    #[error("finish your other game first")]
     OtherGameLive,
     #[error("the next rewarded board opens in {0} seconds")]
     Cooldown(i64),
@@ -247,26 +249,10 @@ async fn start(
     operation_id: Uuid,
     player_id: Uuid,
 ) -> Result<(), WordleError> {
-    let busy: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM minigame_math_runs \
-          WHERE player_id = $1 AND deadline > clock_timestamp())",
-    )
-    .bind(player_id)
-    .fetch_one(&mut **tx)
-    .await?;
-    if busy {
+    if solo_game_live(tx, player_id).await? {
         return Err(WordleError::OtherGameLive);
     }
-    // Own 90 s cooldown plus the 30 s cross-game guard.
-    let wait: i64 = sqlx::query_scalar(
-        "SELECT GREATEST(0, \
-            COALESCE(CEIL(90 - EXTRACT(EPOCH FROM (clock_timestamp() - wordle_start_at))), 0), \
-            COALESCE(CEIL(30 - EXTRACT(EPOCH FROM (clock_timestamp() - paid_start_at))), 0) \
-        )::BIGINT FROM minigame_budgets WHERE player_id = $1",
-    )
-    .bind(player_id)
-    .fetch_one(&mut **tx)
-    .await?;
+    let wait = solo_start_wait(tx, player_id, SoloGame::Wordle).await?;
     if wait > 0 {
         return Err(WordleError::Cooldown(wait));
     }
