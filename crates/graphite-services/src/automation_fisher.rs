@@ -3,7 +3,7 @@
 //! PROPOSED, fail-closed scope: only +0 ordinary Rods with at most Lure and Unbreaking; over-capability fish are
 //! lost and Enchant Book treasure yields nothing. Radar applies its junk and treasure weights; the size-tail bias is not
 //! applied. Active Rare, Quality and Sturdy Bait are used up from the Item Bag, one per cast up to
-//! Bait Storage; School and Treasure Bait are left untouched. Strength widens the
+//! Bait Storage; School and Treasure Bait apply too. Strength widens the
 //! capability limit; the line-break hazard never applies because over-capability fish are lost.
 //! AEXP is 45% of manual play at three casts per 30 s, i.e. 27/20 of the manual fish value.
 
@@ -32,7 +32,7 @@ use crate::{
     FishingResolvedNonFishOutcomeV1, ManualFishingAexpOutcome, ManualFishingRngContext,
     ManualFishingUnmodifiedCapabilityPreviewV1, MinerTripReceiptV1,
     bridge_canonical_fish_weight_v1, deliver_fishing_fish_instance_v1, fishing_payload_policy,
-    fishing_species_policy, manual_fishing_base_outcome_aexp,
+    fishing_species_policy, manual_fishing_base_fish_cast_aexp, manual_fishing_base_outcome_aexp,
     preview_manual_composed_fish_capability_v1, preview_manual_fishing_fish_candidate_v2,
     resolve_manual_fishing_non_fish_outcome_v1,
 };
@@ -162,7 +162,7 @@ pub(crate) async fn start_fisher(
            FROM player_active_fishing_baits a \
            LEFT JOIN item_stacks s ON s.player_id = a.player_id \
             AND s.definition_key = a.definition_key AND s.location = 'ITEM_BAG' \
-          WHERE a.player_id = $1 AND a.bait_kind IN ('QUALITY', 'RARE', 'STURDY') \
+          WHERE a.player_id = $1 AND a.bait_kind IN ('QUALITY', 'RARE', 'STURDY', 'SCHOOL', 'TREASURE') \
           GROUP BY a.definition_key ORDER BY a.definition_key",
     )
     .bind(player_id)
@@ -177,13 +177,6 @@ pub(crate) async fn start_fisher(
         && grams < capacity_grams
         && manual_aexp * 27 / 20 < pool_cap
     {
-        let domain = format!("automation.fisher.v1.{casts}.branch");
-        let branch = DomainRng::derive(root, operation, &domain).sample_weighted(&weights)?;
-        // Unbreaking ignores each cast's wear with 2% chance per level.
-        let domain = format!("automation.fisher.v1.{casts}.unbreaking");
-        if DomainRng::derive(root, operation, &domain).sample_uniform_below(50)? >= unbreaking {
-            wear += 1;
-        }
         let baited = |key: &str| {
             baits
                 .iter()
@@ -192,7 +185,20 @@ pub(crate) async fn start_fisher(
         let rare = baited("fishing.bait.rare");
         let quality = baited("fishing.bait.quality");
         let sturdy = baited("fishing.bait.sturdy");
-        casts += 1;
+        let school = baited("fishing.bait.school");
+        // Treasure Bait: treasure weight x23/20, junk x9/10.
+        let cast_weights = if baited("fishing.bait.treasure") {
+            [weights[0] * 20, weights[1] * 18, weights[2] * 23]
+        } else {
+            weights.map(|weight| weight * 20)
+        };
+        let domain = format!("automation.fisher.v1.{casts}.branch");
+        let branch = DomainRng::derive(root, operation, &domain).sample_weighted(&cast_weights)?;
+        // Unbreaking ignores each cast's wear with 2% chance per level.
+        let domain = format!("automation.fisher.v1.{casts}.unbreaking");
+        if DomainRng::derive(root, operation, &domain).sample_uniform_below(50)? >= unbreaking {
+            wear += 1;
+        }
         // Each cast gets its own deterministic Fishing RNG identity.
         let mut hasher = blake3::Hasher::new();
         hasher.update(operation_id.as_bytes());
@@ -200,6 +206,7 @@ pub(crate) async fn start_fisher(
         let mut identity = [0_u8; 16];
         identity.copy_from_slice(&hasher.finalize().as_bytes()[..16]);
         let rng = ManualFishingRngContext::derived(root, Uuid::from_bytes(identity));
+        casts += 1;
         if branch != 0 {
             let (kind, outcome_aexp) = if branch == 1 {
                 (
@@ -225,14 +232,24 @@ pub(crate) async fn start_fisher(
             manual_aexp += manual_fishing_base_outcome_aexp(outcome_aexp).unwrap_or(0);
             continue;
         }
-        let candidate = preview_manual_fishing_fish_candidate_v2(
-            rng, area, 0, None, rare, quality, None, false,
-        )
-        .map_err(|_| AutomationError::InvalidStoredState)?;
+        // School Bait: 8% for one extra fish of the same area; the line carries both together.
+        let domain = format!("automation.fisher.v1.{casts}.school");
+        let extra =
+            school && DomainRng::derive(root, operation, &domain).sample_uniform_below(25)? < 2;
+        let mut caught = Vec::with_capacity(2);
+        for slot in 0..=u8::from(extra) {
+            caught.push(
+                preview_manual_fishing_fish_candidate_v2(
+                    rng, area, slot, None, rare, quality, None, false,
+                )
+                .map_err(|_| AutomationError::InvalidStoredState)?,
+            );
+        }
+        let numerics: Vec<_> = caught.iter().map(|fish| fish.numeric).collect();
         let capability = preview_manual_composed_fish_capability_v1(
             area,
             EquippedFishingRodKind::Ordinary { tier },
-            &[candidate.numeric],
+            &numerics,
             None,
             sturdy,
             None,
@@ -244,16 +261,25 @@ pub(crate) async fn start_fisher(
         {
             continue;
         }
-        let weight = fish_grams(&candidate)?;
+        let mut weight = 0;
+        for fish in &caught {
+            weight += fish_grams(fish)?;
+        }
         if grams + weight > capacity_grams {
             break;
         }
         grams += weight;
-        let rarity = fishing_species_policy(candidate.numeric.species).rarity;
-        manual_aexp +=
-            manual_fishing_base_outcome_aexp(ManualFishingAexpOutcome::LandedFish(rarity))
-                .unwrap_or(0);
-        fish.push(candidate);
+        let rarities: Vec<_> = numerics
+            .iter()
+            .map(|numeric| fishing_species_policy(numeric.species).rarity)
+            .collect();
+        manual_aexp += manual_fishing_base_fish_cast_aexp(&rarities)
+            .map_err(|_| AutomationError::InvalidStoredState)?;
+        // Stored with slot 0: Collect delivers every fish through its own operation.
+        fish.extend(caught.into_iter().map(|mut fish| {
+            fish.fish_slot = 0;
+            fish
+        }));
     }
     sqlx::query(
         "UPDATE item_instances SET current_durability = GREATEST(current_durability - $2, 0), \
