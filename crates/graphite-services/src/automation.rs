@@ -134,6 +134,8 @@ pub enum AutomationError {
     DepthLocked,
     #[error("a trip is already out; collect it first")]
     TripActive,
+    #[error("this Rod cannot carry that many active baits; turn some off first")]
+    TooManyBaits,
     #[error("there is no trip to collect")]
     NoTrip,
     #[error("the trip returns in {0} seconds")]
