@@ -86,12 +86,8 @@ async fn settle_next_week(
     let level = clan_level_for_progress(progress);
     let members: Vec<(Uuid, String, String, i64)> = sqlx::query_as(
         "SELECT m.player_id, m.role, p.status, \
-                COALESCE((SELECT SUM((e.payload->'receipt'->>'amount')::BIGINT) FROM progression_events e \
-                   JOIN operations o ON o.id = e.operation_id \
-                  WHERE e.player_id = m.player_id AND e.event_kind = 'ACTIVITY_XP_GRANTED' \
-                    AND o.kind IN ('MANUAL_MINING', 'MANUAL_FISHING_CAST') AND o.state = 'COMMITTED' \
-                    AND o.committed_at >= GREATEST(m.joined_at, to_timestamp($2)) \
-                    AND o.committed_at < to_timestamp($2) + interval '7 days'), 0)::BIGINT \
+                (SELECT contribution FROM graphite_clan_contributions($1, to_timestamp($2)) k \
+                  WHERE k.player_id = m.player_id) \
            FROM clan_members m JOIN players p ON p.id = m.player_id \
           WHERE m.clan_id = $1 ORDER BY m.player_id",
     )

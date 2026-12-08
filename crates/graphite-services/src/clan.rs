@@ -55,6 +55,20 @@ pub enum ClanError {
     Cooldown,
     #[error("the clan was renamed recently; wait before renaming again")]
     RenameCooldown,
+    #[error("pick an unfinished quest from 1 to 5")]
+    QuestNotRerollable,
+    #[error("a reroll vote is already open")]
+    VoteAlreadyOpen,
+    #[error("there is no open reroll vote")]
+    NoOpenVote,
+    #[error("you are not an eligible voter or already voted")]
+    NotAVoter,
+    #[error("nobody has contributed this week, so there are no voters")]
+    NoVoters,
+    #[error("the Owner cannot cover that reroll with Weekly Clan XP")]
+    RerollUnaffordable,
+    #[error("the free reroll is still unused; propose it normally")]
+    EscalationNotNeeded,
     #[error("that clan is full")]
     Full,
     #[error("your role does not allow that")]
@@ -132,6 +146,12 @@ pub enum ClanAction {
     },
     Leave,
     Disband,
+    /// Quest number 1-5; `escalate` pays the Owner surcharge instead of voting.
+    Reroll {
+        number: u8,
+        escalate: bool,
+    },
+    Vote(bool),
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -139,7 +159,7 @@ pub struct ClanReceiptV1 {
     pub operation_id: Uuid,
     pub player_id: Uuid,
     pub clan_id: Uuid,
-    /// True when a join only filed an application.
+    /// True when a join only filed an application, or a reroll vote is still open.
     pub pending: bool,
 }
 
@@ -652,6 +672,22 @@ async fn apply_action(
                 .await?;
             Ok((me.clan_id, false))
         }
+        ClanAction::Reroll { number, escalate } => {
+            let me = lock_own_clan(tx, player_id).await?;
+            require_active_owner(tx, me.clan_id).await?;
+            if me.role != "OWNER" {
+                return Err(ClanError::NotAllowed);
+            }
+            let open =
+                crate::clan_reroll::propose(tx, me.clan_id, player_id, *number, *escalate).await?;
+            Ok((me.clan_id, open))
+        }
+        ClanAction::Vote(accept) => {
+            let me = lock_own_clan(tx, player_id).await?;
+            require_active_owner(tx, me.clan_id).await?;
+            let open = crate::clan_reroll::vote(tx, me.clan_id, player_id, *accept).await?;
+            Ok((me.clan_id, open))
+        }
         ClanAction::Leave => {
             let me = lock_own_clan(tx, player_id).await?;
             if me.role == "OWNER" {
@@ -751,12 +787,9 @@ pub async fn commit_clan_request_v1(
 pub async fn load_clan(pool: &PgPool, discord_user_id: u64) -> Result<Option<ClanView>, ClanError> {
     let rows = sqlx::query(
         "SELECT c.tag, c.name, c.join_mode, c.progress_xp, p.discord_user_id, m.role, \
-                COALESCE((SELECT SUM((e.payload->'receipt'->>'amount')::BIGINT) FROM progression_events e \
-                   JOIN operations o ON o.id = e.operation_id \
-                  WHERE e.player_id = m.player_id AND e.event_kind = 'ACTIVITY_XP_GRANTED' \
-                    AND o.kind IN ('MANUAL_MINING', 'MANUAL_FISHING_CAST') AND o.state = 'COMMITTED' \
-                    AND o.committed_at >= GREATEST(m.joined_at, \
-                        date_trunc('week', now() AT TIME ZONE 'Asia/Bangkok') AT TIME ZONE 'Asia/Bangkok')), 0)::BIGINT \
+                (SELECT contribution FROM graphite_clan_contributions(c.id, \
+                    date_trunc('week', now() AT TIME ZONE 'Asia/Bangkok') AT TIME ZONE 'Asia/Bangkok') k \
+                  WHERE k.player_id = m.player_id) \
                     AS weekly_xp \
            FROM players me \
            JOIN clan_members mine ON mine.player_id = me.id \
