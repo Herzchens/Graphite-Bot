@@ -46,13 +46,15 @@ pub enum ClanError {
     NameTaken,
     #[error("creating a clan requires Account Level {CLAN_CREATE_MIN_ACCOUNT_LEVEL}")]
     LevelTooLow,
-    #[error("you need {required} {resource} to create a clan")]
+    #[error("you need {required} {resource} for that")]
     Insufficient {
         resource: &'static str,
         required: i64,
     },
     #[error("you left a clan recently; wait before joining or creating another")]
     Cooldown,
+    #[error("the clan was renamed recently; wait before renaming again")]
+    RenameCooldown,
     #[error("that clan is full")]
     Full,
     #[error("your role does not allow that")]
@@ -124,6 +126,10 @@ pub enum ClanAction {
     SetOfficer(u64, bool),
     Transfer(u64),
     SetMode(ClanJoinMode),
+    Rename {
+        tag: String,
+        name: String,
+    },
     Leave,
     Disband,
 }
@@ -340,6 +346,104 @@ fn valid_names(tag: &str, name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b' ')
 }
 
+/// PROPOSED rename values: the spec requires a fee, a cooldown and an old-name reservation.
+pub const CLAN_RENAME_MONEY: i64 = 100_000;
+const CLAN_RENAME_COOLDOWN_DAYS: i32 = 30;
+const CLAN_NAME_RESERVATION_DAYS: i32 = 30;
+
+/// Serializes every Tag/name claim, then rejects one held or reserved by another clan.
+async fn claim_names(
+    tx: &mut Transaction<'_, Postgres>,
+    clan_id: Uuid,
+    tag: &str,
+    name: &str,
+) -> Result<(), ClanError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('graphite.clan.names'))")
+        .execute(&mut **tx)
+        .await?;
+    let taken: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM clans WHERE id <> $1 AND disbanded_at IS NULL \
+                         AND (lower(tag) = lower($2) OR lower(name) = lower($3))) \
+             OR EXISTS(SELECT 1 FROM clan_name_reservations WHERE clan_id <> $1 \
+                         AND renamed_at > clock_timestamp() - make_interval(days => $4) \
+                         AND (lower(tag) = lower($2) OR lower(name) = lower($3)))",
+    )
+    .bind(clan_id)
+    .bind(tag)
+    .bind(name)
+    .bind(CLAN_NAME_RESERVATION_DAYS)
+    .fetch_one(&mut **tx)
+    .await?;
+    if taken {
+        Err(ClanError::NameTaken)
+    } else {
+        Ok(())
+    }
+}
+
+async fn rename(
+    tx: &mut Transaction<'_, Postgres>,
+    operation_id: Uuid,
+    player_id: Uuid,
+    tag: &str,
+    name: &str,
+) -> Result<Uuid, ClanError> {
+    if !valid_names(tag, name) {
+        return Err(ClanError::InvalidName);
+    }
+    // Lock order: balance, then clan.
+    let wallet = lock_new_wallet_spend_context(tx, operation_id, player_id)
+        .await?
+        .wallet;
+    let me = lock_own_clan(tx, player_id).await?;
+    if me.role != "OWNER" {
+        return Err(ClanError::NotAllowed);
+    }
+    let cooling: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM clan_name_reservations WHERE clan_id = $1 \
+            AND renamed_at > clock_timestamp() - make_interval(days => $2))",
+    )
+    .bind(me.clan_id)
+    .bind(CLAN_RENAME_COOLDOWN_DAYS)
+    .fetch_one(&mut **tx)
+    .await?;
+    if cooling {
+        return Err(ClanError::RenameCooldown);
+    }
+    claim_names(tx, me.clan_id, tag, name).await?;
+    if wallet < CLAN_RENAME_MONEY {
+        return Err(ClanError::Insufficient {
+            resource: "Money",
+            required: CLAN_RENAME_MONEY,
+        });
+    }
+    sqlx::query(
+        "INSERT INTO clan_name_reservations (clan_id, tag, name) \
+         SELECT id, tag, name FROM clans WHERE id = $1",
+    )
+    .bind(me.clan_id)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query("UPDATE clans SET tag = $2, name = $3 WHERE id = $1")
+        .bind(me.clan_id)
+        .bind(tag)
+        .bind(name)
+        .execute(&mut **tx)
+        .await?;
+    apply_wallet_spend(
+        tx,
+        &WalletSpendRequest {
+            operation_id,
+            player_id,
+            amount: CLAN_RENAME_MONEY,
+            source: "CLAN_RENAME".to_owned(),
+            provenance: json!({"clan_id": me.clan_id}),
+        },
+    )
+    .await?;
+    Ok(me.clan_id)
+}
+
 async fn create(
     tx: &mut Transaction<'_, Postgres>,
     operation_id: Uuid,
@@ -382,6 +486,7 @@ async fn create(
         });
     }
     let clan_id = OperationId::new().as_uuid();
+    claim_names(tx, clan_id, tag, name).await?;
     let inserted =
         sqlx::query("INSERT INTO clans (id, tag, name) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
             .bind(clan_id)
@@ -521,6 +626,9 @@ async fn apply_action(
                 }
             }
             Ok((me.clan_id, false))
+        }
+        ClanAction::Rename { tag, name } => {
+            Ok((rename(tx, operation_id, player_id, tag, name).await?, false))
         }
         ClanAction::SetMode(mode) => {
             let me = lock_own_clan(tx, player_id).await?;

@@ -226,6 +226,55 @@ async fn finished_weeks_settle_once_with_progress_and_rewards() {
     );
 }
 
+#[tokio::test]
+async fn rename_charges_the_owner_and_reserves_the_old_names() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (owner, owner_id) = register(&store).await;
+    let (rival, rival_id) = register(&store).await;
+    for player in [owner_id, rival_id] {
+        sqlx::query(
+            "UPDATE player_progression SET account_xp = $1, activity_xp_points = 30000 WHERE player_id = $2",
+        )
+        .bind(graphite_progression::account_total_xp_for_level(50).unwrap())
+        .bind(player)
+        .execute(store.pool())
+        .await
+        .unwrap();
+        sqlx::query("UPDATE player_balances SET wallet = 600000 WHERE player_id = $1")
+            .bind(player)
+            .execute(store.pool())
+            .await
+            .unwrap();
+    }
+    let suffix = Uuid::now_v7().simple().to_string()[28..].to_owned();
+    let old = (
+        format!("O{suffix}"),
+        format!("Old {}", Uuid::now_v7().simple()),
+    );
+    let old = (old.0, old.1[..24].to_owned());
+    let new = (format!("N{suffix}"), format!("New {}", &old.1[4..]));
+    let create = |(tag, name): (String, String)| ClanAction::Create { tag, name };
+    let rename = |(tag, name): (String, String)| ClanAction::Rename { tag, name };
+    act(&store, owner, create(old.clone())).await.unwrap();
+    act(&store, owner, rename(new.clone())).await.unwrap();
+    let wallet: i64 = sqlx::query_scalar("SELECT wallet FROM player_balances WHERE player_id = $1")
+        .bind(owner_id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(wallet, 0);
+    assert!(matches!(
+        act(&store, owner, rename(old.clone())).await,
+        Err(ClanError::RenameCooldown)
+    ));
+    assert!(matches!(
+        act(&store, rival, create(old)).await,
+        Err(ClanError::NameTaken)
+    ));
+}
+
 async fn act(store: &PgStore, who: u64, action: ClanAction) -> Result<ClanReceiptV1, ClanError> {
     commit_clan_request_v1(store.pool().begin().await.unwrap(), who, &key(), &action).await
 }
