@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+graphite-content = { path = "../graphite-content" }
 blake3.workspace = true
 chrono.workspace = true
 graphite-core = { path = "../graphite-core" }

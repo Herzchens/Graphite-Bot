@@ -93,6 +93,7 @@ mod market;
 mod master_enchant;
 mod math_rush;
 mod mending;
+mod minigame_envelope;
 mod mining_aexp;
 mod mining_capability;
 mod mining_death;
@@ -123,6 +124,7 @@ mod shop_buy;
 mod slot_orb;
 mod slot_orb_attempt;
 mod slot_orb_resolver;
+mod wordle_solo;
 pub use slot_orb_attempt::{
     SlotOrbAttemptError, SlotOrbAttemptReceiptV1, commit_slot_orb_attempt_request_v1,
 };
@@ -595,6 +597,7 @@ pub use mending::{
     MendingNewAexpSettlement, MendingPolicyError, MendingPreview, preview_mending,
     resolve_mending_from_new_aexp,
 };
+pub use minigame_envelope::{EnvelopeError, MinigameRewardV1};
 pub use mining_aexp::manual_mining_base_aexp;
 pub use mining_capability::{
     MiningCapabilityClass, MiningCapabilityError, mining_pickaxe_allows_resource,
@@ -796,4 +799,7 @@ pub use upgrade_outcome::{
 pub use upgrade_state_writer::{
     AppliedUpgradeLevelTransition, ResolvedUpgradeLevelTransition, UpgradeLevelStateWriterError,
     write_resolved_upgrade_level_transition_to_owned_ordinary_equipment,
+};
+pub use wordle_solo::{
+    WordleError, WordleInput, WordleReceiptV1, WordleStatus, commit_wordle_request_v1,
 };
