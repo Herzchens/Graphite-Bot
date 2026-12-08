@@ -156,6 +156,8 @@ pub enum AutomationError {
     Rng(#[from] graphite_core::RngError),
     #[error("fish delivery failed: {0}")]
     FishDelivery(String),
+    #[error("the Enchant Book could not be delivered: {0}")]
+    BookDelivery(String),
     #[error("the machine has no tool installed")]
     NoTool,
     #[error("that machine is already unlocked")]

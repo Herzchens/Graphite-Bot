@@ -1,7 +1,7 @@
 //! Auto Fisher trips (Spec §43).
 //!
 //! PROPOSED, fail-closed scope: only +0 ordinary Rods with any Rod enchant; over-capability fish are
-//! lost (so Sharp Hook has nothing to act on) and Enchant Book treasure yields nothing. Radar applies its junk and treasure weights; the size-tail bias is not
+//! lost (so Sharp Hook has nothing to act on). Radar applies its junk and treasure weights; the size-tail bias is not
 //! applied. Active Rare, Quality and Sturdy Bait are used up from the Item Bag, one per cast up to
 //! Bait Storage; School and Treasure Bait apply too. Strength widens the
 //! capability limit; the line-break hazard never applies because over-capability fish are lost.
@@ -22,21 +22,23 @@ use serde_json::json;
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
+use crate::fishing_book_delivery::deliver_direct_book;
 use crate::request_operation::{
     RequestResolution, child_operation, close_child_operation, finalize_request_operation,
     lock_request_operation,
 };
 use crate::{
     AutomationError, AutomationTrack, CanonicalEnchant, EquippedFishingRodKind, FishingArea,
-    FishingCatchBranch, FishingFishInstanceDeliveryRequestV1, FishingNonFishRollError,
-    FishingResolvedNonFishOutcomeV1, ManualFishingAexpOutcome, ManualFishingRngContext,
-    ManualFishingUnmodifiedCapabilityPreviewV1, MinerTripReceiptV1, bait_rack_capacity_policy,
-    bridge_canonical_fish_weight_v1, deliver_fishing_fish_instance_v1, fishing_payload_policy,
-    fishing_species_policy, manual_fishing_base_fish_cast_aexp, manual_fishing_base_outcome_aexp,
-    manual_fishing_base_treasure_cast_aexp, manual_fishing_leveled_branch_weights_v2,
-    preview_manual_composed_fish_capability_v1, preview_manual_fishing_fish_candidate_v2,
-    resolve_manual_fishing_multicatch_count_v1, resolve_manual_fishing_non_fish_outcome_v1,
-    resolve_manual_fishing_school_bait_quantity_v1,
+    FishingCatchBranch, FishingDirectBookCandidateV1, FishingFishInstanceDeliveryRequestV1,
+    FishingNonFishRollError, FishingResolvedNonFishOutcomeV1, ManualFishingAexpOutcome,
+    ManualFishingRngContext, ManualFishingUnmodifiedCapabilityPreviewV1, MinerTripReceiptV1,
+    bait_rack_capacity_policy, bridge_canonical_fish_weight_v1, deliver_fishing_fish_instance_v1,
+    fishing_payload_policy, fishing_species_policy, manual_fishing_base_fish_cast_aexp,
+    manual_fishing_base_outcome_aexp, manual_fishing_base_treasure_cast_aexp,
+    manual_fishing_leveled_branch_weights_v2, preview_manual_composed_fish_capability_v1,
+    preview_manual_fishing_fish_candidate_v2, resolve_manual_fishing_direct_book_candidate_v1,
+    resolve_manual_fishing_multi_treasure_count_v1, resolve_manual_fishing_multicatch_count_v1,
+    resolve_manual_fishing_non_fish_outcome_v1, resolve_manual_fishing_school_bait_quantity_v1,
 };
 
 const CAST_MILLIS: i64 = 30_000;
@@ -198,6 +200,7 @@ pub(crate) async fn start_fisher(
     let (mut casts, mut grams, mut manual_aexp, mut wear) = (0_i64, 0_i64, 0_i64, 0_i64);
     let mut fish = Vec::<FishingFishInstanceDeliveryRequestV1>::new();
     let mut items = std::collections::BTreeMap::<&str, i64>::new();
+    let mut books = Vec::<FishingDirectBookCandidateV1>::new();
     while casts < max_casts
         && wear < durability
         && grams < capacity_grams
@@ -249,7 +252,24 @@ pub(crate) async fn start_fisher(
                 match resolve_manual_fishing_non_fish_outcome_v1(rng, kind, multi_treasure) {
                     Ok(FishingResolvedNonFishOutcomeV1::Junk { payload }) => vec![payload],
                     Ok(FishingResolvedNonFishOutcomeV1::Treasure { payloads, .. }) => payloads,
-                    Err(FishingNonFishRollError::EnchantBookRequiresDedicatedResolver) => continue,
+                    Err(FishingNonFishRollError::EnchantBookRequiresDedicatedResolver) => {
+                        let count = match multi_treasure {
+                            Some(level) => {
+                                resolve_manual_fishing_multi_treasure_count_v1(rng, level)
+                                    .map_err(|_| AutomationError::UnsupportedTool)?
+                            }
+                            None => 1,
+                        };
+                        for treasure_slot in 0..count {
+                            books.push(
+                                resolve_manual_fishing_direct_book_candidate_v1(rng, treasure_slot)
+                                    .map_err(|_| AutomationError::InvalidStoredState)?,
+                            );
+                        }
+                        manual_aexp += manual_fishing_base_treasure_cast_aexp(count)
+                            .map_err(|_| AutomationError::InvalidStoredState)?;
+                        continue;
+                    }
                     Err(_) => return Err(AutomationError::InvalidStoredState),
                 };
             // Several treasures share the manual per-cast AEXP cap.
@@ -379,10 +399,12 @@ pub(crate) async fn start_fisher(
     )
     .await?;
     sqlx::query(
-        "UPDATE automation_trips SET items = $2 WHERE player_id = $1 AND machine = 'FISHER'",
+        "UPDATE automation_trips SET items = $2, books = $3 \
+          WHERE player_id = $1 AND machine = 'FISHER'",
     )
     .bind(player_id)
     .bind(json!(items))
+    .bind(json!(books))
     .execute(&mut **tx)
     .await?;
     Ok(MinerTripReceiptV1 {
@@ -482,15 +504,15 @@ pub async fn commit_fisher_collect_v1(
         } => (operation_id, player_id),
     };
     lock_activity_xp_settlement_context(&mut tx, operation_id, player_id).await?;
-    let trip: Option<(serde_json::Value, i64, i64, serde_json::Value)> = sqlx::query_as(
+    let trip: Option<(serde_json::Value, i64, i64, serde_json::Value, serde_json::Value)> = sqlx::query_as(
         "SELECT drops, activity_xp, \
-                GREATEST(0, CEIL(EXTRACT(EPOCH FROM (ends_at - clock_timestamp()))))::BIGINT, items \
+                GREATEST(0, CEIL(EXTRACT(EPOCH FROM (ends_at - clock_timestamp()))))::BIGINT, items, books \
            FROM automation_trips WHERE player_id = $1 AND machine = 'FISHER' FOR UPDATE",
     )
     .bind(player_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let (stored, activity_xp, wait, items) = trip.ok_or(AutomationError::NoTrip)?;
+    let (stored, activity_xp, wait, items, books) = trip.ok_or(AutomationError::NoTrip)?;
     if wait > 0 {
         return Err(AutomationError::StillRunning(wait));
     }
@@ -540,6 +562,15 @@ pub async fn commit_fisher_collect_v1(
         )
         .await?;
     }
+    let books: Vec<FishingDirectBookCandidateV1> = serde_json::from_value(books)?;
+    for (index, candidate) in books.into_iter().enumerate() {
+        let key = format!("automation:{operation_id}:book:{index}");
+        let child = child_operation(&mut tx, player_id, "AUTOMATION_BOOK", &key).await?;
+        deliver_direct_book(&mut tx, child, player_id, candidate, "AUTOMATION")
+            .await
+            .map_err(|error| AutomationError::BookDelivery(error.to_string()))?;
+        close_child_operation(&mut tx, child, player_id, "automation.book_delivered").await?;
+    }
     if activity_xp > 0 {
         apply_activity_xp_mutation(
             &mut tx,
@@ -558,7 +589,7 @@ pub async fn commit_fisher_collect_v1(
     let statement = if fish.is_empty() {
         "DELETE FROM automation_trips WHERE player_id = $1 AND machine = 'FISHER' AND $2::JSONB IS NOT NULL"
     } else {
-        "UPDATE automation_trips SET drops = $2, activity_xp = 0, items = '{}'::jsonb WHERE player_id = $1 AND machine = 'FISHER'"
+        "UPDATE automation_trips SET drops = $2, activity_xp = 0, items = '{}'::jsonb, books = '[]'::jsonb WHERE player_id = $1 AND machine = 'FISHER'"
     };
     sqlx::query(statement)
         .bind(player_id)
