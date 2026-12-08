@@ -277,6 +277,25 @@ async fn auto_fisher_stores_fish_and_delivers_them_once() {
         .await
         .unwrap();
     tx.commit().await.unwrap();
+    // Ten activated Rare Bait: the 40-cast trip uses all ten.
+    sqlx::query(
+        "INSERT INTO item_stacks (player_id, definition_key, definition_version, location, quantity) \
+         VALUES ($1, 'fishing.bait.rare', 1, 'ITEM_BAG', 10)",
+    )
+
+    .bind(player)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO player_active_fishing_baits (player_id, bait_kind, definition_key, \
+         definition_version, activated_by_operation_id) \
+         SELECT $1, 'RARE', 'fishing.bait.rare', 1, id FROM operations WHERE player_id = $1 LIMIT 1",
+    )
+    .bind(player)
+    .execute(store.pool())
+    .await
+    .unwrap();
     let (left, right) = issue_miner_challenge(store.pool(), discord, 0)
         .await
         .unwrap();
@@ -292,6 +311,15 @@ async fn auto_fisher_stores_fish_and_delivers_them_once() {
     .unwrap();
     // Forty durability is forty casts of 30 seconds.
     assert_eq!((trip.cycles, trip.runtime_seconds), (40, 1_200));
+    let bait: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(quantity), 0)::BIGINT FROM item_stacks \
+          WHERE player_id = $1 AND definition_key = 'fishing.bait.rare'",
+    )
+    .bind(player)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(bait, 0);
     sqlx::query(
         "UPDATE automation_trips SET ends_at = now() - interval '1 second' WHERE player_id = $1",
     )

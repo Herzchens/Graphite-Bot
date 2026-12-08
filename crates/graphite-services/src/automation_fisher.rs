@@ -1,13 +1,16 @@
 //! Auto Fisher trips (Spec §43).
 //!
 //! PROPOSED, fail-closed scope: only +0 ordinary Rods with at most Lure and Unbreaking; over-capability fish are
-//! lost and Enchant Book treasure yields nothing. Radar applies its junk and treasure weights; bait and the size-tail bias are not applied. Strength widens the
+//! lost and Enchant Book treasure yields nothing. Radar applies its junk and treasure weights; the size-tail bias is not
+//! applied. Active Rare, Quality and Sturdy Bait are used up from the Item Bag, one per cast up to
+//! Bait Storage; School and Treasure Bait are left untouched. Strength widens the
 //! capability limit; the line-break hazard never applies because over-capability fish are lost.
 //! AEXP is 45% of manual play at three casts per 30 s, i.e. 27/20 of the manual fish value.
 
 use graphite_core::{DomainRng, OperationId, RootSeed};
 use graphite_items::{
-    StackDeliveryMutationRequest, apply_stack_delivery_mutation, catch_bag_capacity_grams,
+    StackConsumptionMutationRequest, StackDeliveryMutationRequest,
+    apply_stack_consumption_mutation, apply_stack_delivery_mutation, catch_bag_capacity_grams,
     catch_bag_used_grams,
 };
 use graphite_progression::{
@@ -152,6 +155,20 @@ pub(crate) async fn start_fisher(
             .map_err(|_| AutomationError::InvalidStoredState)?,
     );
     let operation = OperationId::from_uuid(operation_id);
+    // `(key, units this trip may use)` for each supported active bait.
+    let storage = 120 + 12 * level(AutomationTrack::BaitStorage);
+    let baits: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT a.definition_key, LEAST(COALESCE(SUM(s.quantity), 0), $2)::BIGINT \
+           FROM player_active_fishing_baits a \
+           LEFT JOIN item_stacks s ON s.player_id = a.player_id \
+            AND s.definition_key = a.definition_key AND s.location = 'ITEM_BAG' \
+          WHERE a.player_id = $1 AND a.bait_kind IN ('QUALITY', 'RARE', 'STURDY') \
+          GROUP BY a.definition_key ORDER BY a.definition_key",
+    )
+    .bind(player_id)
+    .bind(storage)
+    .fetch_all(&mut **tx)
+    .await?;
     let (mut casts, mut grams, mut manual_aexp, mut wear) = (0_i64, 0_i64, 0_i64, 0_i64);
     let mut fish = Vec::<FishingFishInstanceDeliveryRequestV1>::new();
     let mut items = std::collections::BTreeMap::<&str, i64>::new();
@@ -167,6 +184,14 @@ pub(crate) async fn start_fisher(
         if DomainRng::derive(root, operation, &domain).sample_uniform_below(50)? >= unbreaking {
             wear += 1;
         }
+        let baited = |key: &str| {
+            baits
+                .iter()
+                .any(|(active, units)| active == key && casts < *units)
+        };
+        let rare = baited("fishing.bait.rare");
+        let quality = baited("fishing.bait.quality");
+        let sturdy = baited("fishing.bait.sturdy");
         casts += 1;
         // Each cast gets its own deterministic Fishing RNG identity.
         let mut hasher = blake3::Hasher::new();
@@ -200,15 +225,16 @@ pub(crate) async fn start_fisher(
             manual_aexp += manual_fishing_base_outcome_aexp(outcome_aexp).unwrap_or(0);
             continue;
         }
-        let candidate =
-            preview_manual_fishing_fish_candidate_v2(rng, area, 0, None, false, false, None, false)
-                .map_err(|_| AutomationError::InvalidStoredState)?;
+        let candidate = preview_manual_fishing_fish_candidate_v2(
+            rng, area, 0, None, rare, quality, None, false,
+        )
+        .map_err(|_| AutomationError::InvalidStoredState)?;
         let capability = preview_manual_composed_fish_capability_v1(
             area,
             EquippedFishingRodKind::Ordinary { tier },
             &[candidate.numeric],
             None,
-            false,
+            sturdy,
             None,
         )
         .map_err(|_| AutomationError::UnsupportedTool)?;
@@ -237,6 +263,27 @@ pub(crate) async fn start_fisher(
     .bind(wear)
     .execute(&mut **tx)
     .await?;
+    for (key, units) in &baits {
+        let used = casts.min(*units);
+        if used == 0 {
+            continue;
+        }
+        apply_stack_consumption_mutation(
+            tx,
+            &StackConsumptionMutationRequest {
+                operation_id,
+                player_id,
+                mutation_key: format!("automation:bait:{key}"),
+                definition_key: key.clone(),
+                definition_version: 1,
+                quantity: used,
+                source: "AUTO_FISHER".to_owned(),
+                provenance: json!({"activity": "FISHING", "mode": "AUTOMATION"}),
+            },
+        )
+        .await
+        .map_err(AutomationError::Consume)?;
+    }
     let coal_used = (casts * cast_millis + millis_per_coal - 1) / millis_per_coal;
     sqlx::query(
         "UPDATE automation_machines SET fuel_coal = fuel_coal - $2 \
