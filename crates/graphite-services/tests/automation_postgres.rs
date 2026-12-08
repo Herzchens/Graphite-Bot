@@ -1,7 +1,7 @@
 use graphite_services::{
     AutomationError, AutomationPurchase, AutomationTrack, Machine,
-    commit_automation_fuel_request_v1, commit_automation_purchase_v1, commit_shop_buy_request_v1,
-    load_machine,
+    commit_automation_fuel_request_v1, commit_automation_purchase_v1,
+    commit_automation_tool_request_v1, commit_shop_buy_request_v1, load_machine,
 };
 use graphite_store::{PgStore, TosDocument};
 use uuid::Uuid;
@@ -113,6 +113,52 @@ async fn unlock_and_upgrade_spend_activity_xp_once_at_the_confirmed_price() {
     .await
     .unwrap();
     assert_eq!(bag, 10);
+
+    let pickaxe = Uuid::now_v7();
+    let mut tx = begin().await;
+    sqlx::query(
+        "INSERT INTO item_instances (id, definition_key, definition_version, owner_player_id, \
+         created_by_operation_id, location, current_durability, max_durability) \
+         SELECT $1, d.key, d.version, $2, (SELECT id FROM operations WHERE player_id = $2 LIMIT 1), \
+                'TOOL_LOCKER', 10, 10 \
+           FROM item_definition_versions d WHERE d.key = 'equipment.pickaxe.iron' AND d.version = 1",
+    )
+    .bind(pickaxe)
+    .bind(player)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO item_instance_equipment_structural_state (item_instance_id, \
+         creation_roll_numerator, creation_roll_denominator, upgrade_level, \
+         normal_enchant_slot_capacity, special_enchant_slot_capacity) VALUES ($1, 1, 2, 0, 4, 3)",
+    )
+    .bind(pickaxe)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let location = || async {
+        sqlx::query_scalar::<_, String>("SELECT location FROM item_instances WHERE id = $1")
+            .bind(pickaxe)
+            .fetch_one(store.pool())
+            .await
+            .unwrap()
+    };
+    commit_automation_tool_request_v1(begin().await, discord, &key(), miner, Some(pickaxe))
+        .await
+        .unwrap();
+    assert_eq!(location().await, "AUTOMATION_SLOT");
+    // Already installed, so it is no longer available from the Tool Locker.
+    assert!(matches!(
+        commit_automation_tool_request_v1(begin().await, discord, &key(), miner, Some(pickaxe))
+            .await,
+        Err(AutomationError::ToolUnavailable("Pickaxe"))
+    ));
+    commit_automation_tool_request_v1(begin().await, discord, &key(), miner, None)
+        .await
+        .unwrap();
+    assert_eq!(location().await, "TOOL_LOCKER");
     assert!(view.levels.contains(&(AutomationTrack::Drill, 0)));
     // The same confirmation no longer matches: the next three levels cost more.
     assert!(matches!(

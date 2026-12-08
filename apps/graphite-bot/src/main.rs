@@ -145,6 +145,8 @@ enum AutomationRequest {
     Status,
     /// Positive loads Coal, negative takes it back.
     Fuel(i64),
+    /// `None` removes the installed tool.
+    Tool(Option<uuid::Uuid>),
     /// `confirm` is the exact previewed AEXP price; `None` previews.
     Buy {
         purchase: AutomationPurchase,
@@ -925,6 +927,30 @@ impl App {
         let CommandPayload::Automation(Some(request)) = payload else {
             return Reply::private(AUTOMATION_USAGE);
         };
+        if let AutomationRequest::Tool(item_id) = request {
+            let tx = match self.store.pool().begin().await {
+                Ok(tx) => tx,
+                Err(error) => {
+                    error!(%error, "failed to begin the automation tool transaction");
+                    return Reply::private("Automation is unavailable right now.");
+                }
+            };
+            return match graphite_services::commit_automation_tool_request_v1(
+                tx,
+                discord_user_id,
+                &external_request_key,
+                machine,
+                item_id,
+            )
+            .await
+            {
+                Ok(receipt) => Reply::private(match receipt.installed {
+                    Some(id) => format!("Installed `{id}`."),
+                    None => "Tool returned to the Tool Locker.".to_owned(),
+                }),
+                Err(error) => Reply::private(format!("Tool change failed: {error}")),
+            };
+        }
         if let AutomationRequest::Fuel(delta) = request {
             let tx = match self.store.pool().begin().await {
                 Ok(tx) => tx,
@@ -2218,6 +2244,10 @@ fn parse_automation_request(args: &str) -> Option<AutomationRequest> {
                 -count.parse::<i64>().ok().filter(|count| *count > 0)?,
             ));
         }
+        ["tool", "remove"] if confirm.is_none() => return Some(AutomationRequest::Tool(None)),
+        ["tool", item] if confirm.is_none() => {
+            return Some(AutomationRequest::Tool(Some(item.parse().ok()?)));
+        }
         ["unlock"] => AutomationPurchase::Unlock,
         ["up" | "upgrade", name, rest @ ..] => {
             let track = Machine::Miner
@@ -2257,6 +2287,9 @@ fn render_machine(machine: Machine, view: &graphite_services::MachineView) -> St
         view.fuel_coal,
         graphite_services::AUTOMATION_HOPPER_CAPACITY
     );
+    if let Some(tool) = view.tool_item_id {
+        content.push_str(&format!("\nTool: `{tool}`"));
+    }
     for (track, level) in &view.levels {
         let next = track
             .level_cost(level + 1)
@@ -2589,8 +2622,14 @@ fn automation_command(name: &str, description: &str, machine: Machine) -> Create
                 .add_string_choice("Unlock", "unlock")
                 .add_string_choice("Upgrade", "upgrade")
                 .add_string_choice("Load Coal", "fuel")
-                .add_string_choice("Take Coal", "take"),
+                .add_string_choice("Take Coal", "take")
+                .add_string_choice("Install or remove tool", "tool"),
         )
+        .add_option(CreateCommandOption::new(
+            CommandOptionType::String,
+            "item",
+            "Tool id to install; empty removes",
+        ))
         .add_option(upgrade)
         .add_option(
             CreateCommandOption::new(
@@ -2930,11 +2969,13 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
         CommandId::AutoMiner | CommandId::AutoFisher => {
             let mut action = "status".to_owned();
             let mut upgrade = String::new();
+            let mut item = "remove".to_owned();
             let (mut levels, mut confirm) = (None, None);
             for option in options {
                 match (option.name.as_str(), &option.value) {
                     ("action", CommandDataOptionValue::String(value)) => action.clone_from(value),
                     ("trait", CommandDataOptionValue::String(value)) => upgrade.clone_from(value),
+                    ("item", CommandDataOptionValue::String(value)) => item.clone_from(value),
                     ("levels", CommandDataOptionValue::Integer(value)) => levels = Some(*value),
                     ("confirm", CommandDataOptionValue::Integer(value)) => confirm = Some(*value),
                     _ => {}
@@ -2942,6 +2983,7 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
             }
             let confirm = confirm.map_or_else(String::new, |price| format!("confirm {price}"));
             let args = match action.as_str() {
+                "tool" => format!("tool {item}"),
                 "fuel" | "take" => format!("{action} {}", levels.unwrap_or(0)),
                 "unlock" => format!("unlock {confirm}"),
                 "upgrade" => format!(
