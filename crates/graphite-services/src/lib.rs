@@ -85,6 +85,7 @@ mod fishing_weight_bridge;
 mod forge;
 mod forge_jobs;
 mod grinding;
+mod hangman_solo;
 mod integrity_policy;
 mod manual_action_cooldown;
 mod manual_mining;
@@ -557,6 +558,10 @@ pub use grinding::{
     GRINDING_MAX_LEVEL, GRINDING_MAX_REDUCTION_BPS, GRINDING_REDUCTION_BPS_PER_LEVEL,
     GrindingPolicyError, GrindingRepairModifier, REPAIR_TIME_REDUCTION_BUCKET_CAP_BPS,
     grinding_repair_modifier,
+};
+pub use hangman_solo::{
+    HangmanDifficulty, HangmanError, HangmanInput, HangmanReceiptV1, HangmanStatus,
+    commit_hangman_request_v1,
 };
 pub use integrity_policy::{
     ChallengeBinding, ChallengeError, DetectorStage, EnforcementError, EnforcementLevel,

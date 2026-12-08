@@ -3946,3 +3946,7 @@ Evidence: spec sections 93.7 and 93.16 fix the 60 s run, 2 s skip delay, 0.4 s a
 ## Wordle Solo (PROPOSED)
 
 Evidence: spec section 93.12 fixes five letters, six guesses, free invalid or repeated guesses, the reward table, the 90 s start cooldown and 10 min inactivity expiry; section 93.9 the 0.75 s guess floor and 30 s cross-game start guard. PROPOSED: secrets are drawn uniformly from the five-letter entries of the bundled common list (it includes plurals and some obscure words); an abandoned board is closed by the next Wordle input. Hard Mode, Daily, Co-op and Race are not implemented. Not smoke-tested on real Discord.
+
+## Hangman Solo (PROPOSED)
+
+Evidence: spec section 93.13 fixes six mistakes, the difficulty anchors, mistake-quality factors rounded to 50, the 75 s start cooldown and 5 min hard expiry. PROPOSED: one uncategorised pool of common words with difficulty by length (Easy 9-12, Normal 6-8, Hard 4-5); an abandoned board is closed by the next Hangman input. Categories, phrases, gallows art, Daily, Co-op and Race are not implemented. Not smoke-tested on real Discord.

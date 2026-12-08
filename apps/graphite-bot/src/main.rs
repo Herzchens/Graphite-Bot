@@ -1580,6 +1580,15 @@ impl App {
             .await
             .map(|receipt| render_wordle(&receipt))
             .map_err(|error| format!("Wordle: {error}")),
+            MinigameRequest::Hangman(input) => graphite_services::commit_hangman_request_v1(
+                tx,
+                discord_user_id,
+                &external_request_key,
+                input,
+            )
+            .await
+            .map(|receipt| render_hangman(&receipt))
+            .map_err(|error| format!("Hangman: {error}")),
         };
         match outcome {
             Ok(text) => Reply::public(text),
@@ -2713,17 +2722,36 @@ fn quest_objective(template: &str) -> &str {
     }
 }
 
-const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. No AI, solver or macro in rewarded games.";
+const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. No AI, solver or macro in rewarded games.";
 
 #[derive(Clone, Debug)]
 enum MinigameRequest {
     Math(graphite_services::MathRushInput),
     Wordle(graphite_services::WordleInput),
+    Hangman(graphite_services::HangmanInput),
 }
 
 fn parse_minigame(args: &str) -> Option<MinigameRequest> {
-    use graphite_services::{MathRushInput, WordleInput};
+    use graphite_services::{HangmanDifficulty, HangmanInput, MathRushInput, WordleInput};
     let text = args.trim().to_ascii_lowercase();
+    let start = |difficulty| Some(MinigameRequest::Hangman(HangmanInput::Start(difficulty)));
+    match text.as_str() {
+        "hangman" => return start(HangmanDifficulty::Normal),
+        "hangman easy" => return start(HangmanDifficulty::Easy),
+        "hangman hard" => return start(HangmanDifficulty::Hard),
+        _ => {}
+    }
+    if let Some(answer) = text.strip_prefix("solve ") {
+        return Some(MinigameRequest::Hangman(HangmanInput::Answer(
+            answer.trim().to_owned(),
+        )));
+    }
+    let mut chars = text.chars();
+    if let (Some(letter), None) = (chars.next(), chars.next())
+        && letter.is_ascii_lowercase()
+    {
+        return Some(MinigameRequest::Hangman(HangmanInput::Letter(letter)));
+    }
     Some(match text.as_str() {
         "math" => MinigameRequest::Math(MathRushInput::Start),
         "skip" => MinigameRequest::Math(MathRushInput::Skip),
@@ -2768,6 +2796,27 @@ fn render_wordle(receipt: &graphite_services::WordleReceiptV1) -> String {
         WordleStatus::Expired => format!("That board expired; the word was `{secret}`."),
     });
     lines.join("\n")
+}
+
+fn render_hangman(receipt: &graphite_services::HangmanReceiptV1) -> String {
+    use graphite_services::HangmanStatus;
+    let spaced: Vec<String> = receipt.shown.chars().map(String::from).collect();
+    let secret = receipt.secret.as_deref().unwrap_or_default();
+    let status = match receipt.status {
+        HangmanStatus::Active => format!(
+            "Mistakes {}/6. Tried: {}",
+            receipt.mistakes, receipt.letters
+        ),
+        HangmanStatus::Solved => receipt.reward.map_or_else(String::new, |reward| {
+            format!(
+                "Solved! {} Money, {} Activity EXP, {} Account XP.",
+                reward.money, reward.activity_xp, reward.account_xp
+            )
+        }),
+        HangmanStatus::Failed => format!("Six mistakes; the word was `{secret}`."),
+        HangmanStatus::Expired => format!("That board expired; the word was `{secret}`."),
+    };
+    format!("`{}`\n{status}", spaced.join(" "))
 }
 
 fn render_math_rush(receipt: &graphite_services::MathRushReceiptV1) -> String {
@@ -3860,11 +3909,11 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                     .add_string_choice("Show me", "show"),
             ),
         CreateCommand::new("minigame")
-            .description("Math Rush and Wordle")
+            .description("Math Rush, Wordle and Hangman")
             .add_option(CreateCommandOption::new(
                 CommandOptionType::String,
                 "input",
-                "math, wordle, a number, a word or skip",
+                "math, wordle, hangman, a guess or skip",
             )),
         CreateCommand::new("quests")
             .description("View, claim or reroll your Daily and Weekly quests")

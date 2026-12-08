@@ -12,13 +12,14 @@ use sqlx::{Postgres, Row, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::minigame_envelope::{EnvelopeError, pay_minigame_reward};
+use crate::minigame_envelope::{
+    EnvelopeError, SoloGame, pay_minigame_reward, solo_game_live, solo_start_wait,
+};
 use crate::request_operation::{
     RequestOperationError, RequestResolution, finalize_request_operation, lock_request_operation,
 };
 
 const RUN_SECONDS: i32 = 60;
-const START_COOLDOWN_SECONDS: i64 = 90;
 const ANSWER_FLOOR_MILLIS: i32 = 400;
 const SKIP_DELAY_MILLIS: i32 = 2_000;
 
@@ -64,7 +65,7 @@ pub enum MathRushError {
     TooFast,
     #[error("invalid stored Math Rush state")]
     InvalidStoredState,
-    #[error("finish your Wordle board first")]
+    #[error("finish your other game first")]
     OtherGameLive,
     #[error(transparent)]
     Reward(#[from] EnvelopeError),
@@ -197,26 +198,10 @@ pub async fn commit_math_rush_request_v1(
     match (input, live) {
         (MathRushInput::Start, Some(_)) => return Err(MathRushError::RunLive),
         (MathRushInput::Start, None) => {
-            let busy: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM minigame_wordle_runs \
-                  WHERE player_id = $1 AND expires_at > clock_timestamp())",
-            )
-            .bind(player_id)
-            .fetch_one(&mut *tx)
-            .await?;
-            if busy {
+            if solo_game_live(&mut tx, player_id).await? {
                 return Err(MathRushError::OtherGameLive);
             }
-            let wait: i64 = sqlx::query_scalar(
-                "SELECT GREATEST(0, \
-                        COALESCE(CEIL($2 - EXTRACT(EPOCH FROM (clock_timestamp() - paid_start_at))), 0), \
-                        COALESCE(CEIL(30 - EXTRACT(EPOCH FROM (clock_timestamp() - wordle_start_at))), 0) \
-                    )::BIGINT FROM minigame_budgets WHERE player_id = $1",
-            )
-            .bind(player_id)
-            .bind(START_COOLDOWN_SECONDS)
-            .fetch_one(&mut *tx)
-            .await?;
+            let wait = solo_start_wait(&mut tx, player_id, SoloGame::Math).await?;
             // A just-settled result must not be rolled back by a cooldown refusal.
             if wait > 0 && receipt.finished.is_none() {
                 return Err(MathRushError::Cooldown(wait));
