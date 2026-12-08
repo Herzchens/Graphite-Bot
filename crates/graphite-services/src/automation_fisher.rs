@@ -2,7 +2,8 @@
 //!
 //! PROPOSED, fail-closed scope: only unenchanted +0 ordinary Rods; only landed fish within Rod
 //! capability pay out, so junk and treasure casts yield nothing and over-capability fish are lost.
-//! Radar applies only its junk reduction; Strength, bait and the size-tail bias are not applied.
+//! Radar applies only its junk reduction; bait and the size-tail bias are not applied. Strength widens the
+//! capability limit; the line-break hazard never applies because over-capability fish are lost.
 //! AEXP is 45% of manual play at three casts per 30 s, i.e. 27/20 of the manual fish value.
 
 use graphite_core::{DomainRng, OperationId, RootSeed};
@@ -126,6 +127,7 @@ pub(crate) async fn start_fisher(
     }
     let capacity_grams = (150 + 10 * level(AutomationTrack::Storage)) * 1_000;
     let pool_cap = 3_000 + 160 * level(AutomationTrack::ExperiencePool);
+    let strength = level(AutomationTrack::Strength);
     let radar = 1.0 - (-(level(AutomationTrack::Radar) as f64) / 65.0).exp();
     // Base 176 fish / 17 junk / 7 treasure, per thousand; Radar removes up to 35% of junk.
     let weights = [
@@ -171,10 +173,10 @@ pub(crate) async fn start_fisher(
             None,
         )
         .map_err(|_| AutomationError::UnsupportedTool)?;
-        if matches!(
-            capability,
-            ManualFishingUnmodifiedCapabilityPreviewV1::OverCapPending { .. }
-        ) {
+        // Strength raises effective line strength by 0.4% per level.
+        if let ManualFishingUnmodifiedCapabilityPreviewV1::OverCapPending { ratio, .. } = capability
+            && !holds(ratio.numerator(), ratio.denominator(), strength)
+        {
             continue;
         }
         let weight = fish_grams(&candidate)?;
@@ -223,6 +225,12 @@ pub(crate) async fn start_fisher(
         coal_used,
         runtime_seconds,
     })
+}
+
+/// Whether a load/strength ratio of `numerator/denominator` fits `1 + 0.004 * level`.
+fn holds(numerator: u128, denominator: u128, level: i64) -> bool {
+    let limit = 250 + u128::try_from(level).unwrap_or(0);
+    numerator.saturating_mul(250) <= denominator.saturating_mul(limit)
 }
 
 fn fish_grams(fish: &FishingFishInstanceDeliveryRequestV1) -> Result<i64, AutomationError> {
@@ -342,4 +350,17 @@ pub async fn commit_fisher_collect_v1(
     .await?;
     tx.commit().await?;
     Ok(receipt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::holds;
+
+    #[test]
+    fn strength_widens_the_capability_limit_by_point_four_percent_per_level() {
+        assert!(holds(1, 1, 0));
+        assert!(!holds(1_001, 1_000, 0));
+        assert!(holds(14, 10, 100));
+        assert!(!holds(1_401, 1_000, 100));
+    }
 }
