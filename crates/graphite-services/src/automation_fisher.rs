@@ -1,6 +1,6 @@
 //! Auto Fisher trips (Spec §43).
 //!
-//! PROPOSED, fail-closed scope: only +0 ordinary Rods with at most Lure, Unbreaking, Strengthen and Luck; over-capability fish are
+//! PROPOSED, fail-closed scope: only +0 ordinary Rods with at most Lure, Unbreaking, Strengthen, Luck and Multi Treasure; over-capability fish are
 //! lost and Enchant Book treasure yields nothing. Radar applies its junk and treasure weights; the size-tail bias is not
 //! applied. Active Rare, Quality and Sturdy Bait are used up from the Item Bag, one per cast up to
 //! Bait Storage; School and Treasure Bait apply too. Strength widens the
@@ -33,8 +33,8 @@ use crate::{
     ManualFishingUnmodifiedCapabilityPreviewV1, MinerTripReceiptV1,
     bridge_canonical_fish_weight_v1, deliver_fishing_fish_instance_v1, fishing_payload_policy,
     fishing_species_policy, manual_fishing_base_fish_cast_aexp, manual_fishing_base_outcome_aexp,
-    preview_manual_composed_fish_capability_v1, preview_manual_fishing_fish_candidate_v2,
-    resolve_manual_fishing_non_fish_outcome_v1,
+    manual_fishing_base_treasure_cast_aexp, preview_manual_composed_fish_capability_v1,
+    preview_manual_fishing_fish_candidate_v2, resolve_manual_fishing_non_fish_outcome_v1,
 };
 
 const CAST_MILLIS: i64 = 30_000;
@@ -127,6 +127,7 @@ pub(crate) async fn start_fisher(
         unbreaking,
         strengthen,
         luck,
+        multi_treasure,
     } = rod_enchants(enchants.as_ref()).ok_or(AutomationError::UnsupportedTool)?;
     // Lure is 1.5% action speed per level; automation never casts faster than every 24 s.
     let cast_millis = (CAST_MILLIS * 1_000 / (1_000 + 15 * lure)).max(24_000);
@@ -223,17 +224,27 @@ pub(crate) async fn start_fisher(
                     ManualFishingAexpOutcome::LandedTreasure,
                 )
             };
-            let payloads = match resolve_manual_fishing_non_fish_outcome_v1(rng, kind, None) {
-                Ok(FishingResolvedNonFishOutcomeV1::Junk { payload }) => vec![payload],
-                Ok(FishingResolvedNonFishOutcomeV1::Treasure { payloads, .. }) => payloads,
-                Err(FishingNonFishRollError::EnchantBookRequiresDedicatedResolver) => continue,
-                Err(_) => return Err(AutomationError::InvalidStoredState),
+            let payloads =
+                match resolve_manual_fishing_non_fish_outcome_v1(rng, kind, multi_treasure) {
+                    Ok(FishingResolvedNonFishOutcomeV1::Junk { payload }) => vec![payload],
+                    Ok(FishingResolvedNonFishOutcomeV1::Treasure { payloads, .. }) => payloads,
+                    Err(FishingNonFishRollError::EnchantBookRequiresDedicatedResolver) => continue,
+                    Err(_) => return Err(AutomationError::InvalidStoredState),
+                };
+            // Several treasures share the manual per-cast AEXP cap.
+            let outcome_aexp = if branch == 1 {
+                manual_fishing_base_outcome_aexp(outcome_aexp).unwrap_or(0)
+            } else {
+                u8::try_from(payloads.len())
+                    .ok()
+                    .and_then(|count| manual_fishing_base_treasure_cast_aexp(count).ok())
+                    .ok_or(AutomationError::InvalidStoredState)?
             };
             for payload in payloads {
                 let policy = fishing_payload_policy(payload);
                 *items.entry(policy.item_definition_key).or_insert(0) += i64::from(policy.quantity);
             }
-            manual_aexp += manual_fishing_base_outcome_aexp(outcome_aexp).unwrap_or(0);
+            manual_aexp += outcome_aexp;
             continue;
         }
         // School Bait: 8% for one extra fish of the same area; the line carries both together.
@@ -357,6 +368,7 @@ struct RodEnchants {
     unbreaking: u64,
     strengthen: Option<u8>,
     luck: Option<u8>,
+    multi_treasure: Option<u8>,
 }
 
 /// `None` for any other enchant.
@@ -372,6 +384,9 @@ fn rod_enchants(enchants: Option<&serde_json::Value>) -> Option<RodEnchants> {
             CanonicalEnchant::Unbreaking => levels.unbreaking = level,
             CanonicalEnchant::Strengthen => levels.strengthen = Some(u8::try_from(level).ok()?),
             CanonicalEnchant::Luck => levels.luck = Some(u8::try_from(level).ok()?),
+            CanonicalEnchant::MultiTreasure => {
+                levels.multi_treasure = Some(u8::try_from(level).ok()?);
+            }
             _ => return None,
         }
     }
@@ -535,6 +550,10 @@ mod tests {
             Some(3)
         );
         assert_eq!(read(E::Luck).and_then(|levels| levels.luck), Some(3));
+        assert_eq!(
+            read(E::MultiTreasure).and_then(|levels| levels.multi_treasure),
+            Some(3)
+        );
         assert_eq!(read(E::Multicatch), None);
         assert_eq!(rod_enchants(None), Some(RodEnchants::default()));
     }
