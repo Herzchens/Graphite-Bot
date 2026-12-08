@@ -778,6 +778,7 @@ pub(crate) struct AutomationPickaxe {
     pub smelt: u8,
     pub unbreaking: u8,
     pub durability: i64,
+    pub mending: bool,
 }
 
 /// Locks the Pickaxe installed in a machine and reads it with the manual stat rules; `None` when it
@@ -810,6 +811,15 @@ pub(crate) async fn automation_pickaxe(
         .try_get::<Option<i64>, _>("upgrade_level")?
         .and_then(|level| u64::try_from(level).ok())
         .filter(|level| *level <= MAX_LIVE_UPGRADE_LEVEL);
+    // Mending is handled by the machine; the rest follows the manual rules.
+    let mut without_mending = enchants;
+    let mending = without_mending
+        .as_mut()
+        .and_then(serde_json::Value::as_object_mut)
+        .is_some_and(|map| {
+            map.remove(CanonicalEnchant::Mending.persisted_key())
+                .is_some()
+        });
     let data: serde_json::Value = row.try_get("data")?;
     let durability: Option<i64> = row.try_get("current_durability")?;
     let stats = data
@@ -817,7 +827,7 @@ pub(crate) async fn automation_pickaxe(
         .and_then(serde_json::Value::as_str)
         .and_then(ordinary_tool_stats);
     let (Some((efficiency, unbreaking, fortune, smelt)), Some(level), Some((tier, rolls, _))) = (
-        tool_enchants(enchants.as_ref(), CanonicalEnchant::Efficiency),
+        tool_enchants(without_mending.as_ref(), CanonicalEnchant::Efficiency),
         level,
         stats,
     ) else {
@@ -843,6 +853,7 @@ pub(crate) async fn automation_pickaxe(
             smelt,
             unbreaking,
             durability,
+            mending,
         }))
 }
 

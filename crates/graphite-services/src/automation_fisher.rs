@@ -1,6 +1,6 @@
 //! Auto Fisher trips (Spec §43).
 //!
-//! PROPOSED, fail-closed scope: only +0 ordinary Rods with at most Lure, Unbreaking, Strengthen, Luck and Multi Treasure; over-capability fish are
+//! PROPOSED, fail-closed scope: only +0 ordinary Rods with at most Lure, Unbreaking, Strengthen, Luck, Multi Treasure and Mending; over-capability fish are
 //! lost and Enchant Book treasure yields nothing. Radar applies its junk and treasure weights; the size-tail bias is not
 //! applied. Active Rare, Quality and Sturdy Bait are used up from the Item Bag, one per cast up to
 //! Bait Storage; School and Treasure Bait apply too. Strength widens the
@@ -128,6 +128,7 @@ pub(crate) async fn start_fisher(
         strengthen,
         luck,
         multi_treasure,
+        mending,
     } = rod_enchants(enchants.as_ref()).ok_or(AutomationError::UnsupportedTool)?;
     // Lure is 1.5% action speed per level; automation never casts faster than every 24 s.
     let cast_millis = (CAST_MILLIS * 1_000 / (1_000 + 15 * lure)).max(24_000);
@@ -296,14 +297,8 @@ pub(crate) async fn start_fisher(
             fish
         }));
     }
-    sqlx::query(
-        "UPDATE item_instances SET current_durability = GREATEST(current_durability - $2, 0), \
-           is_broken = current_durability <= $2 WHERE id = $1",
-    )
-    .bind(tool)
-    .bind(wear)
-    .execute(&mut **tx)
-    .await?;
+    let activity_xp =
+        crate::automation_trip::settle_tool(tx, tool, wear, mending, manual_aexp * 27 / 20).await?;
     for (key, units) in &baits {
         let used = casts.min(*units);
         if used == 0 {
@@ -342,7 +337,7 @@ pub(crate) async fn start_fisher(
         area_index,
         runtime_seconds,
         json!(fish),
-        (manual_aexp * 27 / 20).min(pool_cap),
+        activity_xp.min(pool_cap),
     )
     .await?;
     sqlx::query(
@@ -369,6 +364,7 @@ struct RodEnchants {
     strengthen: Option<u8>,
     luck: Option<u8>,
     multi_treasure: Option<u8>,
+    mending: bool,
 }
 
 /// `None` for any other enchant.
@@ -387,6 +383,7 @@ fn rod_enchants(enchants: Option<&serde_json::Value>) -> Option<RodEnchants> {
             CanonicalEnchant::MultiTreasure => {
                 levels.multi_treasure = Some(u8::try_from(level).ok()?);
             }
+            CanonicalEnchant::Mending => levels.mending = true,
             _ => return None,
         }
     }

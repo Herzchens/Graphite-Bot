@@ -320,14 +320,7 @@ async fn start(
         physical_block_pressure_contribution(blocks),
     )
     .await?;
-    sqlx::query(
-        "UPDATE item_instances SET current_durability = GREATEST(current_durability - $2, 0), \
-           is_broken = current_durability <= $2 WHERE id = $1",
-    )
-    .bind(tool)
-    .bind(wear)
-    .execute(&mut **tx)
-    .await?;
+    let activity_xp = settle_tool(tx, tool, wear, pickaxe.mending, manual_aexp * 27 / 25).await?;
     let drill_from = drill_from.filter(|from| *from < cycles);
     let coal_used =
         (burn_millis(cycles, drill_from, drill) + millis_per_coal - 1) / millis_per_coal;
@@ -347,7 +340,7 @@ async fn start(
         depth.index(),
         runtime_seconds,
         json!(drops),
-        (manual_aexp * 27 / 25).min(pool_cap),
+        activity_xp.min(pool_cap),
     )
     .await?;
     Ok(MinerTripReceiptV1 {
@@ -423,6 +416,44 @@ pub(crate) async fn insert_trip(
     .execute(&mut **tx)
     .await?;
     Ok(())
+}
+
+/// Applies a trip's wear. Mending then buys durability back at 8 AEXP each, before the Experience
+/// Pool; returns the AEXP left for the pool.
+pub(crate) async fn settle_tool(
+    tx: &mut Transaction<'_, Postgres>,
+    tool: Uuid,
+    wear: i64,
+    mending: bool,
+    activity_xp: i64,
+) -> Result<i64, AutomationError> {
+    let (current, max): (i64, i64) = sqlx::query_as(
+        "SELECT current_durability::BIGINT, max_durability::BIGINT FROM item_instances \
+          WHERE id = $1 FOR UPDATE",
+    )
+    .bind(tool)
+    .fetch_one(&mut **tx)
+    .await?;
+    let (left, activity_xp) = mended(current, max, wear, mending, activity_xp);
+    sqlx::query(
+        "UPDATE item_instances SET current_durability = $2, is_broken = ($2 = 0) WHERE id = $1",
+    )
+    .bind(tool)
+    .bind(left)
+    .execute(&mut **tx)
+    .await?;
+    Ok(activity_xp)
+}
+
+/// `(durability after, AEXP left)`.
+fn mended(current: i64, max: i64, wear: i64, mending: bool, activity_xp: i64) -> (i64, i64) {
+    let worn = (current - wear).max(0);
+    let repair = if mending {
+        (max - worn).max(0).min(activity_xp / 8)
+    } else {
+        0
+    };
+    (worn + repair, activity_xp - repair * 8)
 }
 
 /// Fuel burn in milliseconds; cycles after a Drill proc burn `100% - 0.2% per level`.
@@ -530,7 +561,14 @@ pub async fn commit_miner_collect_v1(
 
 #[cfg(test)]
 mod tests {
-    use super::{burn_millis, overlap_cut};
+    use super::{burn_millis, mended, overlap_cut};
+
+    #[test]
+    fn mending_buys_back_durability_at_eight_activity_xp() {
+        assert_eq!(mended(10, 10, 4, false, 100), (6, 100));
+        assert_eq!(mended(10, 10, 4, true, 100), (10, 68));
+        assert_eq!(mended(10, 10, 10, true, 20), (2, 4));
+    }
 
     #[test]
     fn two_machines_share_seventy_percent_of_the_higher_manual_rate() {
