@@ -1,0 +1,148 @@
+use graphite_services::{MathRushError, MathRushInput, commit_math_rush_request_v1};
+use graphite_store::{PgStore, TosDocument};
+use uuid::Uuid;
+
+#[tokio::test]
+async fn math_rush_pays_a_finished_run_once_from_the_envelope() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (discord, player) = register(&store).await;
+    let play = async |request: &str, input: MathRushInput| {
+        let tx = store.pool().begin().await.unwrap();
+        commit_math_rush_request_v1(tx, discord, request, input).await
+    };
+    let key = || Uuid::now_v7().to_string();
+
+    assert!(matches!(
+        play(&key(), MathRushInput::Skip).await,
+        Err(MathRushError::NoRun)
+    ));
+    let started = play(&key(), MathRushInput::Start).await.unwrap();
+    assert_eq!(started.seconds_left, 60);
+    assert!(started.problem.is_some());
+    assert!(matches!(
+        play(&key(), MathRushInput::Start).await,
+        Err(MathRushError::RunLive)
+    ));
+    // Every problem is non-negative, so -1 is always wrong.
+    let wrong = play(&key(), MathRushInput::Answer(-1)).await.unwrap();
+    assert_eq!(wrong.accepted, Some(false));
+    assert_eq!(wrong.problem, started.problem);
+    assert!(matches!(
+        play(&key(), MathRushInput::Skip).await,
+        Err(MathRushError::TooFast)
+    ));
+
+    // Finish the run with a Gold performance.
+    sqlx::query(
+        "UPDATE minigame_math_runs SET correct = 15, mistakes = 1,                 deadline = clock_timestamp() - interval '1 second' WHERE player_id = $1",
+    )
+    .bind(player)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let settle_key = key();
+    let settled = play(&settle_key, MathRushInput::Skip).await.unwrap();
+    let result = settled.finished.clone().unwrap();
+    assert_eq!(
+        (result.money, result.activity_xp, result.account_xp),
+        (1_000, 4, 1)
+    );
+    assert_eq!(
+        play(&settle_key, MathRushInput::Skip).await.unwrap(),
+        settled
+    );
+    let ledger: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM ledger_transactions l JOIN operations o ON o.id = l.operation_id           WHERE o.player_id = $1 AND l.kind = 'MINIGAME_REWARD'",
+    )
+    .bind(player)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(ledger, 1);
+    // The 90 s start-to-start cooldown still holds.
+    assert!(matches!(
+        play(&key(), MathRushInput::Start).await,
+        Err(MathRushError::Cooldown(_))
+    ));
+
+    // An exhausted bucket pays nothing rather than a partial reward.
+    sqlx::query(
+        "UPDATE minigame_budgets SET paid_start_at = NULL, money_millis = 0,                 refilled_at = clock_timestamp() WHERE player_id = $1",
+    )
+    .bind(player)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    play(&key(), MathRushInput::Start).await.unwrap();
+    sqlx::query(
+        "UPDATE minigame_math_runs SET correct = 20,                 deadline = clock_timestamp() - interval '1 second' WHERE player_id = $1",
+    )
+    .bind(player)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let dry = play(&key(), MathRushInput::Skip).await.unwrap();
+    assert_eq!(dry.finished.unwrap().money, 0);
+
+    // A frozen account cannot play.
+    sqlx::query("UPDATE players SET status = 'SOFT_FROZEN' WHERE id = $1")
+        .bind(player)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert!(matches!(
+        play(&key(), MathRushInput::Start).await,
+        Err(MathRushError::Progression(_))
+    ));
+}
+
+async fn register(store: &PgStore) -> (u64, Uuid) {
+    let version = match store.current_tos().await.unwrap() {
+        Some(current) => current.version,
+        None => {
+            // Parallel tests may bootstrap the same ToS row; accept losing that race.
+            let _ = store
+                .ensure_tos_document(&TosDocument {
+                    version: 1,
+                    document_url: "https://example.invalid/tos/v1".to_owned(),
+                    document_sha256: [9; 32],
+                })
+                .await;
+            store
+                .current_tos()
+                .await
+                .unwrap()
+                .expect("ToS bootstrapped")
+                .version
+        }
+    };
+    let uuid = Uuid::now_v7();
+    let raw = u64::from_be_bytes(uuid.as_bytes()[8..16].try_into().unwrap());
+    let discord = (raw % 8_000_000_000_000_000_000_u64).max(1);
+    store
+        .register_player(
+            discord,
+            version,
+            &[7_u8; 32],
+            &format!("test:register:{uuid}"),
+        )
+        .await
+        .unwrap();
+    let player = sqlx::query_scalar("SELECT id FROM players WHERE discord_user_id = $1")
+        .bind(i64::try_from(discord).unwrap())
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    (discord, player)
+}
+async fn test_store() -> Option<PgStore> {
+    let Ok(database_url) = std::env::var("DATABASE_URL") else {
+        eprintln!("DATABASE_URL is not set; skipping PostgreSQL integration test");
+        return None;
+    };
+    let store = PgStore::connect(&database_url).await.unwrap();
+    store.migrate().await.unwrap();
+    Some(store)
+}

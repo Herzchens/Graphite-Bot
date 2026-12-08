@@ -91,6 +91,7 @@ mod manual_mining;
 mod manual_mining_combat;
 mod market;
 mod master_enchant;
+mod math_rush;
 mod mending;
 mod mining_aexp;
 mod mining_capability;
@@ -585,6 +586,9 @@ pub use master_enchant::{
     MasterEnchantPolicyError, MasterEnchantTier, MasterFullRepairChargePlan,
     MasterIIUpgradePreview, MasterIPurchasePolicy, master_i_purchase_policy,
     plan_master_full_repair_charge_use, preview_master_ii_upgrade,
+};
+pub use math_rush::{
+    MathRushError, MathRushInput, MathRushReceiptV1, MathRushResultV1, commit_math_rush_request_v1,
 };
 pub use mending::{
     MENDING_AUTOMATION_AEXP_PER_DURABILITY, MENDING_MANUAL_AEXP_PER_DURABILITY, MendingContext,

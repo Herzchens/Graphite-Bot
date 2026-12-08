@@ -3938,3 +3938,7 @@ Evidence: spec section 43 fixes 8 AEXP per durability, paid before the Experienc
 ## Automation Rod enchants (PROPOSED composition)
 
 Evidence: the manual kernels for Treasure, Luck of the Sea, Multicatch, School Bait and Bait Rack capacity are reused. PROPOSED: Treasure and Luck of the Sea multiply their CatchBranch weight on top of Radar; Sharp Hook is accepted but has no effect because the machine already loses over-capability fish; a Rod with fewer bait slots than the player's active selection is refused at Start instead of picking baits silently. Not smoke-tested on real Discord.
+
+## Math Rush Solo and the Minigame envelope (PROPOSED)
+
+Evidence: spec sections 93.7 and 93.16 fix the 60 s run, 2 s skip delay, 0.4 s answer floor, 90 s start-to-start cooldown, band Money and the shared Money, Activity EXP and Account XP limits. PROPOSED: only the arithmetic profile (add, subtract, multiply); performance index = correct - mistakes/2 with Bronze/Silver/Gold/Elite at 5/10/15/20; a finished run is settled by the player's next Minigame input. Not implemented: other profiles, image rendering, verification bursts and reward holds (so a solver is not detected; exposure is bounded by the envelope), multiplayer modes, quest/stat integration, Money/EXP modifiers. Not smoke-tested on real Discord.

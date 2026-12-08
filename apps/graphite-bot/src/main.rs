@@ -104,6 +104,8 @@ enum CommandPayload {
     Automation(Option<AutomationRequest>),
     /// `None` means the clan arguments were malformed.
     Clan(Option<ClanRequest>),
+    /// `None` means the Minigame arguments were malformed.
+    Minigame(Option<graphite_services::MathRushInput>),
     /// `None` means the forge arguments were malformed.
     Forge(Option<ForgeRequest>),
     /// `None` means the repair arguments were malformed.
@@ -222,7 +224,7 @@ impl App {
     async fn execute(&self, request: CommandRequest) -> Reply {
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher, /clan, /forge, /repair, /smelt, /upgrade, /bind, /rebirth, /enchant, /combine, /slot, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
+                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher, /clan, /minigame (`g mg`), /forge, /repair, /smelt, /upgrade, /bind, /rebirth, /enchant, /combine, /slot, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -356,6 +358,14 @@ impl App {
             }
             CommandId::Forge => {
                 self.forge_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
+                    request.payload,
+                )
+                .await
+            }
+            CommandId::Minigame => {
+                self.minigame_reply(
                     request.discord_user_id,
                     request.external_request_key,
                     request.payload,
@@ -1535,6 +1545,38 @@ impl App {
         }
     }
 
+    async fn minigame_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        payload: CommandPayload,
+    ) -> Reply {
+        let CommandPayload::Minigame(Some(input)) = payload else {
+            return Reply::private(MINIGAME_USAGE);
+        };
+        let tx = match self.store.pool().begin().await {
+            Ok(tx) => tx,
+            Err(error) => {
+                error!(%error, "failed to begin the minigame transaction");
+                return Reply::private("Unable to play right now.");
+            }
+        };
+        match graphite_services::commit_math_rush_request_v1(
+            tx,
+            discord_user_id,
+            &external_request_key,
+            input,
+        )
+        .await
+        {
+            Ok(receipt) => Reply::public(render_math_rush(&receipt)),
+            Err(error) => {
+                warn!(%error, "minigame rejected");
+                Reply::private(format!("Math Rush: {error}"))
+            }
+        }
+    }
+
     async fn clan_reply(
         &self,
         discord_user_id: u64,
@@ -2658,6 +2700,39 @@ fn quest_objective(template: &str) -> &str {
     }
 }
 
+const MINIGAME_USAGE: &str = "Math Rush: `g mg math` starts a 60 s run, `g mg <number>` answers, `g mg skip` skips. No AI, solver or macro in rewarded runs.";
+
+fn parse_math_rush(args: &str) -> Option<graphite_services::MathRushInput> {
+    use graphite_services::MathRushInput;
+    match args.trim().to_ascii_lowercase().as_str() {
+        "math" | "start" => Some(MathRushInput::Start),
+        "skip" => Some(MathRushInput::Skip),
+        number => number.parse().ok().map(MathRushInput::Answer),
+    }
+}
+
+fn render_math_rush(receipt: &graphite_services::MathRushReceiptV1) -> String {
+    let mut lines = Vec::new();
+    if let Some(done) = &receipt.finished {
+        lines.push(format!(
+            "Run over: {} correct, {} wrong. Earned {} Money, {} Activity EXP, {} Account XP.",
+            done.correct, done.mistakes, done.money, done.activity_xp, done.account_xp
+        ));
+    }
+    match receipt.accepted {
+        Some(true) => lines.push("✅".to_owned()),
+        Some(false) => lines.push("❌".to_owned()),
+        None => {}
+    }
+    if let Some(problem) = &receipt.problem {
+        lines.push(format!(
+            "**{problem}** ({} s left, answer with `g mg <number>`)",
+            receipt.seconds_left
+        ));
+    }
+    lines.join("\n")
+}
+
 fn render_quests(quests: &[graphite_services::QuestView]) -> String {
     let mut lines = vec!["**Quests** (reset 00:00 Asia/Bangkok, weekly on Monday)".to_owned()];
     for quest in quests {
@@ -3279,6 +3354,15 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
                 })
                 .unwrap_or(""),
         )),
+        CommandId::Minigame => CommandPayload::Minigame(parse_math_rush(
+            options
+                .iter()
+                .find_map(|option| match (option.name.as_str(), &option.value) {
+                    ("input", CommandDataOptionValue::String(value)) => Some(value.as_str()),
+                    _ => None,
+                })
+                .unwrap_or(""),
+        )),
         CommandId::Quests => {
             let mut action = "view";
             let mut board = "";
@@ -3366,6 +3450,7 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
         CommandId::Pay => parse_text_pay(args),
         CommandId::Sell => parse_text_sell(args),
         CommandId::Quests => CommandPayload::Quests(parse_quest_request(args)),
+        CommandId::Minigame => CommandPayload::Minigame(parse_math_rush(args)),
         CommandId::Market => CommandPayload::Market(parse_market_request(args)),
         CommandId::Trade => CommandPayload::Trade(parse_trade_request(args)),
         CommandId::Clan => CommandPayload::Clan(parse_clan_request(args)),
@@ -3715,6 +3800,13 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                     .add_string_choice("Hide me", "hide")
                     .add_string_choice("Show me", "show"),
             ),
+        CreateCommand::new("minigame")
+            .description("Math Rush: timed mental arithmetic")
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::String,
+                "input",
+                "math to start, a number to answer, or skip",
+            )),
         CreateCommand::new("quests")
             .description("View, claim or reroll your Daily and Weekly quests")
             .add_option(
