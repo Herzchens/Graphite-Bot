@@ -60,6 +60,17 @@ pub async fn deliver_fishing_direct_book_v1(
     player_id: Uuid,
     candidate: FishingDirectBookCandidateV1,
 ) -> Result<FishingDirectBookDeliveryReceiptV1, FishingDirectBookDeliveryError> {
+    deliver_direct_book(tx, operation_id, player_id, candidate, "MANUAL").await
+}
+
+/// `mode` is recorded in the Book's provenance.
+pub(crate) async fn deliver_direct_book(
+    tx: &mut Transaction<'_, Postgres>,
+    operation_id: Uuid,
+    player_id: Uuid,
+    candidate: FishingDirectBookCandidateV1,
+    mode: &str,
+) -> Result<FishingDirectBookDeliveryReceiptV1, FishingDirectBookDeliveryError> {
     validate_candidate(candidate)?;
 
     let mutation_key = format!("fishing:book:slot:{}", candidate.treasure_slot);
@@ -87,7 +98,7 @@ pub async fn deliver_fishing_direct_book_v1(
             source: BOOK_DELIVERY_SOURCE.to_owned(),
             provenance: json!({
                 "activity": "FISHING",
-                "mode": "MANUAL",
+                "mode": mode,
                 "treasure_slot": candidate.treasure_slot,
                 "pool": candidate.pool,
                 "enchant": candidate.enchant,

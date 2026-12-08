@@ -1,8 +1,9 @@
 use graphite_services::{
-    AutomationError, AutomationPurchase, AutomationTrack, Machine,
-    commit_automation_fuel_request_v1, commit_automation_purchase_v1, commit_automation_start_v1,
-    commit_automation_tool_request_v1, commit_fisher_collect_v1, commit_miner_collect_v1,
-    commit_shop_buy_request_v1, issue_miner_challenge, load_machine,
+    AutomationError, AutomationPurchase, AutomationTrack, DirectFishingBookPool,
+    FishingDirectBookCandidateV1, Machine, commit_automation_fuel_request_v1,
+    commit_automation_purchase_v1, commit_automation_start_v1, commit_automation_tool_request_v1,
+    commit_fisher_collect_v1, commit_miner_collect_v1, commit_shop_buy_request_v1,
+    direct_fishing_book_pool_members, issue_miner_challenge, load_machine,
 };
 use graphite_store::{PgStore, TosDocument};
 use uuid::Uuid;
@@ -358,6 +359,22 @@ async fn auto_fisher_stores_fish_and_delivers_them_once() {
     .execute(store.pool())
     .await
     .unwrap();
+    // Add one Book to the stored trip so Collect issues it regardless of the rolls.
+    let pool = DirectFishingBookPool::ShopCommon;
+    let book = FishingDirectBookCandidateV1 {
+        treasure_slot: 0,
+        pool,
+        enchant: direct_fishing_book_pool_members(pool)[0],
+        level: 1,
+    };
+    sqlx::query(
+        "UPDATE automation_trips SET books = $2 WHERE player_id = $1 AND machine = 'FISHER'",
+    )
+    .bind(player)
+    .bind(serde_json::json!([book]))
+    .execute(store.pool())
+    .await
+    .unwrap();
     let collect_key = key();
     let collected = commit_fisher_collect_v1(begin().await, discord, &collect_key)
         .await
@@ -377,6 +394,15 @@ async fn auto_fisher_stores_fish_and_delivers_them_once() {
     .await
     .unwrap();
     assert_eq!(fish, collected.delivered);
+    // The replayed Collect issued no second copy.
+    let books: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM item_instances i            JOIN item_instance_finished_enchant_books b ON b.item_instance_id = i.id           WHERE i.owner_player_id = $1",
+    )
+    .bind(player)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(books, 1);
 }
 
 async fn register(store: &PgStore) -> (u64, Uuid) {
