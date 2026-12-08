@@ -99,7 +99,15 @@ async fn settle_next_week(
     .bind(week as f64)
     .fetch_all(&mut *tx)
     .await?;
-    let weekly_xp: i64 = members.iter().map(|member| member.3).sum();
+    let quest_xp: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(reward_xp), 0)::BIGINT FROM graphite_clan_quests($1, to_timestamp($2)) \
+          WHERE progress >= goal",
+    )
+    .bind(clan_id)
+    .bind(week as f64)
+    .fetch_one(&mut *tx)
+    .await?;
+    let weekly_xp: i64 = members.iter().map(|member| member.3).sum::<i64>() + quest_xp;
     let active =
         u8::try_from(members.iter().filter(|member| member.3 > 0).count()).unwrap_or(u8::MAX);
 
