@@ -3902,3 +3902,7 @@ Evidence: spec fixes a 20% chance at Level X that raw ore auto-smelts without Co
 ## Clan rename (PROPOSED values)
 
 Evidence: spec requires rename to cost Money, have a cooldown and reserve the old name, but gives no numbers (delegated balancing). PROPOSED: the owner pays 100,000 Money (one fifth of creation), may rename once per 30 days, and the old Tag and name stay reserved from other clans for 30 days. Claims are serialized by one advisory lock shared with creation. Not smoke-tested on real Discord.
+
+## Cosmetic achievements on `/profile` (PROPOSED catalog)
+
+Evidence: spec section 54 gives rules but no catalog. PROPOSED: five cosmetic categories with three tiers each (expeditions, blocks, monsters, casts, claimed quests), hidden until the first tier. They derive from committed operations, which already behave as permanent history, so there is no new table. No rewards, titles, secret achievements or world-firsts. Not smoke-tested on real Discord.
