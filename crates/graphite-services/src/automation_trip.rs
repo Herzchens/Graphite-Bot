@@ -3,7 +3,9 @@
 //! PROPOSED: the whole trip is resolved at Start (fuel, wear and pressure are paid up front, with
 //! no pressure recovery inside the trip) and delivered at Collect once the runtime has passed, so
 //! nothing can be recalled or re-rolled. AEXP is 45% of manual play at 12 actions per 120 s with the
-//! same rolls, i.e. 27/25 of the manual base per work unit. Drill is not applied yet.
+//! same rolls, i.e. 27/25 of the manual base per work unit. A
+//! Drill proc finishes the rest of the trip instantly: that is the only reading under which the
+//! spec's Lv100 figures (+15% throughput, -2.25% yield) hold.
 
 use blake3::Hasher;
 use graphite_core::{DomainRng, OperationId, RootSeed};
@@ -213,6 +215,12 @@ async fn start(
     let mut totals = std::collections::BTreeMap::<&'static str, i64>::new();
     let (mut cycles, mut wear, mut blocks, mut manual_aexp) = (0_i64, 0_i64, 0_u64, 0_i64);
     let (roll_min, roll_max) = pickaxe.rolls;
+    // One Drill check per trip, 25% into the projected runtime: min(20%, 0.2% per level).
+    let drill = level(AutomationTrack::Drill).min(100);
+    let projected = max_cycles.min((pickaxe.durability + 4) / i64::from(UNITS_PER_CYCLE));
+    let drill_from = (draw("automation.miner.v1.drill".to_owned(), 500)?
+        < u64::try_from(drill).unwrap_or(0))
+    .then_some((projected + 3) / 4);
     'trip: while cycles < max_cycles {
         for unit in 0..UNITS_PER_CYCLE {
             let tag = format!("automation.miner.v1.{cycles}.{unit}");
@@ -244,13 +252,23 @@ async fn start(
             if keys.is_empty() {
                 return Err(AutomationError::UnsupportedTool);
             }
+            // After a proc each roll and its AEXP survive at 60% + 0.25% per level.
+            let drilled = drill_from.is_some_and(|from| cycles >= from);
+            let mut kept = 0;
             for roll in 0..rolls {
+                if drilled
+                    && draw(format!("{tag}.{roll}.drill"), 400)?
+                        >= 240 + u64::try_from(drill).unwrap_or(0)
+                {
+                    continue;
+                }
+                kept += 1;
                 let index = DomainRng::derive(root, operation, &format!("{tag}.{roll}"))
                     .sample_weighted(&weights)?;
                 *totals.entry(keys[index]).or_insert(0) += 1;
             }
             blocks += rolls;
-            manual_aexp += manual_mining_base_aexp(depth, rolls);
+            manual_aexp += manual_mining_base_aexp(depth, kept);
             pressure = pressure.disturbed(depth, physical_block_pressure_contribution(rolls))?;
             // Unbreaking ignores each durability event with 2% chance per level.
             if draw(format!("{tag}.unbreaking"), 50)? >= u64::from(pickaxe.unbreaking) {
@@ -301,7 +319,9 @@ async fn start(
     .bind(wear)
     .execute(&mut **tx)
     .await?;
-    let coal_used = (cycles * CYCLE_MILLIS + millis_per_coal - 1) / millis_per_coal;
+    let drill_from = drill_from.filter(|from| *from < cycles);
+    let coal_used =
+        (burn_millis(cycles, drill_from, drill) + millis_per_coal - 1) / millis_per_coal;
     sqlx::query(
         "UPDATE automation_machines SET fuel_coal = fuel_coal - $2 \
           WHERE player_id = $1 AND machine = 'MINER'",
@@ -310,7 +330,7 @@ async fn start(
     .bind(i32::try_from(coal_used).map_err(|_| AutomationError::HopperLimit)?)
     .execute(&mut **tx)
     .await?;
-    let runtime_seconds = cycles * CYCLE_MILLIS / 1_000;
+    let runtime_seconds = drill_from.unwrap_or(cycles) * CYCLE_MILLIS / 1_000;
     sqlx::query(
         "INSERT INTO automation_trips (player_id, machine, depth_index, ends_at, drops, activity_xp) \
          VALUES ($1, 'MINER', $2, clock_timestamp() + make_interval(secs => $3), $4, $5)",
@@ -329,6 +349,12 @@ async fn start(
         coal_used,
         runtime_seconds,
     })
+}
+
+/// Fuel burn in milliseconds; cycles after a Drill proc burn `100% - 0.2% per level`.
+fn burn_millis(cycles: i64, drill_from: Option<i64>, drill: i64) -> i64 {
+    let full = drill_from.unwrap_or(cycles);
+    full * CYCLE_MILLIS + (cycles - full) * CYCLE_MILLIS * (500 - drill) / 500
 }
 
 /// Delivers a returned trip exactly once.
@@ -426,4 +452,16 @@ pub async fn commit_miner_collect_v1(
     .await?;
     tx.commit().await?;
     Ok(receipt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::burn_millis;
+
+    #[test]
+    fn drill_saves_fuel_only_after_the_proc() {
+        assert_eq!(burn_millis(100, None, 100), 12_000_000);
+        // 25 full cycles, then 75 at 80%.
+        assert_eq!(burn_millis(100, Some(25), 100), 3_000_000 + 7_200_000);
+    }
 }
