@@ -1,10 +1,12 @@
 mod action_speed;
 mod advanced_forge_jobs;
 mod automation;
+mod automation_fisher;
+pub use automation_fisher::{FisherCollectReceiptV1, commit_fisher_collect_v1};
 mod automation_trip;
 mod catch_sale;
 pub use automation_trip::{
-    MinerCollectReceiptV1, MinerTripReceiptV1, commit_miner_collect_v1, commit_miner_start_v1,
+    MinerCollectReceiptV1, MinerTripReceiptV1, commit_automation_start_v1, commit_miner_collect_v1,
     issue_miner_challenge,
 };
 mod clan;

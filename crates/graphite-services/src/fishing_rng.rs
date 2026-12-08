@@ -49,6 +49,14 @@ pub struct ManualFishingRngContext {
 }
 
 impl ManualFishingRngContext {
+    /// Context for server-owned non-manual casts that derive their own per-cast identity.
+    pub(crate) fn derived(root_seed: RootSeed, identity: Uuid) -> Self {
+        Self {
+            operation_id: OperationId::from_uuid(identity),
+            root_seed,
+        }
+    }
+
     /// Deterministic context for unit tests that compare pure kernels across many pinned roots.
     #[cfg(test)]
     pub(crate) fn for_test(seed_byte: u8, operation: u128) -> Self {

@@ -1,4 +1,4 @@
-//! Auto Miner trips (Spec §43, §73).
+//! Automation Start and Auto Miner trips (Spec §43, §73).
 //!
 //! PROPOSED: the whole trip is resolved at Start (fuel, wear and pressure are paid up front, with
 //! no pressure recovery inside the trip) and delivered at Collect once the runtime has passed, so
@@ -26,9 +26,9 @@ use crate::request_operation::{
     RequestResolution, finalize_request_operation, lock_request_operation,
 };
 use crate::{
-    ALL_MINING_DEPTHS, AutomationError, AutomationTrack, EquipmentTier, MiningNaturalRowClass,
-    apply_mining_disturbance, lock_recovered_mining_pressure, manual_mining_base_aexp,
-    mining_natural_row_class, mining_pickaxe_allows_resource,
+    ALL_MINING_DEPTHS, AutomationError, AutomationTrack, EquipmentTier, Machine,
+    MiningNaturalRowClass, apply_mining_disturbance, lock_recovered_mining_pressure,
+    manual_mining_base_aexp, mining_natural_row_class, mining_pickaxe_allows_resource,
     mining_pressure_weighted_natural_rows, physical_block_pressure_contribution,
 };
 
@@ -81,22 +81,19 @@ pub async fn issue_miner_challenge(
 }
 
 /// Verifies the challenge and resolves one trip. A wrong answer consumes the challenge.
-pub async fn commit_miner_start_v1(
+pub async fn commit_automation_start_v1(
     pool: &PgPool,
     discord_user_id: u64,
     external_request_key: &str,
+    machine: Machine,
     depth_index: u8,
     answer: i32,
 ) -> Result<MinerTripReceiptV1, AutomationError> {
     let actor = i64::try_from(discord_user_id).map_err(|_| AutomationError::SnowflakeOutOfRange)?;
-    let depth = *ALL_MINING_DEPTHS
-        .get(usize::from(depth_index))
-        .filter(|depth| depth.index() <= 10)
-        .ok_or(AutomationError::DepthLocked)?;
     let mut tx = pool.begin().await?;
     let mut hasher = Hasher::new();
     hasher.update(b"graphite.operation.automation-start.v1\0");
-    hasher.update(format!("{depth_index}/{answer}").as_bytes());
+    hasher.update(format!("{machine:?}/{depth_index}/{answer}").as_bytes());
     let (operation_id, player_id) = match lock_request_operation::<MinerTripReceiptV1>(
         &mut tx,
         actor,
@@ -134,7 +131,19 @@ pub async fn commit_miner_start_v1(
             .await?;
         return Err(AutomationError::ChallengeFailed);
     }
-    let receipt = start(&mut tx, operation_id, player_id, depth).await?;
+    let receipt = match machine {
+        Machine::Miner => {
+            let depth = *ALL_MINING_DEPTHS
+                .get(usize::from(depth_index))
+                .filter(|depth| depth.index() <= 10)
+                .ok_or(AutomationError::DepthLocked)?;
+            start(&mut tx, operation_id, player_id, depth).await?
+        }
+        Machine::Fisher => {
+            crate::automation_fisher::start_fisher(&mut tx, operation_id, player_id, depth_index)
+                .await?
+        }
+    };
     finalize_request_operation(
         &mut tx,
         operation_id,
@@ -331,16 +340,15 @@ async fn start(
     .execute(&mut **tx)
     .await?;
     let runtime_seconds = drill_from.unwrap_or(cycles) * CYCLE_MILLIS / 1_000;
-    sqlx::query(
-        "INSERT INTO automation_trips (player_id, machine, depth_index, ends_at, drops, activity_xp) \
-         VALUES ($1, 'MINER', $2, clock_timestamp() + make_interval(secs => $3), $4, $5)",
+    insert_trip(
+        tx,
+        player_id,
+        "MINER",
+        depth.index(),
+        runtime_seconds,
+        json!(drops),
+        (manual_aexp * 27 / 25).min(pool_cap),
     )
-    .bind(player_id)
-    .bind(i16::from(depth.index()))
-    .bind(runtime_seconds as f64)
-    .bind(json!(drops))
-    .bind((manual_aexp * 27 / 25).min(pool_cap))
-    .execute(&mut **tx)
     .await?;
     Ok(MinerTripReceiptV1 {
         operation_id,
@@ -349,6 +357,72 @@ async fn start(
         coal_used,
         runtime_seconds,
     })
+}
+
+/// AEXP removed from a trip whose rate is `own` while it overlaps a trip of rate `other` for
+/// `overlap` seconds. Both nominal rates are 45% of manual, so the account-wide 70% cap of the
+/// higher manual rate is `14/9` of the higher nominal rate, shared proportionally.
+fn overlap_cut(own: f64, other: f64, overlap: i64) -> i64 {
+    let total = own + other;
+    if total <= 0.0 {
+        return 0;
+    }
+    let factor = (own.max(other) * 14.0 / 9.0 / total).min(1.0);
+    (own * overlap as f64 * (1.0 - factor)).ceil() as i64
+}
+
+/// Stores a resolved trip, applying the two-machine AEXP cap against a still-running trip.
+pub(crate) async fn insert_trip(
+    tx: &mut Transaction<'_, Postgres>,
+    player_id: Uuid,
+    machine: &str,
+    index: u8,
+    seconds: i64,
+    drops: serde_json::Value,
+    mut activity_xp: i64,
+) -> Result<(), AutomationError> {
+    let other: Option<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT activity_xp, duration_seconds, \
+                GREATEST(0, FLOOR(EXTRACT(EPOCH FROM (ends_at - clock_timestamp()))))::BIGINT \
+           FROM automation_trips WHERE player_id = $1 AND machine <> $2 FOR UPDATE",
+    )
+    .bind(player_id)
+    .bind(machine)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some((other_xp, other_seconds, left)) = other
+        && left > 0
+        && other_seconds > 0
+        && seconds > 0
+    {
+        let own_rate = activity_xp as f64 / seconds as f64;
+        let other_rate = other_xp as f64 / other_seconds as f64;
+        let overlap = left.min(seconds);
+        activity_xp = (activity_xp - overlap_cut(own_rate, other_rate, overlap)).max(0);
+        sqlx::query(
+            "UPDATE automation_trips SET activity_xp = GREATEST(activity_xp - $3, 0) \
+              WHERE player_id = $1 AND machine <> $2",
+        )
+        .bind(player_id)
+        .bind(machine)
+        .bind(overlap_cut(other_rate, own_rate, overlap))
+        .execute(&mut **tx)
+        .await?;
+    }
+    sqlx::query(
+        "INSERT INTO automation_trips (player_id, machine, depth_index, ends_at, drops, activity_xp, duration_seconds) \
+         VALUES ($1, $2, $3, clock_timestamp() + make_interval(secs => $4), $5, $6, $7)",
+    )
+    .bind(player_id)
+    .bind(machine)
+    .bind(i16::from(index))
+    .bind(seconds as f64)
+    .bind(drops)
+    .bind(activity_xp)
+    .bind(seconds)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// Fuel burn in milliseconds; cycles after a Drill proc burn `100% - 0.2% per level`.
@@ -456,7 +530,15 @@ pub async fn commit_miner_collect_v1(
 
 #[cfg(test)]
 mod tests {
-    use super::burn_millis;
+    use super::{burn_millis, overlap_cut};
+
+    #[test]
+    fn two_machines_share_seventy_percent_of_the_higher_manual_rate() {
+        // Equal nominal rates 45 + 45 are cut to 70 in total: 10 each per second.
+        assert_eq!(overlap_cut(45.0, 45.0, 90), 900);
+        // A much slower partner does not bind the cap.
+        assert_eq!(overlap_cut(45.0, 9.0, 90), 0);
+    }
 
     #[test]
     fn drill_saves_fuel_only_after_the_proc() {

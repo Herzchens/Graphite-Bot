@@ -222,7 +222,7 @@ impl App {
     async fn execute(&self, request: CommandRequest) -> Reply {
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer (trips), /autofisher (upgrades only), /clan, /forge, /repair, /smelt, /upgrade, /bind, /rebirth, /enchant, /combine, /slot, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
+                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher, /clan, /forge, /repair, /smelt, /upgrade, /bind, /rebirth, /enchant, /combine, /slot, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -923,13 +923,19 @@ impl App {
         }
     }
 
-    async fn miner_trip_reply(
+    async fn trip_reply(
         &self,
+        machine: Machine,
         discord_user_id: u64,
         external_request_key: &str,
         request: AutomationRequest,
     ) -> Reply {
         let pool = self.store.pool();
+        let command = if machine == Machine::Miner {
+            "am"
+        } else {
+            "af"
+        };
         let outcome = match request {
             AutomationRequest::Start {
                 depth,
@@ -938,26 +944,42 @@ impl App {
                 .await
                 .map(|(left, right)| {
                     format!(
-                        "Verification: reply `g am start {depth} <{left} + {right}>` within 2 minutes."
+                        "Verification: reply `g {command} start {depth} <{left} + {right}>` within 2 minutes."
                     )
                 }),
             AutomationRequest::Start {
                 depth,
                 answer: Some(answer),
-            } => graphite_services::commit_miner_start_v1(
+            } => graphite_services::commit_automation_start_v1(
                 pool,
                 discord_user_id,
                 external_request_key,
+                machine,
                 depth,
                 answer,
             )
             .await
             .map(|trip| {
                 format!(
-                    "Auto Miner left for {} cycles using {} Coal; `g am collect` in {} seconds.",
+                    "Left for {} cycles using {} Coal; `g {command} collect` in {} seconds.",
                     trip.cycles, trip.coal_used, trip.runtime_seconds
                 )
             }),
+            _ if machine == Machine::Fisher => match pool.begin().await {
+                Ok(tx) => graphite_services::commit_fisher_collect_v1(
+                    tx,
+                    discord_user_id,
+                    external_request_key,
+                )
+                .await
+                .map(|receipt| {
+                    format!(
+                        "Collected {} fish and {} AEXP; {} fish still stored.",
+                        receipt.delivered, receipt.activity_xp, receipt.remaining
+                    )
+                }),
+                Err(error) => Err(error.into()),
+            },
             _ => match pool.begin().await {
                 Ok(tx) => graphite_services::commit_miner_collect_v1(
                     tx,
@@ -977,7 +999,7 @@ impl App {
         };
         match outcome {
             Ok(text) => Reply::private(text),
-            Err(error) => Reply::private(format!("Auto Miner: {error}")),
+            Err(error) => Reply::private(format!("Automation: {error}")),
         }
     }
 
@@ -995,11 +1017,8 @@ impl App {
             request,
             AutomationRequest::Start { .. } | AutomationRequest::Collect
         ) {
-            if machine != Machine::Miner {
-                return Reply::private("Auto Fisher trips are not available yet.");
-            }
             return self
-                .miner_trip_reply(discord_user_id, &external_request_key, request)
+                .trip_reply(machine, discord_user_id, &external_request_key, request)
                 .await;
         }
         if let AutomationRequest::Tool(item_id) = request {
@@ -2729,9 +2748,13 @@ fn automation_command(name: &str, description: &str, machine: Machine) -> Create
                 .add_string_choice("Collect trip", "collect"),
         )
         .add_option(
-            CreateCommandOption::new(CommandOptionType::Integer, "depth", "Trip depth 0-10")
-                .min_int_value(0)
-                .max_int_value(10),
+            CreateCommandOption::new(
+                CommandOptionType::Integer,
+                "depth",
+                "Mine depth 0-10 or fishing area 0-5",
+            )
+            .min_int_value(0)
+            .max_int_value(10),
         )
         .add_option(CreateCommandOption::new(
             CommandOptionType::Integer,
@@ -3511,7 +3534,7 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
         ),
         automation_command(
             "autofisher",
-            "Auto Fisher unlock and upgrades",
+            "Auto Fisher unlock, upgrades and trips",
             Machine::Fisher,
         ),
         CreateCommand::new("forge")
