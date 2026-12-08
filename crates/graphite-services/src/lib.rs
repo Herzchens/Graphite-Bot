@@ -1,7 +1,12 @@
 mod action_speed;
 mod advanced_forge_jobs;
 mod automation;
+mod automation_trip;
 mod catch_sale;
+pub use automation_trip::{
+    MinerCollectReceiptV1, MinerTripReceiptV1, commit_miner_collect_v1, commit_miner_start_v1,
+    issue_miner_challenge,
+};
 mod clan;
 mod clan_policy;
 mod clan_reroll;

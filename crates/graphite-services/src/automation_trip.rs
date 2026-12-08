@@ -1,0 +1,429 @@
+//! Auto Miner trips (Spec §43, §73).
+//!
+//! PROPOSED: the whole trip is resolved at Start (fuel, wear and pressure are paid up front, with
+//! no pressure recovery inside the trip) and delivered at Collect once the runtime has passed, so
+//! nothing can be recalled or re-rolled. AEXP is 45% of manual play at 12 actions per 120 s with the
+//! same rolls, i.e. 27/25 of the manual base per work unit. Drill is not applied yet.
+
+use blake3::Hasher;
+use graphite_core::{DomainRng, OperationId, RootSeed};
+use graphite_items::{
+    StackDeliveryMutationError, StackDeliveryMutationRequest, apply_stack_delivery_mutation,
+};
+use graphite_progression::{
+    ActivityXpMutationKind, ActivityXpMutationRequest, apply_activity_xp_mutation,
+    lock_activity_xp_settlement_context,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sqlx::{PgPool, Postgres, Row, Transaction};
+use uuid::Uuid;
+
+use crate::manual_mining::{ManualMiningDropV1, apply_fortune, apply_smelt, automation_pickaxe};
+use crate::request_operation::{
+    RequestResolution, finalize_request_operation, lock_request_operation,
+};
+use crate::{
+    ALL_MINING_DEPTHS, AutomationError, AutomationTrack, EquipmentTier, MiningNaturalRowClass,
+    apply_mining_disturbance, lock_recovered_mining_pressure, manual_mining_base_aexp,
+    mining_natural_row_class, mining_pickaxe_allows_resource,
+    mining_pressure_weighted_natural_rows, physical_block_pressure_contribution,
+};
+
+const CYCLE_MILLIS: i64 = 120_000;
+const UNITS_PER_CYCLE: u32 = 5;
+const STACK_CAP: i64 = 64;
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct MinerTripReceiptV1 {
+    pub operation_id: Uuid,
+    pub player_id: Uuid,
+    pub cycles: i64,
+    pub coal_used: i64,
+    pub runtime_seconds: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct MinerCollectReceiptV1 {
+    pub operation_id: Uuid,
+    pub player_id: Uuid,
+    pub activity_xp: i64,
+    pub drops: Vec<(String, i64)>,
+}
+
+/// Issues a fresh arithmetic challenge for a Start at `depth_index`; replaces any earlier one.
+pub async fn issue_miner_challenge(
+    pool: &PgPool,
+    discord_user_id: u64,
+    depth_index: u8,
+) -> Result<(u8, u8), AutomationError> {
+    let actor = i64::try_from(discord_user_id).map_err(|_| AutomationError::SnowflakeOutOfRange)?;
+    let seed = *RootSeed::generate().as_bytes();
+    let (left, right) = (10 + seed[0] % 90, 10 + seed[1] % 90);
+    let stored = sqlx::query(
+        "INSERT INTO automation_challenges (player_id, depth_index, answer, expires_at) \
+         SELECT id, $2, $3, clock_timestamp() + interval '2 minutes' FROM players \
+          WHERE discord_user_id = $1 AND status = 'ACTIVE' \
+         ON CONFLICT (player_id) DO UPDATE SET depth_index = EXCLUDED.depth_index, \
+           answer = EXCLUDED.answer, expires_at = EXCLUDED.expires_at",
+    )
+    .bind(actor)
+    .bind(i16::from(depth_index))
+    .bind(i32::from(left) + i32::from(right))
+    .execute(pool)
+    .await?;
+    if stored.rows_affected() != 1 {
+        return Err(AutomationError::PlayerNotFound);
+    }
+    Ok((left, right))
+}
+
+/// Verifies the challenge and resolves one trip. A wrong answer consumes the challenge.
+pub async fn commit_miner_start_v1(
+    pool: &PgPool,
+    discord_user_id: u64,
+    external_request_key: &str,
+    depth_index: u8,
+    answer: i32,
+) -> Result<MinerTripReceiptV1, AutomationError> {
+    let actor = i64::try_from(discord_user_id).map_err(|_| AutomationError::SnowflakeOutOfRange)?;
+    let depth = *ALL_MINING_DEPTHS
+        .get(usize::from(depth_index))
+        .filter(|depth| depth.index() <= 10)
+        .ok_or(AutomationError::DepthLocked)?;
+    let mut tx = pool.begin().await?;
+    let mut hasher = Hasher::new();
+    hasher.update(b"graphite.operation.automation-start.v1\0");
+    hasher.update(format!("{depth_index}/{answer}").as_bytes());
+    let (operation_id, player_id) = match lock_request_operation::<MinerTripReceiptV1>(
+        &mut tx,
+        actor,
+        external_request_key,
+        "AUTOMATION_START",
+        1,
+        hasher.finalize().as_bytes(),
+    )
+    .await?
+    {
+        RequestResolution::Replay(receipt) => {
+            tx.commit().await?;
+            return Ok(receipt);
+        }
+        RequestResolution::Pending {
+            operation_id,
+            player_id,
+        } => (operation_id, player_id),
+    };
+    lock_activity_xp_settlement_context(&mut tx, operation_id, player_id).await?;
+    let passed = sqlx::query(
+        "DELETE FROM automation_challenges WHERE player_id = $1 AND depth_index = $2 \
+            AND answer = $3 AND expires_at > clock_timestamp()",
+    )
+    .bind(player_id)
+    .bind(i16::from(depth_index))
+    .bind(answer)
+    .execute(&mut *tx)
+    .await?;
+    if passed.rows_affected() != 1 {
+        tx.rollback().await?;
+        sqlx::query("DELETE FROM automation_challenges WHERE player_id = $1")
+            .bind(player_id)
+            .execute(pool)
+            .await?;
+        return Err(AutomationError::ChallengeFailed);
+    }
+    let receipt = start(&mut tx, operation_id, player_id, depth).await?;
+    finalize_request_operation(
+        &mut tx,
+        operation_id,
+        player_id,
+        "automation.started",
+        &serde_json::to_value(&receipt)?,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(receipt)
+}
+
+async fn start(
+    tx: &mut Transaction<'_, Postgres>,
+    operation_id: Uuid,
+    player_id: Uuid,
+    depth: crate::MiningDepth,
+) -> Result<MinerTripReceiptV1, AutomationError> {
+    let machine = sqlx::query(
+        "SELECT levels, fuel_coal, tool_item_id FROM automation_machines \
+          WHERE player_id = $1 AND machine = 'MINER' FOR UPDATE",
+    )
+    .bind(player_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(AutomationError::NotUnlocked)?;
+    let levels: serde_json::Value = machine.try_get("levels")?;
+    let level = |track: AutomationTrack| {
+        levels
+            .get(track.code())
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0)
+    };
+    if i64::from(depth.index()) > level(AutomationTrack::DeepSeek) / 5 {
+        return Err(AutomationError::DepthLocked);
+    }
+    let busy: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM automation_trips WHERE player_id = $1 AND machine = 'MINER')",
+    )
+    .bind(player_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if busy {
+        return Err(AutomationError::TripActive);
+    }
+    let tool: Uuid = machine
+        .try_get::<Option<Uuid>, _>("tool_item_id")?
+        .ok_or(AutomationError::NoTool)?;
+    let pickaxe = automation_pickaxe(tx, player_id, tool)
+        .await?
+        .ok_or(AutomationError::UnsupportedTool)?;
+    let coal = i64::from(machine.try_get::<i32, _>("fuel_coal")?);
+    let millis_per_coal = 600_000 + 3_840 * level(AutomationTrack::Fuel);
+    let max_cycles = coal * millis_per_coal / CYCLE_MILLIS;
+    if max_cycles == 0 {
+        return Err(AutomationError::NoFuel);
+    }
+    let slots = 12 + level(AutomationTrack::Storage) * 2 / 5;
+    let pool_cap = 4_000 + 200 * level(AutomationTrack::ExperiencePool);
+    let radar = 1.0 - (-(level(AutomationTrack::Radar) as f64) / 70.0).exp();
+    // Per-mille keeps the weight sum inside u64.
+    let ore_permille = 1_000 + (350.0 * radar).round() as u64;
+
+    let root: Vec<u8> = sqlx::query_scalar("SELECT rng_root FROM operations WHERE id = $1")
+        .bind(operation_id)
+        .fetch_one(&mut **tx)
+        .await?;
+    let root = RootSeed::from_bytes(
+        root.try_into()
+            .map_err(|_| AutomationError::InvalidStoredState)?,
+    );
+    let operation = OperationId::from_uuid(operation_id);
+    let draw = |domain: String, below: u64| {
+        DomainRng::derive(root, operation, &domain).sample_uniform_below(below)
+    };
+
+    let mut pressure = lock_recovered_mining_pressure(tx, player_id, depth).await?;
+    let mut totals = std::collections::BTreeMap::<&'static str, i64>::new();
+    let (mut cycles, mut wear, mut blocks, mut manual_aexp) = (0_i64, 0_i64, 0_u64, 0_i64);
+    let (roll_min, roll_max) = pickaxe.rolls;
+    'trip: while cycles < max_cycles {
+        for unit in 0..UNITS_PER_CYCLE {
+            let tag = format!("automation.miner.v1.{cycles}.{unit}");
+            let rolls = u64::from(roll_min)
+                + draw(format!("{tag}.count"), u64::from(roll_max - roll_min) + 1)?;
+            let mut keys = Vec::new();
+            let mut weights = Vec::new();
+            for row in mining_pressure_weighted_natural_rows(depth, pressure)? {
+                if !mining_pickaxe_allows_resource(pickaxe.tier, row.content_key)? {
+                    continue;
+                }
+                let radar_permille = match mining_natural_row_class(row.content_key) {
+                    MiningNaturalRowClass::OrdinaryOre => ore_permille,
+                    _ => 1_000,
+                };
+                let rare = row.content_key.starts_with("resource.gem.");
+                let gold = match pickaxe.tier {
+                    EquipmentTier::Gold if rare => 6,
+                    EquipmentTier::Gold => 5,
+                    _ => 1,
+                };
+                keys.push(row.content_key);
+                weights.push(
+                    row.weight
+                        .saturating_mul(radar_permille)
+                        .saturating_mul(gold),
+                );
+            }
+            if keys.is_empty() {
+                return Err(AutomationError::UnsupportedTool);
+            }
+            for roll in 0..rolls {
+                let index = DomainRng::derive(root, operation, &format!("{tag}.{roll}"))
+                    .sample_weighted(&weights)?;
+                *totals.entry(keys[index]).or_insert(0) += 1;
+            }
+            blocks += rolls;
+            manual_aexp += manual_mining_base_aexp(depth, rolls);
+            pressure = pressure.disturbed(depth, physical_block_pressure_contribution(rolls))?;
+            // Unbreaking ignores each durability event with 2% chance per level.
+            if draw(format!("{tag}.unbreaking"), 50)? >= u64::from(pickaxe.unbreaking) {
+                wear += 1;
+                if wear >= pickaxe.durability {
+                    cycles += 1;
+                    break 'trip;
+                }
+            }
+        }
+        cycles += 1;
+        // Stop before the next cycle once storage or the Experience Pool is full. Fortune and
+        // Smelt run at the end, so their worst case is reserved here.
+        let used: i64 = totals
+            .values()
+            .map(|quantity| {
+                let most = quantity + (quantity * i64::from(pickaxe.fortune) + 49) / 50;
+                (most + STACK_CAP - 1) / STACK_CAP + i64::from(pickaxe.smelt > 0)
+            })
+            .sum();
+        if used >= slots || manual_aexp * 27 / 25 >= pool_cap {
+            break;
+        }
+    }
+    apply_fortune(&mut totals, pickaxe.fortune, root, operation)?;
+    let mut drops: Vec<ManualMiningDropV1> = totals
+        .into_iter()
+        .map(|(content_key, quantity)| ManualMiningDropV1 {
+            content_key: content_key.to_owned(),
+            quantity,
+        })
+        .collect();
+    apply_smelt(tx, &mut drops, pickaxe.smelt, root, operation)
+        .await
+        .map_err(|_| AutomationError::InvalidStoredState)?;
+    apply_mining_disturbance(
+        tx,
+        player_id,
+        depth,
+        physical_block_pressure_contribution(blocks),
+    )
+    .await?;
+    sqlx::query(
+        "UPDATE item_instances SET current_durability = GREATEST(current_durability - $2, 0), \
+           is_broken = current_durability <= $2 WHERE id = $1",
+    )
+    .bind(tool)
+    .bind(wear)
+    .execute(&mut **tx)
+    .await?;
+    let coal_used = (cycles * CYCLE_MILLIS + millis_per_coal - 1) / millis_per_coal;
+    sqlx::query(
+        "UPDATE automation_machines SET fuel_coal = fuel_coal - $2 \
+          WHERE player_id = $1 AND machine = 'MINER'",
+    )
+    .bind(player_id)
+    .bind(i32::try_from(coal_used).map_err(|_| AutomationError::HopperLimit)?)
+    .execute(&mut **tx)
+    .await?;
+    let runtime_seconds = cycles * CYCLE_MILLIS / 1_000;
+    sqlx::query(
+        "INSERT INTO automation_trips (player_id, machine, depth_index, ends_at, drops, activity_xp) \
+         VALUES ($1, 'MINER', $2, clock_timestamp() + make_interval(secs => $3), $4, $5)",
+    )
+    .bind(player_id)
+    .bind(i16::from(depth.index()))
+    .bind(runtime_seconds as f64)
+    .bind(json!(drops))
+    .bind((manual_aexp * 27 / 25).min(pool_cap))
+    .execute(&mut **tx)
+    .await?;
+    Ok(MinerTripReceiptV1 {
+        operation_id,
+        player_id,
+        cycles,
+        coal_used,
+        runtime_seconds,
+    })
+}
+
+/// Delivers a returned trip exactly once.
+pub async fn commit_miner_collect_v1(
+    mut tx: Transaction<'_, Postgres>,
+    discord_user_id: u64,
+    external_request_key: &str,
+) -> Result<MinerCollectReceiptV1, AutomationError> {
+    let actor = i64::try_from(discord_user_id).map_err(|_| AutomationError::SnowflakeOutOfRange)?;
+    let (operation_id, player_id) = match lock_request_operation::<MinerCollectReceiptV1>(
+        &mut tx,
+        actor,
+        external_request_key,
+        "AUTOMATION_COLLECT",
+        1,
+        blake3::hash(b"graphite.operation.automation-collect.v1").as_bytes(),
+    )
+    .await?
+    {
+        RequestResolution::Replay(receipt) => {
+            tx.commit().await?;
+            return Ok(receipt);
+        }
+        RequestResolution::Pending {
+            operation_id,
+            player_id,
+        } => (operation_id, player_id),
+    };
+    lock_activity_xp_settlement_context(&mut tx, operation_id, player_id).await?;
+    let trip: Option<(serde_json::Value, i64, i64)> = sqlx::query_as(
+        "SELECT drops, activity_xp, \
+                GREATEST(0, CEIL(EXTRACT(EPOCH FROM (ends_at - clock_timestamp()))))::BIGINT \
+           FROM automation_trips WHERE player_id = $1 AND machine = 'MINER' FOR UPDATE",
+    )
+    .bind(player_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (drops, activity_xp, remaining) = trip.ok_or(AutomationError::NoTrip)?;
+    if remaining > 0 {
+        return Err(AutomationError::StillRunning(remaining));
+    }
+    let drops: Vec<ManualMiningDropV1> = serde_json::from_value(drops)?;
+    for drop in &drops {
+        apply_stack_delivery_mutation(
+            &mut tx,
+            &StackDeliveryMutationRequest {
+                operation_id,
+                player_id,
+                mutation_key: format!("automation:drop:{}", drop.content_key),
+                definition_key: drop.content_key.clone(),
+                definition_version: 1,
+                quantity: drop.quantity,
+                source: "AUTO_MINER".to_owned(),
+                provenance: json!({"activity": "MINING", "mode": "AUTOMATION"}),
+            },
+        )
+        .await
+        .map_err(|error: StackDeliveryMutationError| AutomationError::Deliver(error))?;
+    }
+    if activity_xp > 0 {
+        apply_activity_xp_mutation(
+            &mut tx,
+            &ActivityXpMutationRequest {
+                operation_id,
+                player_id,
+                mutation_key: "automation:aexp".to_owned(),
+                kind: ActivityXpMutationKind::Grant,
+                amount: activity_xp,
+                source: "AUTO_MINER".to_owned(),
+                provenance: json!({"activity": "MINING", "mode": "AUTOMATION"}),
+            },
+        )
+        .await?;
+    }
+    sqlx::query("DELETE FROM automation_trips WHERE player_id = $1 AND machine = 'MINER'")
+        .bind(player_id)
+        .execute(&mut *tx)
+        .await?;
+    let receipt = MinerCollectReceiptV1 {
+        operation_id,
+        player_id,
+        activity_xp,
+        drops: drops
+            .into_iter()
+            .map(|drop| (drop.content_key, drop.quantity))
+            .collect(),
+    };
+    finalize_request_operation(
+        &mut tx,
+        operation_id,
+        player_id,
+        "automation.collected",
+        &serde_json::to_value(&receipt)?,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(receipt)
+}

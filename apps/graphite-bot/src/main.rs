@@ -143,6 +143,12 @@ enum ClanRequest {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum AutomationRequest {
     Status,
+    /// Without an answer a new challenge is issued.
+    Start {
+        depth: u8,
+        answer: Option<i32>,
+    },
+    Collect,
     /// Positive loads Coal, negative takes it back.
     Fuel(i64),
     /// `None` removes the installed tool.
@@ -216,7 +222,7 @@ impl App {
     async fn execute(&self, request: CommandRequest) -> Reply {
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher (upgrades only), /clan, /forge, /repair, /smelt, /upgrade, /bind, /rebirth, /enchant, /combine, /slot, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
+                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer (trips), /autofisher (upgrades only), /clan, /forge, /repair, /smelt, /upgrade, /bind, /rebirth, /enchant, /combine, /slot, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -917,6 +923,64 @@ impl App {
         }
     }
 
+    async fn miner_trip_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: &str,
+        request: AutomationRequest,
+    ) -> Reply {
+        let pool = self.store.pool();
+        let outcome = match request {
+            AutomationRequest::Start {
+                depth,
+                answer: None,
+            } => graphite_services::issue_miner_challenge(pool, discord_user_id, depth)
+                .await
+                .map(|(left, right)| {
+                    format!(
+                        "Verification: reply `g am start {depth} <{left} + {right}>` within 2 minutes."
+                    )
+                }),
+            AutomationRequest::Start {
+                depth,
+                answer: Some(answer),
+            } => graphite_services::commit_miner_start_v1(
+                pool,
+                discord_user_id,
+                external_request_key,
+                depth,
+                answer,
+            )
+            .await
+            .map(|trip| {
+                format!(
+                    "Auto Miner left for {} cycles using {} Coal; `g am collect` in {} seconds.",
+                    trip.cycles, trip.coal_used, trip.runtime_seconds
+                )
+            }),
+            _ => match pool.begin().await {
+                Ok(tx) => graphite_services::commit_miner_collect_v1(
+                    tx,
+                    discord_user_id,
+                    external_request_key,
+                )
+                .await
+                .map(|receipt| {
+                    let mut text = format!("Collected {} AEXP.", receipt.activity_xp);
+                    for (key, quantity) in receipt.drops {
+                        text.push_str(&format!("\n{key} ×{quantity}"));
+                    }
+                    text
+                }),
+                Err(error) => Err(error.into()),
+            },
+        };
+        match outcome {
+            Ok(text) => Reply::private(text),
+            Err(error) => Reply::private(format!("Auto Miner: {error}")),
+        }
+    }
+
     async fn automation_reply(
         &self,
         discord_user_id: u64,
@@ -927,6 +991,17 @@ impl App {
         let CommandPayload::Automation(Some(request)) = payload else {
             return Reply::private(AUTOMATION_USAGE);
         };
+        if matches!(
+            request,
+            AutomationRequest::Start { .. } | AutomationRequest::Collect
+        ) {
+            if machine != Machine::Miner {
+                return Reply::private("Auto Fisher trips are not available yet.");
+            }
+            return self
+                .miner_trip_reply(discord_user_id, &external_request_key, request)
+                .await;
+        }
         if let AutomationRequest::Tool(item_id) = request {
             let tx = match self.store.pool().begin().await {
                 Ok(tx) => tx,
@@ -2031,7 +2106,7 @@ fn render_stats(stats: &graphite_services::PlayerStats) -> String {
     )
 }
 
-const AUTOMATION_USAGE: &str = "Usage: `g am` / `g af`, `unlock [confirm <price>]`, `up <trait> [levels|all] [confirm <price>]`.";
+const AUTOMATION_USAGE: &str = "Usage: `g am` / `g af`, `unlock [confirm <price>]`, `up <trait> [levels|all] [confirm <price>]`, `fuel <n>`, `tool <id>`, `start <depth 0-10> [answer]`, `collect`.";
 
 const BIND_USAGE: &str = "Usage: `g bind <item id>` for a quote, then `g bind <item id> <money>`.";
 
@@ -2245,6 +2320,16 @@ fn parse_automation_request(args: &str) -> Option<AutomationRequest> {
             ));
         }
         ["tool", "remove"] if confirm.is_none() => return Some(AutomationRequest::Tool(None)),
+        ["collect"] if confirm.is_none() => return Some(AutomationRequest::Collect),
+        ["start", depth, answer @ ..] if confirm.is_none() && answer.len() <= 1 => {
+            return Some(AutomationRequest::Start {
+                depth: depth.parse().ok().filter(|depth| *depth <= 10)?,
+                answer: match answer.first() {
+                    Some(answer) => Some(answer.parse().ok()?),
+                    None => None,
+                },
+            });
+        }
         ["tool", item] if confirm.is_none() => {
             return Some(AutomationRequest::Tool(Some(item.parse().ok()?)));
         }
@@ -2639,8 +2724,20 @@ fn automation_command(name: &str, description: &str, machine: Machine) -> Create
                 .add_string_choice("Upgrade", "upgrade")
                 .add_string_choice("Load Coal", "fuel")
                 .add_string_choice("Take Coal", "take")
-                .add_string_choice("Install or remove tool", "tool"),
+                .add_string_choice("Install or remove tool", "tool")
+                .add_string_choice("Start trip", "start")
+                .add_string_choice("Collect trip", "collect"),
         )
+        .add_option(
+            CreateCommandOption::new(CommandOptionType::Integer, "depth", "Trip depth 0-10")
+                .min_int_value(0)
+                .max_int_value(10),
+        )
+        .add_option(CreateCommandOption::new(
+            CommandOptionType::Integer,
+            "answer",
+            "Verification answer",
+        ))
         .add_option(CreateCommandOption::new(
             CommandOptionType::String,
             "item",
@@ -2987,8 +3084,11 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
             let mut upgrade = String::new();
             let mut item = "remove".to_owned();
             let (mut levels, mut confirm) = (None, None);
+            let (mut depth, mut answer) = (0, None);
             for option in options {
                 match (option.name.as_str(), &option.value) {
+                    ("depth", CommandDataOptionValue::Integer(value)) => depth = *value,
+                    ("answer", CommandDataOptionValue::Integer(value)) => answer = Some(*value),
                     ("action", CommandDataOptionValue::String(value)) => action.clone_from(value),
                     ("trait", CommandDataOptionValue::String(value)) => upgrade.clone_from(value),
                     ("item", CommandDataOptionValue::String(value)) => item.clone_from(value),
@@ -3000,6 +3100,10 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
             let confirm = confirm.map_or_else(String::new, |price| format!("confirm {price}"));
             let args = match action.as_str() {
                 "tool" => format!("tool {item}"),
+                "start" => format!(
+                    "start {depth} {}",
+                    answer.map_or_else(String::new, |answer: i64| answer.to_string())
+                ),
                 "fuel" | "take" => format!("{action} {}", levels.unwrap_or(0)),
                 "unlock" => format!("unlock {confirm}"),
                 "upgrade" => format!(
@@ -3402,7 +3506,7 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
             ),
         automation_command(
             "autominer",
-            "Auto Miner unlock and upgrades",
+            "Auto Miner unlock, upgrades and trips",
             Machine::Miner,
         ),
         automation_command(

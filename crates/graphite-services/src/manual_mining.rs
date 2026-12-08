@@ -659,7 +659,7 @@ fn tool_enchants(
 }
 
 /// Fortune X: +20% expected quantity of ordinary ore, without extra wear, pressure or EXP.
-fn apply_fortune(
+pub(crate) fn apply_fortune(
     totals: &mut std::collections::BTreeMap<&'static str, i64>,
     level: u8,
     root: RootSeed,
@@ -693,7 +693,7 @@ fn is_fortune_ore(key: &str) -> bool {
 
 /// Smelt X: each raw ore unit has a 20% chance (2% per level) to arrive as its ingot, with no fuel,
 /// time or Smelting EXP.
-async fn apply_smelt(
+pub(crate) async fn apply_smelt(
     tx: &mut Transaction<'_, Postgres>,
     drops: &mut Vec<ManualMiningDropV1>,
     level: u8,
@@ -769,6 +769,81 @@ fn ordinary_tool_stats(tier: &str) -> Option<(EquipmentTier, (u8, u8), u32)> {
         "GRAPHITE" => (T::Graphite, (18, 26), 25),
         _ => return None,
     })
+}
+
+pub(crate) struct AutomationPickaxe {
+    pub tier: EquipmentTier,
+    pub rolls: (u8, u8),
+    pub fortune: u8,
+    pub smelt: u8,
+    pub unbreaking: u8,
+    pub durability: i64,
+}
+
+/// Locks the Pickaxe installed in a machine and reads it with the manual stat rules; `None` when it
+/// is broken or carries anything Mining does not compose.
+pub(crate) async fn automation_pickaxe(
+    tx: &mut Transaction<'_, Postgres>,
+    player_id: Uuid,
+    item_id: Uuid,
+) -> Result<Option<AutomationPickaxe>, sqlx::Error> {
+    let row = sqlx::query(
+        "SELECT i.current_durability, i.is_broken, d.data, \
+                (SELECT jsonb_object_agg(e.enchant_key, e.level) FROM item_instance_embedded_enchants e \
+                  WHERE e.item_instance_id = i.id) AS enchants, \
+                (SELECT LEAST(x.upgrade_level, 1000)::BIGINT FROM item_instance_equipment_structural_state x \
+                  WHERE x.item_instance_id = i.id) AS upgrade_level \
+           FROM item_instances i \
+           JOIN item_definition_versions d ON d.key = i.definition_key AND d.version = i.definition_version \
+          WHERE i.id = $1 AND i.owner_player_id = $2 AND i.location = 'AUTOMATION_SLOT' \
+            AND d.is_ordinary_equipment FOR UPDATE OF i",
+    )
+    .bind(item_id)
+    .bind(player_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let enchants: Option<serde_json::Value> = row.try_get("enchants")?;
+    let level = row
+        .try_get::<Option<i64>, _>("upgrade_level")?
+        .and_then(|level| u64::try_from(level).ok())
+        .filter(|level| *level <= MAX_LIVE_UPGRADE_LEVEL);
+    let data: serde_json::Value = row.try_get("data")?;
+    let durability: Option<i64> = row.try_get("current_durability")?;
+    let stats = data
+        .get("tier")
+        .and_then(serde_json::Value::as_str)
+        .and_then(ordinary_tool_stats);
+    let (Some((efficiency, unbreaking, fortune, smelt)), Some(level), Some((tier, rolls, _))) = (
+        tool_enchants(enchants.as_ref(), CanonicalEnchant::Efficiency),
+        level,
+        stats,
+    ) else {
+        return Ok(None);
+    };
+    let Some(durability) = durability.filter(|left| *left > 0) else {
+        return Ok(None);
+    };
+    if row.try_get("is_broken")? {
+        return Ok(None);
+    }
+    let roll = |base: u8| {
+        upgraded_roll(base, level).ok().and_then(|upgraded| {
+            u8::try_from(enchanted_stat(u32::from(upgraded), efficiency, 5, 100)).ok()
+        })
+    };
+    Ok(roll(rolls.0)
+        .zip(roll(rolls.1))
+        .map(|rolls| AutomationPickaxe {
+            tier,
+            rolls,
+            fortune,
+            smelt,
+            unbreaking,
+            durability,
+        }))
 }
 
 struct ExpeditionKit {
