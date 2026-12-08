@@ -164,3 +164,61 @@ pub async fn load_account_leaderboard(
         viewer_hidden: own.try_get("leaderboard_hidden")?,
     })
 }
+
+/// PROPOSED cosmetic tiers (spec §54 names no catalog). They derive from committed operations, so
+/// an earned tier stays earned and needs no separate history.
+const ACHIEVEMENT_TIERS: [(&str, [i64; 3]); 5] = [
+    ("Expeditioner", [10, 100, 1_000]),
+    ("Excavator", [100, 5_000, 100_000]),
+    ("Monster Hunter", [10, 250, 5_000]),
+    ("Angler", [10, 500, 10_000]),
+    ("Quest Keeper", [5, 50, 500]),
+];
+
+impl PlayerStats {
+    /// Earned tiers as `Name I..III`; a category stays hidden until its first tier.
+    #[must_use]
+    pub fn achievements(&self) -> Vec<String> {
+        let values = [
+            self.successful_expeditions,
+            self.blocks_mined,
+            self.monsters_killed,
+            self.fishing_casts,
+            self.quests_claimed,
+        ];
+        ACHIEVEMENT_TIERS
+            .iter()
+            .zip(values)
+            .filter_map(|((name, thresholds), value)| {
+                let tier = thresholds.iter().take_while(|goal| value >= **goal).count();
+                let numeral = ["I", "II", "III"].get(tier.checked_sub(1)?)?;
+                Some(format!("{name} {numeral}"))
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod achievement_tests {
+    use super::*;
+
+    #[test]
+    fn tiers_unlock_at_their_thresholds_and_unearned_categories_stay_hidden() {
+        let stats = PlayerStats {
+            account_level: 1,
+            xp_into_level: 0,
+            xp_to_next: None,
+            activity_level: 0,
+            activity_xp_points: 0,
+            successful_expeditions: 9,
+            blocks_mined: 100,
+            monsters_killed: 250,
+            fishing_casts: 1_000_000,
+            quests_claimed: 0,
+        };
+        assert_eq!(
+            stats.achievements(),
+            ["Excavator I", "Monster Hunter II", "Angler III"]
+        );
+    }
+}

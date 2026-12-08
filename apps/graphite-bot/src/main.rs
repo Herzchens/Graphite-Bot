@@ -527,7 +527,7 @@ impl App {
                     profile.starter_item_count,
                     profile.wallet.get(),
                     profile.bank.get(),
-                    render_stats(&stats)
+                    render_stats(&stats) + &render_achievements(&stats)
                 ))
             }
             Ok(None) => {
@@ -1946,6 +1946,18 @@ fn parse_leaderboard_request(args: &str) -> Option<Option<bool>> {
         "show" => Some(Some(false)),
         _ => None,
     }
+}
+
+fn render_achievements(stats: &graphite_services::PlayerStats) -> String {
+    let earned = stats.achievements();
+    if earned.is_empty() {
+        return String::new();
+    }
+    format!(
+        "
+Achievements: {}",
+        earned.join(", ")
+    )
 }
 
 fn render_stats(stats: &graphite_services::PlayerStats) -> String {
