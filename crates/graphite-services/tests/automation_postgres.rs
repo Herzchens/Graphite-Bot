@@ -296,6 +296,37 @@ async fn auto_fisher_stores_fish_and_delivers_them_once() {
     .execute(store.pool())
     .await
     .unwrap();
+    // Four active categories do not fit a Rod without Bait Rack.
+    for kind in ["QUALITY", "STURDY", "SCHOOL"] {
+        sqlx::query(
+            "INSERT INTO player_active_fishing_baits (player_id, bait_kind, definition_key,              definition_version, activated_by_operation_id)              SELECT $1, $2, 'fishing.bait.' || LOWER($2), 1, id FROM operations               WHERE player_id = $1 LIMIT 1",
+        )
+        .bind(player)
+        .bind(kind)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    }
+    let (left, right) = issue_miner_challenge(store.pool(), discord, 0)
+        .await
+        .unwrap();
+    let refused = commit_automation_start_v1(
+        store.pool(),
+        discord,
+        &key(),
+        Machine::Fisher,
+        0,
+        i32::from(left) + i32::from(right),
+    )
+    .await;
+    assert!(matches!(refused, Err(AutomationError::TooManyBaits)));
+    sqlx::query(
+        "DELETE FROM player_active_fishing_baits WHERE player_id = $1 AND bait_kind <> 'RARE'",
+    )
+    .bind(player)
+    .execute(store.pool())
+    .await
+    .unwrap();
     let (left, right) = issue_miner_challenge(store.pool(), discord, 0)
         .await
         .unwrap();

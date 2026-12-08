@@ -1,7 +1,7 @@
 //! Auto Fisher trips (Spec §43).
 //!
-//! PROPOSED, fail-closed scope: only +0 ordinary Rods with at most Lure, Unbreaking, Strengthen, Luck, Multi Treasure and Mending; over-capability fish are
-//! lost and Enchant Book treasure yields nothing. Radar applies its junk and treasure weights; the size-tail bias is not
+//! PROPOSED, fail-closed scope: only +0 ordinary Rods with any Rod enchant; over-capability fish are
+//! lost (so Sharp Hook has nothing to act on) and Enchant Book treasure yields nothing. Radar applies its junk and treasure weights; the size-tail bias is not
 //! applied. Active Rare, Quality and Sturdy Bait are used up from the Item Bag, one per cast up to
 //! Bait Storage; School and Treasure Bait apply too. Strength widens the
 //! capability limit; the line-break hazard never applies because over-capability fish are lost.
@@ -30,11 +30,13 @@ use crate::{
     AutomationError, AutomationTrack, CanonicalEnchant, EquippedFishingRodKind, FishingArea,
     FishingCatchBranch, FishingFishInstanceDeliveryRequestV1, FishingNonFishRollError,
     FishingResolvedNonFishOutcomeV1, ManualFishingAexpOutcome, ManualFishingRngContext,
-    ManualFishingUnmodifiedCapabilityPreviewV1, MinerTripReceiptV1,
+    ManualFishingUnmodifiedCapabilityPreviewV1, MinerTripReceiptV1, bait_rack_capacity_policy,
     bridge_canonical_fish_weight_v1, deliver_fishing_fish_instance_v1, fishing_payload_policy,
     fishing_species_policy, manual_fishing_base_fish_cast_aexp, manual_fishing_base_outcome_aexp,
-    manual_fishing_base_treasure_cast_aexp, preview_manual_composed_fish_capability_v1,
-    preview_manual_fishing_fish_candidate_v2, resolve_manual_fishing_non_fish_outcome_v1,
+    manual_fishing_base_treasure_cast_aexp, manual_fishing_leveled_branch_weights_v2,
+    preview_manual_composed_fish_capability_v1, preview_manual_fishing_fish_candidate_v2,
+    resolve_manual_fishing_multicatch_count_v1, resolve_manual_fishing_non_fish_outcome_v1,
+    resolve_manual_fishing_school_bait_quantity_v1,
 };
 
 const CAST_MILLIS: i64 = 30_000;
@@ -129,6 +131,10 @@ pub(crate) async fn start_fisher(
         luck,
         multi_treasure,
         mending,
+        treasure,
+        luck_of_the_sea,
+        multicatch,
+        bait_rack,
     } = rod_enchants(enchants.as_ref()).ok_or(AutomationError::UnsupportedTool)?;
     // Lure is 1.5% action speed per level; automation never casts faster than every 24 s.
     let cast_millis = (CAST_MILLIS * 1_000 / (1_000 + 15 * lure)).max(24_000);
@@ -146,11 +152,20 @@ pub(crate) async fn start_fisher(
     let strength = level(AutomationTrack::Strength);
     let radar = 1.0 - (-(level(AutomationTrack::Radar) as f64) / 65.0).exp();
     // Base 176 fish / 17 junk / 7 treasure, per thousand; Radar moves junk -35%, treasure +55%.
-    let weights = [
+    let radar_weights: [u64; 3] = [
         176_000,
         17 * (1_000 - (350.0 * radar).round() as u64),
         7 * (1_000 + (550.0 * radar).round() as u64),
     ];
+    // Treasure and Luck of the Sea scale their branch on top of Radar.
+    let base = manual_fishing_leveled_branch_weights_v2(None, None, false)
+        .map_err(|_| AutomationError::InvalidStoredState)?;
+    let enchanted = manual_fishing_leveled_branch_weights_v2(treasure, luck_of_the_sea, false)
+        .map_err(|_| AutomationError::UnsupportedTool)?;
+    // Both vectors are reduced, so compare each branch relative to Fish.
+    let weights: [u64; 3] = std::array::from_fn(|index| {
+        radar_weights[index] * enchanted[index] * base[0] / (base[index] * enchanted[0])
+    });
 
     let root: Vec<u8> = sqlx::query_scalar("SELECT rng_root FROM operations WHERE id = $1")
         .bind(operation_id)
@@ -175,6 +190,11 @@ pub(crate) async fn start_fisher(
     .bind(storage)
     .fetch_all(&mut **tx)
     .await?;
+    let capacity =
+        bait_rack_capacity_policy(bait_rack).map_err(|_| AutomationError::UnsupportedTool)?;
+    if baits.len() > usize::from(capacity.active_bait_category_slots) {
+        return Err(AutomationError::TooManyBaits);
+    }
     let (mut casts, mut grams, mut manual_aexp, mut wear) = (0_i64, 0_i64, 0_i64, 0_i64);
     let mut fish = Vec::<FishingFishInstanceDeliveryRequestV1>::new();
     let mut items = std::collections::BTreeMap::<&str, i64>::new();
@@ -248,15 +268,33 @@ pub(crate) async fn start_fisher(
             manual_aexp += outcome_aexp;
             continue;
         }
-        // School Bait: 8% for one extra fish of the same area; the line carries both together.
-        let domain = format!("automation.fisher.v1.{casts}.school");
-        let extra =
-            school && DomainRng::derive(root, operation, &domain).sample_uniform_below(25)? < 2;
-        let mut caught = Vec::with_capacity(2);
-        for slot in 0..=u8::from(extra) {
+        // Multicatch, then School Bait on that count; the line carries all fish together.
+        let mut count = match multicatch {
+            Some(level) => {
+                resolve_manual_fishing_multicatch_count_v1(rng, level)
+                    .map_err(|_| AutomationError::UnsupportedTool)?
+                    .fish_count
+            }
+            None => 1,
+        };
+        if school {
+            count = resolve_manual_fishing_school_bait_quantity_v1(rng, count)
+                .map_err(|_| AutomationError::InvalidStoredState)?
+                .quantity
+                .final_fish_count();
+        }
+        let mut caught = Vec::with_capacity(usize::from(count));
+        for slot in 0..count {
             caught.push(
                 preview_manual_fishing_fish_candidate_v2(
-                    rng, area, slot, None, rare, quality, luck, false,
+                    rng,
+                    area,
+                    slot,
+                    luck_of_the_sea,
+                    rare,
+                    quality,
+                    luck,
+                    false,
                 )
                 .map_err(|_| AutomationError::InvalidStoredState)?,
             );
@@ -365,6 +403,10 @@ struct RodEnchants {
     luck: Option<u8>,
     multi_treasure: Option<u8>,
     mending: bool,
+    treasure: Option<u8>,
+    luck_of_the_sea: Option<u8>,
+    multicatch: Option<u8>,
+    bait_rack: Option<u8>,
 }
 
 /// `None` for any other enchant.
@@ -384,6 +426,16 @@ fn rod_enchants(enchants: Option<&serde_json::Value>) -> Option<RodEnchants> {
                 levels.multi_treasure = Some(u8::try_from(level).ok()?);
             }
             CanonicalEnchant::Mending => levels.mending = true,
+            CanonicalEnchant::FishingRodTreasure => {
+                levels.treasure = Some(u8::try_from(level).ok()?)
+            }
+            CanonicalEnchant::LuckOfTheSea => {
+                levels.luck_of_the_sea = Some(u8::try_from(level).ok()?);
+            }
+            CanonicalEnchant::Multicatch => levels.multicatch = Some(u8::try_from(level).ok()?),
+            CanonicalEnchant::BaitRack => levels.bait_rack = Some(u8::try_from(level).ok()?),
+            // Only changes the over-capability catch chance; the machine loses those fish.
+            CanonicalEnchant::SharpHook => {}
             _ => return None,
         }
     }
@@ -551,7 +603,16 @@ mod tests {
             read(E::MultiTreasure).and_then(|levels| levels.multi_treasure),
             Some(3)
         );
-        assert_eq!(read(E::Multicatch), None);
+        assert_eq!(
+            read(E::Multicatch).and_then(|levels| levels.multicatch),
+            Some(3)
+        );
+        assert_eq!(
+            read(E::BaitRack).and_then(|levels| levels.bait_rack),
+            Some(3)
+        );
+        assert_eq!(read(E::SharpHook), Some(RodEnchants::default()));
+        assert_eq!(read(E::Sharpness), None);
         assert_eq!(rod_enchants(None), Some(RodEnchants::default()));
     }
 
