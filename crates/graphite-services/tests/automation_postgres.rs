@@ -1,7 +1,8 @@
 use graphite_services::{
     AutomationError, AutomationPurchase, AutomationTrack, Machine,
     commit_automation_fuel_request_v1, commit_automation_purchase_v1,
-    commit_automation_tool_request_v1, commit_shop_buy_request_v1, load_machine,
+    commit_automation_tool_request_v1, commit_miner_collect_v1, commit_miner_start_v1,
+    commit_shop_buy_request_v1, issue_miner_challenge, load_machine,
 };
 use graphite_store::{PgStore, TosDocument};
 use uuid::Uuid;
@@ -154,6 +155,70 @@ async fn unlock_and_upgrade_spend_activity_xp_once_at_the_confirmed_price() {
         commit_automation_tool_request_v1(begin().await, discord, &key(), miner, Some(pickaxe))
             .await,
         Err(AutomationError::ToolUnavailable("Pickaxe"))
+    ));
+    // A trip needs the challenge answer; a wrong one consumes the challenge.
+    let (left, right) = issue_miner_challenge(store.pool(), discord, 0)
+        .await
+        .unwrap();
+    let answer = i32::from(left) + i32::from(right);
+    for attempt in [answer + 1, answer] {
+        assert!(matches!(
+            commit_miner_start_v1(store.pool(), discord, &key(), 0, attempt).await,
+            Err(AutomationError::ChallengeFailed)
+        ));
+    }
+    assert!(matches!(
+        commit_miner_start_v1(store.pool(), discord, &key(), 1, 0).await,
+        Err(AutomationError::ChallengeFailed)
+    ));
+    let (left, right) = issue_miner_challenge(store.pool(), discord, 0)
+        .await
+        .unwrap();
+    let answer = i32::from(left) + i32::from(right);
+    let start_key = key();
+    let trip = commit_miner_start_v1(store.pool(), discord, &start_key, 0, answer)
+        .await
+        .unwrap();
+    // Ten durability is two cycles of five work units, which one Coal covers.
+    assert_eq!(
+        (trip.cycles, trip.coal_used, trip.runtime_seconds),
+        (2, 1, 240)
+    );
+    assert_eq!(
+        commit_miner_start_v1(store.pool(), discord, &start_key, 0, answer)
+            .await
+            .unwrap(),
+        trip
+    );
+    assert!(matches!(
+        commit_automation_tool_request_v1(begin().await, discord, &key(), miner, None).await,
+        Err(AutomationError::TripActive)
+    ));
+    assert!(matches!(
+        commit_miner_collect_v1(begin().await, discord, &key()).await,
+        Err(AutomationError::StillRunning(_))
+    ));
+    sqlx::query(
+        "UPDATE automation_trips SET ends_at = now() - interval '1 second' WHERE player_id = $1",
+    )
+    .bind(player)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let collect_key = key();
+    let collected = commit_miner_collect_v1(begin().await, discord, &collect_key)
+        .await
+        .unwrap();
+    assert!(collected.activity_xp > 0 && !collected.drops.is_empty());
+    assert_eq!(
+        commit_miner_collect_v1(begin().await, discord, &collect_key)
+            .await
+            .unwrap(),
+        collected
+    );
+    assert!(matches!(
+        commit_miner_collect_v1(begin().await, discord, &key()).await,
+        Err(AutomationError::NoTrip)
     ));
     commit_automation_tool_request_v1(begin().await, discord, &key(), miner, None)
         .await

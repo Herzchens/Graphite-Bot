@@ -130,6 +130,28 @@ pub enum AutomationError {
     Deliver(#[from] StackDeliveryMutationError),
     #[error("the machine needs your own ordinary {0} from the Tool Locker")]
     ToolUnavailable(&'static str),
+    #[error("your DeepSeek level does not reach that depth")]
+    DepthLocked,
+    #[error("a trip is already out; collect it first")]
+    TripActive,
+    #[error("there is no trip to collect")]
+    NoTrip,
+    #[error("the trip returns in {0} seconds")]
+    StillRunning(i64),
+    #[error("load Coal into the hopper first")]
+    NoFuel,
+    #[error("the installed Pickaxe is broken or has an effect the machine cannot use")]
+    UnsupportedTool,
+    #[error("wrong or expired answer; request a new challenge")]
+    ChallengeFailed,
+    #[error(transparent)]
+    Pressure(#[from] crate::MiningPressureStateError),
+    #[error(transparent)]
+    Geology(#[from] crate::MiningGeologyError),
+    #[error(transparent)]
+    Capability(#[from] crate::MiningCapabilityError),
+    #[error(transparent)]
+    Rng(#[from] graphite_core::RngError),
     #[error("the machine has no tool installed")]
     NoTool,
     #[error("that machine is already unlocked")]
@@ -558,6 +580,16 @@ pub async fn commit_automation_tool_request_v1(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(AutomationError::NotUnlocked)?;
+    let busy: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM automation_trips WHERE player_id = $1 AND machine = $2)",
+    )
+    .bind(player_id)
+    .bind(machine.code())
+    .fetch_one(&mut *tx)
+    .await?;
+    if busy {
+        return Err(AutomationError::TripActive);
+    }
     if item_id.is_none() && removed.is_none() {
         return Err(AutomationError::NoTool);
     }
