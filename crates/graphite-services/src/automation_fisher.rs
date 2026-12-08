@@ -1,6 +1,6 @@
 //! Auto Fisher trips (Spec §43).
 //!
-//! PROPOSED, fail-closed scope: only +0 ordinary Rods with at most Lure and Unbreaking; over-capability fish are
+//! PROPOSED, fail-closed scope: only +0 ordinary Rods with at most Lure, Unbreaking, Strengthen and Luck; over-capability fish are
 //! lost and Enchant Book treasure yields nothing. Radar applies its junk and treasure weights; the size-tail bias is not
 //! applied. Active Rare, Quality and Sturdy Bait are used up from the Item Bag, one per cast up to
 //! Bait Storage; School and Treasure Bait apply too. Strength widens the
@@ -122,8 +122,12 @@ pub(crate) async fn start_fisher(
     .fetch_optional(&mut **tx)
     .await?;
     let (data, durability, enchants) = rod.ok_or(AutomationError::UnsupportedTool)?;
-    let (lure, unbreaking) =
-        rod_enchants(enchants.as_ref()).ok_or(AutomationError::UnsupportedTool)?;
+    let RodEnchants {
+        lure,
+        unbreaking,
+        strengthen,
+        luck,
+    } = rod_enchants(enchants.as_ref()).ok_or(AutomationError::UnsupportedTool)?;
     // Lure is 1.5% action speed per level; automation never casts faster than every 24 s.
     let cast_millis = (CAST_MILLIS * 1_000 / (1_000 + 15 * lure)).max(24_000);
     let tier = crate::fishing_rod_state::ordinary_rod_tier_from_definition(&data)
@@ -240,7 +244,7 @@ pub(crate) async fn start_fisher(
         for slot in 0..=u8::from(extra) {
             caught.push(
                 preview_manual_fishing_fish_candidate_v2(
-                    rng, area, slot, None, rare, quality, None, false,
+                    rng, area, slot, None, rare, quality, luck, false,
                 )
                 .map_err(|_| AutomationError::InvalidStoredState)?,
             );
@@ -250,7 +254,7 @@ pub(crate) async fn start_fisher(
             area,
             EquippedFishingRodKind::Ordinary { tier },
             &numerics,
-            None,
+            strengthen,
             sturdy,
             None,
         )
@@ -346,17 +350,28 @@ pub(crate) async fn start_fisher(
     })
 }
 
-/// `(Lure, Unbreaking)` levels, or `None` for any other enchant.
-fn rod_enchants(enchants: Option<&serde_json::Value>) -> Option<(i64, u64)> {
-    let mut levels = (0, 0);
+/// Rod enchant levels the machine composes.
+#[derive(Debug, Default, Eq, PartialEq)]
+struct RodEnchants {
+    lure: i64,
+    unbreaking: u64,
+    strengthen: Option<u8>,
+    luck: Option<u8>,
+}
+
+/// `None` for any other enchant.
+fn rod_enchants(enchants: Option<&serde_json::Value>) -> Option<RodEnchants> {
+    let mut levels = RodEnchants::default();
     let Some(enchants) = enchants else {
         return Some(levels);
     };
     for (key, level) in enchants.as_object()? {
         let level = level.as_u64().filter(|level| *level <= 10)?;
         match CanonicalEnchant::from_persisted_key(key)? {
-            CanonicalEnchant::Lure => levels.0 = i64::try_from(level).ok()?,
-            CanonicalEnchant::Unbreaking => levels.1 = level,
+            CanonicalEnchant::Lure => levels.lure = i64::try_from(level).ok()?,
+            CanonicalEnchant::Unbreaking => levels.unbreaking = level,
+            CanonicalEnchant::Strengthen => levels.strengthen = Some(u8::try_from(level).ok()?),
+            CanonicalEnchant::Luck => levels.luck = Some(u8::try_from(level).ok()?),
             _ => return None,
         }
     }
@@ -507,15 +522,21 @@ pub async fn commit_fisher_collect_v1(
 
 #[cfg(test)]
 mod tests {
-    use super::{holds, rod_enchants};
+    use super::{RodEnchants, holds, rod_enchants};
 
     #[test]
-    fn only_lure_and_unbreaking_rods_are_accepted() {
+    fn only_composed_rod_enchants_are_accepted() {
         use crate::CanonicalEnchant as E;
-        let rod = |enchant: E| serde_json::json!({enchant.persisted_key(): 10});
-        assert_eq!(rod_enchants(Some(&rod(E::Lure))), Some((10, 0)));
-        assert_eq!(rod_enchants(Some(&rod(E::Unbreaking))), Some((0, 10)));
-        assert_eq!(rod_enchants(Some(&rod(E::Strengthen))), None);
+        let rod = |enchant: E| serde_json::json!({enchant.persisted_key(): 3});
+        let read = |enchant| rod_enchants(Some(&rod(enchant)));
+        assert_eq!(read(E::Lure).map(|levels| levels.lure), Some(3));
+        assert_eq!(
+            read(E::Strengthen).and_then(|levels| levels.strengthen),
+            Some(3)
+        );
+        assert_eq!(read(E::Luck).and_then(|levels| levels.luck), Some(3));
+        assert_eq!(read(E::Multicatch), None);
+        assert_eq!(rod_enchants(None), Some(RodEnchants::default()));
     }
 
     #[test]
