@@ -3910,3 +3910,7 @@ Evidence: spec section 54 gives rules but no catalog. PROPOSED: five cosmetic ca
 ## Automation tool slot storage (PROPOSED representation)
 
 Evidence: spec gives each machine exactly one real ItemInstance tool slot. PROPOSED: an installed tool moves to a new `AUTOMATION_SLOT` location, so equip, trade, market, enchant, upgrade and repair (which require other locations) cannot touch it until removed. Starter tools are refused. Not smoke-tested on real Discord.
+
+## Resource stack caps (owner-delegated; PROPOSED value)
+
+Evidence: stack caps were recorded as owner-pending and later delegated to implementation. Chosen: keep the caps already seeded and exercised by the tests (64 for resources, components and monster loot; the smaller 16 and 8 caps where a definition already sets them). Changing a cap needs a new definition version, so no migration accompanies this record. No economy simulation was run for this choice; revisit if storage pressure proves wrong in play.
