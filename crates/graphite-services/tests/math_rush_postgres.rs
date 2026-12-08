@@ -1,4 +1,7 @@
-use graphite_services::{MathRushError, MathRushInput, commit_math_rush_request_v1};
+use graphite_services::{
+    MathRushError, MathRushInput, WordleError, WordleInput, WordleStatus,
+    commit_math_rush_request_v1, commit_wordle_request_v1,
+};
 use graphite_store::{PgStore, TosDocument};
 use uuid::Uuid;
 
@@ -95,6 +98,64 @@ async fn math_rush_pays_a_finished_run_once_from_the_envelope() {
     assert!(matches!(
         play(&key(), MathRushInput::Start).await,
         Err(MathRushError::Progression(_))
+    ));
+}
+
+#[tokio::test]
+async fn wordle_pays_a_solve_once_and_blocks_the_other_game() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (discord, player) = register(&store).await;
+    let play = async |request: &str, input: WordleInput| {
+        let tx = store.pool().begin().await.unwrap();
+        commit_wordle_request_v1(tx, discord, request, input).await
+    };
+    let key = || Uuid::now_v7().to_string();
+    play(&key(), WordleInput::Start).await.unwrap();
+    let tx = store.pool().begin().await.unwrap();
+    assert!(matches!(
+        commit_math_rush_request_v1(tx, discord, &key(), MathRushInput::Start).await,
+        Err(MathRushError::OtherGameLive)
+    ));
+    assert!(matches!(
+        play(&key(), WordleInput::Guess("zzzzz".to_owned())).await,
+        Err(WordleError::UnknownWord)
+    ));
+    sqlx::query("UPDATE minigame_wordle_runs SET secret = 'crane' WHERE player_id = $1")
+        .bind(player)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let miss = play(&key(), WordleInput::Guess("mouth".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(miss.status, WordleStatus::Active);
+    assert_eq!(miss.secret, None);
+    sqlx::query("UPDATE minigame_wordle_runs SET next_input_at = now() WHERE player_id = $1")
+        .bind(player)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert!(matches!(
+        play(&key(), WordleInput::Guess("mouth".to_owned())).await,
+        Err(WordleError::Repeated)
+    ));
+    let solve_key = key();
+    let solved = play(&solve_key, WordleInput::Guess("crane".to_owned()))
+        .await
+        .unwrap();
+    assert_eq!(solved.status, WordleStatus::Solved);
+    assert_eq!(solved.reward.unwrap().money, 1_500);
+    assert_eq!(
+        play(&solve_key, WordleInput::Guess("crane".to_owned()))
+            .await
+            .unwrap(),
+        solved
+    );
+    assert!(matches!(
+        play(&key(), WordleInput::Start).await,
+        Err(WordleError::Cooldown(_))
     ));
 }
 

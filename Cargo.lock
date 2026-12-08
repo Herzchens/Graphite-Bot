@@ -696,6 +696,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "chrono",
+ "graphite-content",
  "graphite-core",
  "graphite-economy",
  "graphite-items",

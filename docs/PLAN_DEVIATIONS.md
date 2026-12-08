@@ -3942,3 +3942,7 @@ Evidence: the manual kernels for Treasure, Luck of the Sea, Multicatch, School B
 ## Math Rush Solo and the Minigame envelope (PROPOSED)
 
 Evidence: spec sections 93.7 and 93.16 fix the 60 s run, 2 s skip delay, 0.4 s answer floor, 90 s start-to-start cooldown, band Money and the shared Money, Activity EXP and Account XP limits. PROPOSED: only the arithmetic profile (add, subtract, multiply); performance index = correct - mistakes/2 with Bronze/Silver/Gold/Elite at 5/10/15/20; a finished run is settled by the player's next Minigame input. Not implemented: other profiles, image rendering, verification bursts and reward holds (so a solver is not detected; exposure is bounded by the envelope), multiplayer modes, quest/stat integration, Money/EXP modifiers. Not smoke-tested on real Discord.
+
+## Wordle Solo (PROPOSED)
+
+Evidence: spec section 93.12 fixes five letters, six guesses, free invalid or repeated guesses, the reward table, the 90 s start cooldown and 10 min inactivity expiry; section 93.9 the 0.75 s guess floor and 30 s cross-game start guard. PROPOSED: secrets are drawn uniformly from the five-letter entries of the bundled common list (it includes plurals and some obscure words); an abandoned board is closed by the next Wordle input. Hard Mode, Daily, Co-op and Race are not implemented. Not smoke-tested on real Discord.

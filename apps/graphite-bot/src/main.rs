@@ -105,7 +105,7 @@ enum CommandPayload {
     /// `None` means the clan arguments were malformed.
     Clan(Option<ClanRequest>),
     /// `None` means the Minigame arguments were malformed.
-    Minigame(Option<graphite_services::MathRushInput>),
+    Minigame(Option<MinigameRequest>),
     /// `None` means the forge arguments were malformed.
     Forge(Option<ForgeRequest>),
     /// `None` means the repair arguments were malformed.
@@ -1561,18 +1561,31 @@ impl App {
                 return Reply::private("Unable to play right now.");
             }
         };
-        match graphite_services::commit_math_rush_request_v1(
-            tx,
-            discord_user_id,
-            &external_request_key,
-            input,
-        )
-        .await
-        {
-            Ok(receipt) => Reply::public(render_math_rush(&receipt)),
+        let outcome = match input {
+            MinigameRequest::Math(input) => graphite_services::commit_math_rush_request_v1(
+                tx,
+                discord_user_id,
+                &external_request_key,
+                input,
+            )
+            .await
+            .map(|receipt| render_math_rush(&receipt))
+            .map_err(|error| format!("Math Rush: {error}")),
+            MinigameRequest::Wordle(input) => graphite_services::commit_wordle_request_v1(
+                tx,
+                discord_user_id,
+                &external_request_key,
+                input,
+            )
+            .await
+            .map(|receipt| render_wordle(&receipt))
+            .map_err(|error| format!("Wordle: {error}")),
+        };
+        match outcome {
+            Ok(text) => Reply::public(text),
             Err(error) => {
                 warn!(%error, "minigame rejected");
-                Reply::private(format!("Math Rush: {error}"))
+                Reply::private(error)
             }
         }
     }
@@ -2700,15 +2713,61 @@ fn quest_objective(template: &str) -> &str {
     }
 }
 
-const MINIGAME_USAGE: &str = "Math Rush: `g mg math` starts a 60 s run, `g mg <number>` answers, `g mg skip` skips. No AI, solver or macro in rewarded runs.";
+const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. No AI, solver or macro in rewarded games.";
 
-fn parse_math_rush(args: &str) -> Option<graphite_services::MathRushInput> {
-    use graphite_services::MathRushInput;
-    match args.trim().to_ascii_lowercase().as_str() {
-        "math" | "start" => Some(MathRushInput::Start),
-        "skip" => Some(MathRushInput::Skip),
-        number => number.parse().ok().map(MathRushInput::Answer),
-    }
+#[derive(Clone, Debug)]
+enum MinigameRequest {
+    Math(graphite_services::MathRushInput),
+    Wordle(graphite_services::WordleInput),
+}
+
+fn parse_minigame(args: &str) -> Option<MinigameRequest> {
+    use graphite_services::{MathRushInput, WordleInput};
+    let text = args.trim().to_ascii_lowercase();
+    Some(match text.as_str() {
+        "math" => MinigameRequest::Math(MathRushInput::Start),
+        "skip" => MinigameRequest::Math(MathRushInput::Skip),
+        "wordle" => MinigameRequest::Wordle(WordleInput::Start),
+        word if word.len() == 5 && word.bytes().all(|byte| byte.is_ascii_lowercase()) => {
+            MinigameRequest::Wordle(WordleInput::Guess(word.to_owned()))
+        }
+        number => MinigameRequest::Math(MathRushInput::Answer(number.parse().ok()?)),
+    })
+}
+
+fn render_wordle(receipt: &graphite_services::WordleReceiptV1) -> String {
+    use graphite_services::WordleStatus;
+    let mut lines: Vec<String> = receipt
+        .board
+        .iter()
+        .map(|(word, marks)| {
+            let tiles: String = marks
+                .chars()
+                .map(|mark| match mark {
+                    'G' => '🟩',
+                    'Y' => '🟨',
+                    _ => '⬛',
+                })
+                .collect();
+            format!("{tiles} `{}`", word.to_ascii_uppercase())
+        })
+        .collect();
+    let secret = receipt.secret.as_deref().unwrap_or_default();
+    lines.push(match receipt.status {
+        WordleStatus::Active if receipt.board.is_empty() => {
+            "New board: guess with `g mg <word>` (6 tries).".to_owned()
+        }
+        WordleStatus::Active => format!("{} tries left.", 6 - receipt.board.len().min(6)),
+        WordleStatus::Solved => receipt.reward.map_or_else(String::new, |reward| {
+            format!(
+                "Solved! {} Money, {} Activity EXP, {} Account XP.",
+                reward.money, reward.activity_xp, reward.account_xp
+            )
+        }),
+        WordleStatus::Failed => format!("Out of tries; the word was `{secret}`."),
+        WordleStatus::Expired => format!("That board expired; the word was `{secret}`."),
+    });
+    lines.join("\n")
 }
 
 fn render_math_rush(receipt: &graphite_services::MathRushReceiptV1) -> String {
@@ -3354,7 +3413,7 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
                 })
                 .unwrap_or(""),
         )),
-        CommandId::Minigame => CommandPayload::Minigame(parse_math_rush(
+        CommandId::Minigame => CommandPayload::Minigame(parse_minigame(
             options
                 .iter()
                 .find_map(|option| match (option.name.as_str(), &option.value) {
@@ -3450,7 +3509,7 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
         CommandId::Pay => parse_text_pay(args),
         CommandId::Sell => parse_text_sell(args),
         CommandId::Quests => CommandPayload::Quests(parse_quest_request(args)),
-        CommandId::Minigame => CommandPayload::Minigame(parse_math_rush(args)),
+        CommandId::Minigame => CommandPayload::Minigame(parse_minigame(args)),
         CommandId::Market => CommandPayload::Market(parse_market_request(args)),
         CommandId::Trade => CommandPayload::Trade(parse_trade_request(args)),
         CommandId::Clan => CommandPayload::Clan(parse_clan_request(args)),
@@ -3801,11 +3860,11 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                     .add_string_choice("Show me", "show"),
             ),
         CreateCommand::new("minigame")
-            .description("Math Rush: timed mental arithmetic")
+            .description("Math Rush and Wordle")
             .add_option(CreateCommandOption::new(
                 CommandOptionType::String,
                 "input",
-                "math to start, a number to answer, or skip",
+                "math, wordle, a number, a word or skip",
             )),
         CreateCommand::new("quests")
             .description("View, claim or reroll your Daily and Weekly quests")
