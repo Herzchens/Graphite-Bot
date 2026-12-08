@@ -148,8 +148,9 @@ pub use advanced_forge_jobs::{
     commit_advanced_forge_request_v1,
 };
 pub use automation::{
-    AutomationError, AutomationPurchase, AutomationQuote, AutomationReceiptV1, AutomationTrack,
-    Machine, MachineView, commit_automation_purchase_v1, load_machine, quote_purchase,
+    AUTOMATION_HOPPER_CAPACITY, AutomationError, AutomationFuelReceiptV1, AutomationPurchase,
+    AutomationQuote, AutomationReceiptV1, AutomationTrack, Machine, MachineView,
+    commit_automation_fuel_request_v1, commit_automation_purchase_v1, load_machine, quote_purchase,
 };
 pub use catch_sale::{
     CATCH_SALE_OPERATION_KIND, CATCH_SALE_OPERATION_POLICY_VERSION, CatchSaleError,

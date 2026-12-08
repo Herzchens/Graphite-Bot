@@ -143,6 +143,8 @@ enum ClanRequest {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum AutomationRequest {
     Status,
+    /// Positive loads Coal, negative takes it back.
+    Fuel(i64),
     /// `confirm` is the exact previewed AEXP price; `None` previews.
     Buy {
         purchase: AutomationPurchase,
@@ -923,6 +925,31 @@ impl App {
         let CommandPayload::Automation(Some(request)) = payload else {
             return Reply::private(AUTOMATION_USAGE);
         };
+        if let AutomationRequest::Fuel(delta) = request {
+            let tx = match self.store.pool().begin().await {
+                Ok(tx) => tx,
+                Err(error) => {
+                    error!(%error, "failed to begin the automation fuel transaction");
+                    return Reply::private("Automation is unavailable right now.");
+                }
+            };
+            return match graphite_services::commit_automation_fuel_request_v1(
+                tx,
+                discord_user_id,
+                &external_request_key,
+                machine,
+                delta,
+            )
+            .await
+            {
+                Ok(receipt) => Reply::private(format!(
+                    "Hopper: {}/{} Coal.",
+                    receipt.coal_after,
+                    graphite_services::AUTOMATION_HOPPER_CAPACITY
+                )),
+                Err(error) => Reply::private(format!("Fuel change failed: {error}")),
+            };
+        }
         let AutomationRequest::Buy { purchase, confirm } = request else {
             return match graphite_services::load_machine(
                 self.store.pool(),
@@ -2181,6 +2208,16 @@ fn parse_automation_request(args: &str) -> Option<AutomationRequest> {
     }
     let purchase = match words.as_slice() {
         [] | ["status"] if confirm.is_none() => return Some(AutomationRequest::Status),
+        ["fuel", count] if confirm.is_none() => {
+            return Some(AutomationRequest::Fuel(
+                count.parse().ok().filter(|count| *count > 0)?,
+            ));
+        }
+        ["take", count] if confirm.is_none() => {
+            return Some(AutomationRequest::Fuel(
+                -count.parse::<i64>().ok().filter(|count| *count > 0)?,
+            ));
+        }
         ["unlock"] => AutomationPurchase::Unlock,
         ["up" | "upgrade", name, rest @ ..] => {
             let track = Machine::Miner
@@ -2214,7 +2251,12 @@ fn render_machine(machine: Machine, view: &graphite_services::MachineView) -> St
             view.activity_xp_points
         );
     }
-    let mut content = format!("**{name}** | AEXP: {}", view.activity_xp_points);
+    let mut content = format!(
+        "**{name}** | AEXP: {} | Coal: {}/{}",
+        view.activity_xp_points,
+        view.fuel_coal,
+        graphite_services::AUTOMATION_HOPPER_CAPACITY
+    );
     for (track, level) in &view.levels {
         let next = track
             .level_cost(level + 1)
@@ -2545,12 +2587,18 @@ fn automation_command(name: &str, description: &str, machine: Machine) -> Create
             CreateCommandOption::new(CommandOptionType::String, "action", "Default: status")
                 .add_string_choice("Status", "status")
                 .add_string_choice("Unlock", "unlock")
-                .add_string_choice("Upgrade", "upgrade"),
+                .add_string_choice("Upgrade", "upgrade")
+                .add_string_choice("Load Coal", "fuel")
+                .add_string_choice("Take Coal", "take"),
         )
         .add_option(upgrade)
         .add_option(
-            CreateCommandOption::new(CommandOptionType::Integer, "levels", "Levels; 0 = all")
-                .min_int_value(0),
+            CreateCommandOption::new(
+                CommandOptionType::Integer,
+                "levels",
+                "Levels (0 = all), or Coal count",
+            )
+            .min_int_value(0),
         )
         .add_option(
             CreateCommandOption::new(CommandOptionType::Integer, "confirm", "Previewed price")
@@ -2894,6 +2942,7 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
             }
             let confirm = confirm.map_or_else(String::new, |price| format!("confirm {price}"));
             let args = match action.as_str() {
+                "fuel" | "take" => format!("{action} {}", levels.unwrap_or(0)),
                 "unlock" => format!("unlock {confirm}"),
                 "upgrade" => format!(
                     "up {upgrade} {} {confirm}",
