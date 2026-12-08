@@ -4,6 +4,7 @@ mod automation;
 mod catch_sale;
 mod clan;
 mod clan_policy;
+mod clan_reroll;
 mod clan_settlement;
 mod combat_armor;
 mod combat_encounter;

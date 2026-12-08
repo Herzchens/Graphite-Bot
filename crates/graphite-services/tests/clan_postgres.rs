@@ -341,6 +341,122 @@ async fn five_weekly_quests_complete_from_member_activity() {
     assert_eq!(after.weekly_xp, done);
 }
 
+#[tokio::test]
+async fn rerolls_need_a_vote_and_paid_ones_spend_weekly_xp() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (owner, owner_id) = register(&store).await;
+    let (member, member_id) = register(&store).await;
+    sqlx::query(
+        "UPDATE player_progression SET account_xp = $1, activity_xp_points = 30000 WHERE player_id = $2",
+    )
+    .bind(graphite_progression::account_total_xp_for_level(50).unwrap())
+    .bind(owner_id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    sqlx::query("UPDATE player_balances SET wallet = 600000 WHERE player_id = $1")
+        .bind(owner_id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let tag = format!("R{}", &Uuid::now_v7().simple().to_string()[28..]);
+    let create = ClanAction::Create {
+        tag: tag.clone(),
+        name: format!("Reroll {tag}"),
+    };
+    let clan_id = act(&store, owner, create).await.unwrap().clan_id;
+    act(&store, owner, ClanAction::SetMode(ClanJoinMode::Open))
+        .await
+        .unwrap();
+    act(&store, member, ClanAction::Join { tag }).await.unwrap();
+    let reroll = |number, escalate| ClanAction::Reroll { number, escalate };
+    assert!(matches!(
+        act(&store, owner, reroll(1, false)).await,
+        Err(ClanError::NoVoters)
+    ));
+    // 100,000 manual Activity EXP for each of the two members this week.
+    sqlx::query(
+        "UPDATE clan_members SET joined_at = now() - interval '1 minute' WHERE clan_id = $1",
+    )
+    .bind(clan_id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    for player in [owner_id, member_id] {
+        let operation = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO operations (id, player_id, actor_discord_user_id, external_request_key, kind, \
+               state, policy_version, request_hash, rng_root, result, committed_at) \
+             SELECT $1, id, discord_user_id, $2, 'MANUAL_MINING', 'COMMITTED', 1, \
+                    decode(repeat('00', 32), 'hex'), decode(repeat('00', 32), 'hex'), '{}', now() \
+               FROM players WHERE id = $3",
+        )
+        .bind(operation)
+        .bind(key())
+        .bind(player)
+        .execute(store.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO progression_events (id, operation_id, mutation_key, player_id, event_kind, payload) \
+             VALUES ($1, $2, 'test', $3, 'ACTIVITY_XP_GRANTED', '{\"receipt\": {\"amount\": 100000}}')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(operation)
+        .bind(player)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    }
+    assert!(matches!(
+        act(&store, owner, reroll(1, true)).await,
+        Err(ClanError::EscalationNotNeeded)
+    ));
+    assert!(matches!(
+        act(&store, member, reroll(1, false)).await,
+        Err(ClanError::NotAllowed)
+    ));
+    let before = load_clan(store.pool(), owner).await.unwrap().unwrap();
+    assert!(act(&store, owner, reroll(1, false)).await.unwrap().pending);
+    assert!(matches!(
+        act(&store, owner, ClanAction::Vote(true)).await,
+        Err(ClanError::NotAVoter)
+    ));
+    assert!(
+        !act(&store, member, ClanAction::Vote(true))
+            .await
+            .unwrap()
+            .pending
+    );
+    let free = load_clan(store.pool(), owner).await.unwrap().unwrap();
+    assert_ne!(free.quests[0].template, before.quests[0].template);
+    assert_eq!(
+        free.members.iter().map(|m| m.weekly_xp).sum::<i64>(),
+        200_000
+    );
+
+    assert!(act(&store, owner, reroll(2, false)).await.unwrap().pending);
+    assert!(
+        !act(&store, member, ClanAction::Vote(false))
+            .await
+            .unwrap()
+            .pending
+    );
+    // 20,000 split in two plus the 10,000 first surcharge on the Owner.
+    act(&store, owner, reroll(2, true)).await.unwrap();
+    let paid = load_clan(store.pool(), owner).await.unwrap().unwrap();
+    let of = |who: u64| {
+        paid.members
+            .iter()
+            .find(|m| m.discord_user_id == who)
+            .unwrap()
+            .weekly_xp
+    };
+    assert_eq!((of(owner), of(member)), (80_000, 90_000));
+}
+
 async fn act(store: &PgStore, who: u64, action: ClanAction) -> Result<ClanReceiptV1, ClanError> {
     commit_clan_request_v1(store.pool().begin().await.unwrap(), who, &key(), &action).await
 }

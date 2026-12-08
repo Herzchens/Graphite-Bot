@@ -3918,3 +3918,7 @@ Evidence: stack caps were recorded as owner-pending and later delegated to imple
 ## Weekly Clan quests (PROPOSED goals and rewards)
 
 Evidence: spec section 61 fixes five simultaneous mini quests and reroll rules, but no goals or rewards (delegated balancing). PROPOSED: one quest per manual activity template plus a fifth, double-sized one chosen from (clan, week); goals of 200 expeditions, 2,000 blocks, 200 casts and 300 kills; 10,000 Weekly Clan XP each, 20,000 for the double one, 60,000 in total. Only current members count, from the later of week start and joining, so Automation contributes nothing and leaving removes progress. The board is derived, not stored; rerolls will need stored overrides. No economy simulation was run. Not smoke-tested on real Discord.
+
+## Clan quest rerolls (PROPOSED readings)
+
+Evidence: spec section 61 fixes the free weekly reroll, the two-thirds vote, paid costs, payer split and escalation surcharge. It does not say who proposes or whether the free reroll needs the vote. PROPOSED: only the Owner proposes; the free reroll still needs the vote (the stricter reading of "normally requires vote"), so escalation is rejected while the free reroll is unused; a proposer in the electorate counts as accepting; one vote may be open per clan and it lapses at week end; escalation replaces an open vote; the new quest is always another activity and counts progress from the reroll. Not smoke-tested on real Discord.

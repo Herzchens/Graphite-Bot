@@ -2304,7 +2304,7 @@ fn render_machine(machine: Machine, view: &graphite_services::MachineView) -> St
     content
 }
 
-const CLAN_USAGE: &str = "Usage: `g clan`, `create <tag> <name>`, `join <tag>`, `invite|approve|kick|promote|demote|transfer @user`, `mode <open|application|invite>`, `leave`, `disband confirm`.";
+const CLAN_USAGE: &str = "Usage: `g clan`, `create <tag> <name>`, `join <tag>`, `invite|approve|kick|promote|demote|transfer @user`, `mode <open|application|invite>`, `leave`, `disband confirm`, `reroll <1-5>`, `vote <yes|no>`, `escalate <1-5> confirm`.";
 
 fn parse_clan_request(args: &str) -> Option<ClanRequest> {
     let words: Vec<&str> = args.split_ascii_whitespace().collect();
@@ -2346,6 +2346,16 @@ fn parse_clan_request(args: &str) -> Option<ClanRequest> {
         },
         ("leave", []) => ClanAction::Leave,
         ("disband", ["confirm"]) => ClanAction::Disband,
+        ("reroll", [number]) => ClanAction::Reroll {
+            number: number.parse().ok().filter(|n| (1..=5).contains(n))?,
+            escalate: false,
+        },
+        ("escalate", [number, "confirm"]) => ClanAction::Reroll {
+            number: number.parse().ok().filter(|n| (1..=5).contains(n))?,
+            escalate: true,
+        },
+        ("vote", ["yes"]) => ClanAction::Vote(true),
+        ("vote", ["no"]) => ClanAction::Vote(false),
         _ => return None,
     };
     Some(ClanRequest::Act(action))
@@ -2362,9 +2372,9 @@ fn render_clan(view: &graphite_services::ClanView) -> String {
         view.members.len(),
         view.weekly_xp
     );
-    for quest in &view.quests {
+    for (number, quest) in (1..).zip(&view.quests) {
         content.push_str(&format!(
-            "\nQuest {}: {}/{} (+{} XP)",
+            "\nQuest {number} {}: {}/{} (+{} XP)",
             quest.template, quest.progress, quest.goal, quest.reward_xp
         ));
     }
@@ -3494,7 +3504,7 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                     CreateCommandOption::new(CommandOptionType::String, "action", "Default: info");
                 for action in [
                     "info", "create", "join", "invite", "approve", "kick", "promote", "demote",
-                    "transfer", "mode", "rename", "leave", "disband",
+                    "transfer", "mode", "rename", "leave", "disband", "reroll", "vote", "escalate",
                 ] {
                     option = option.add_string_choice(action, action);
                 }
