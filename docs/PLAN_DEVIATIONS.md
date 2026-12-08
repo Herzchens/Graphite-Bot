@@ -3906,3 +3906,7 @@ Evidence: spec requires rename to cost Money, have a cooldown and reserve the ol
 ## Cosmetic achievements on `/profile` (PROPOSED catalog)
 
 Evidence: spec section 54 gives rules but no catalog. PROPOSED: five cosmetic categories with three tiers each (expeditions, blocks, monsters, casts, claimed quests), hidden until the first tier. They derive from committed operations, which already behave as permanent history, so there is no new table. No rewards, titles, secret achievements or world-firsts. Not smoke-tested on real Discord.
+
+## Automation tool slot storage (PROPOSED representation)
+
+Evidence: spec gives each machine exactly one real ItemInstance tool slot. PROPOSED: an installed tool moves to a new `AUTOMATION_SLOT` location, so equip, trade, market, enchant, upgrade and repair (which require other locations) cannot touch it until removed. Starter tools are refused. Not smoke-tested on real Discord.

@@ -128,6 +128,10 @@ pub enum AutomationError {
     Consume(#[from] StackConsumptionMutationError),
     #[error(transparent)]
     Deliver(#[from] StackDeliveryMutationError),
+    #[error("the machine needs your own ordinary {0} from the Tool Locker")]
+    ToolUnavailable(&'static str),
+    #[error("the machine has no tool installed")]
+    NoTool,
     #[error("that machine is already unlocked")]
     AlreadyUnlocked,
     #[error("that machine has no such upgrade")]
@@ -185,6 +189,7 @@ pub struct AutomationReceiptV1 {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MachineView {
+    pub tool_item_id: Option<Uuid>,
     pub fuel_coal: i32,
     pub unlocked: bool,
     pub activity_xp_points: i64,
@@ -498,6 +503,130 @@ pub async fn commit_automation_fuel_request_v1(
     Ok(receipt)
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct AutomationToolReceiptV1 {
+    pub operation_id: Uuid,
+    pub player_id: Uuid,
+    pub installed: Option<Uuid>,
+    /// Returned to the Tool Locker.
+    pub removed: Option<Uuid>,
+}
+
+/// Installs `item_id` (swapping out any current tool) or, with `None`, removes the tool.
+pub async fn commit_automation_tool_request_v1(
+    mut tx: Transaction<'_, Postgres>,
+    discord_user_id: u64,
+    external_request_key: &str,
+    machine: Machine,
+    item_id: Option<Uuid>,
+) -> Result<AutomationToolReceiptV1, AutomationError> {
+    let actor = i64::try_from(discord_user_id).map_err(|_| AutomationError::SnowflakeOutOfRange)?;
+    let mut hasher = Hasher::new();
+    hasher.update(b"graphite.operation.automation-tool.v1\0");
+    hasher.update(format!("{machine:?}/{item_id:?}").as_bytes());
+    let (operation_id, player_id) = match lock_request_operation::<AutomationToolReceiptV1>(
+        &mut tx,
+        actor,
+        external_request_key,
+        "AUTOMATION_TOOL",
+        POLICY_VERSION,
+        hasher.finalize().as_bytes(),
+    )
+    .await?
+    {
+        RequestResolution::Replay(receipt) => {
+            tx.commit().await?;
+            return Ok(receipt);
+        }
+        RequestResolution::Pending {
+            operation_id,
+            player_id,
+        } => (operation_id, player_id),
+    };
+    // Same first lock as purchases and fuel, then the player (as equip does), machine and items.
+    lock_activity_xp_settlement_context(&mut tx, operation_id, player_id).await?;
+    sqlx::query("SELECT 1 FROM players WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(player_id)
+        .execute(&mut *tx)
+        .await?;
+    let removed: Option<Uuid> = sqlx::query_scalar(
+        "SELECT tool_item_id FROM automation_machines \
+          WHERE player_id = $1 AND machine = $2 FOR UPDATE",
+    )
+    .bind(player_id)
+    .bind(machine.code())
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AutomationError::NotUnlocked)?;
+    if item_id.is_none() && removed.is_none() {
+        return Err(AutomationError::NoTool);
+    }
+    if let Some(item_id) = item_id {
+        let (category, name) = match machine {
+            Machine::Miner => ("PICKAXE", "Pickaxe"),
+            Machine::Fisher => ("FISHING_ROD", "Fishing Rod"),
+        };
+        let moved = sqlx::query(
+            "UPDATE item_instances i SET location = 'AUTOMATION_SLOT' \
+               FROM item_definition_versions d \
+              WHERE d.key = i.definition_key AND d.version = i.definition_version \
+                AND i.id = $1 AND i.owner_player_id = $2 AND i.location = 'TOOL_LOCKER' \
+                AND NOT i.is_starter AND d.is_ordinary_equipment AND d.category = $3",
+        )
+        .bind(item_id)
+        .bind(player_id)
+        .bind(category)
+        .execute(&mut *tx)
+        .await?;
+        if moved.rows_affected() != 1 {
+            return Err(AutomationError::ToolUnavailable(name));
+        }
+    }
+    if let Some(removed) = removed {
+        sqlx::query(
+            "UPDATE item_instances SET location = 'TOOL_LOCKER' \
+              WHERE id = $1 AND location = 'AUTOMATION_SLOT'",
+        )
+        .bind(removed)
+        .execute(&mut *tx)
+        .await?;
+    }
+    sqlx::query(
+        "UPDATE automation_machines SET tool_item_id = $3 WHERE player_id = $1 AND machine = $2",
+    )
+    .bind(player_id)
+    .bind(machine.code())
+    .bind(item_id)
+    .execute(&mut *tx)
+    .await?;
+    let receipt = AutomationToolReceiptV1 {
+        operation_id,
+        player_id,
+        installed: item_id,
+        removed,
+    };
+    sqlx::query(
+        "INSERT INTO asset_events (id, operation_id, player_id, event_kind, payload) \
+         VALUES ($1, $2, $3, 'AUTOMATION_TOOL_CHANGED', $4)",
+    )
+    .bind(graphite_core::OperationId::new().as_uuid())
+    .bind(operation_id)
+    .bind(player_id)
+    .bind(json!(&receipt))
+    .execute(&mut *tx)
+    .await?;
+    finalize_request_operation(
+        &mut tx,
+        operation_id,
+        player_id,
+        "automation.tool_changed",
+        &serde_json::to_value(&receipt)?,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(receipt)
+}
+
 pub async fn load_machine(
     pool: &PgPool,
     discord_user_id: u64,
@@ -505,7 +634,7 @@ pub async fn load_machine(
 ) -> Result<MachineView, AutomationError> {
     let actor = i64::try_from(discord_user_id).map_err(|_| AutomationError::SnowflakeOutOfRange)?;
     let row = sqlx::query(
-        "SELECT g.activity_xp_points, m.levels, m.fuel_coal FROM players p \
+        "SELECT g.activity_xp_points, m.levels, m.fuel_coal, m.tool_item_id FROM players p \
            JOIN player_progression g ON g.player_id = p.id \
            LEFT JOIN automation_machines m ON m.player_id = p.id AND m.machine = $2 \
           WHERE p.discord_user_id = $1 AND p.status <> 'DELETED'",
@@ -518,6 +647,7 @@ pub async fn load_machine(
     let levels: Option<serde_json::Value> = row.try_get("levels")?;
     Ok(MachineView {
         unlocked: levels.is_some(),
+        tool_item_id: row.try_get("tool_item_id")?,
         fuel_coal: row.try_get::<Option<i32>, _>("fuel_coal")?.unwrap_or(0),
         activity_xp_points: row.try_get("activity_xp_points")?,
         levels: machine
