@@ -2252,6 +2252,11 @@ fn parse_clan_request(args: &str) -> Option<ClanRequest> {
             "invite" => ClanJoinMode::InviteOnly,
             _ => return None,
         }),
+        // The fee is confirmed by the trailing word.
+        ("rename", [tag, name @ .., "confirm"]) if !name.is_empty() => ClanAction::Rename {
+            tag: (*tag).to_owned(),
+            name: name.join(" "),
+        },
         ("leave", []) => ClanAction::Leave,
         ("disband", ["confirm"]) => ClanAction::Disband,
         _ => return None,
@@ -3380,7 +3385,7 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                     CreateCommandOption::new(CommandOptionType::String, "action", "Default: info");
                 for action in [
                     "info", "create", "join", "invite", "approve", "kick", "promote", "demote",
-                    "transfer", "mode", "leave", "disband",
+                    "transfer", "mode", "rename", "leave", "disband",
                 ] {
                     option = option.add_string_choice(action, action);
                 }
@@ -3394,7 +3399,7 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
             .add_option(CreateCommandOption::new(
                 CommandOptionType::String,
                 "text",
-                "Tag and name, mode, or `confirm`",
+                "Tag and name, mode, `confirm`; rename: `TAG Name confirm` (100,000 Money)",
             )),
         CreateCommand::new("trade")
             .description("Trade Money and resources directly with another player")
