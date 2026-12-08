@@ -1,6 +1,6 @@
 //! Auto Fisher trips (Spec §43).
 //!
-//! PROPOSED, fail-closed scope: only unenchanted +0 ordinary Rods; only landed fish within Rod
+//! PROPOSED, fail-closed scope: only +0 ordinary Rods with at most Lure and Unbreaking; only landed fish within Rod
 //! capability pay out, so junk and treasure casts yield nothing and over-capability fish are lost.
 //! Radar applies only its junk reduction; bait and the size-tail bias are not applied. Strength widens the
 //! capability limit; the line-break hazard never applies because over-capability fish are lost.
@@ -22,7 +22,7 @@ use crate::request_operation::{
     lock_request_operation,
 };
 use crate::{
-    AutomationError, AutomationTrack, EquippedFishingRodKind, FishingArea,
+    AutomationError, AutomationTrack, CanonicalEnchant, EquippedFishingRodKind, FishingArea,
     FishingFishInstanceDeliveryRequestV1, ManualFishingAexpOutcome, ManualFishingRngContext,
     ManualFishingUnmodifiedCapabilityPreviewV1, MinerTripReceiptV1,
     bridge_canonical_fish_weight_v1, deliver_fishing_fish_instance_v1, fishing_species_policy,
@@ -101,27 +101,30 @@ pub(crate) async fn start_fisher(
     let tool: Uuid = machine
         .try_get::<Option<Uuid>, _>("tool_item_id")?
         .ok_or(AutomationError::NoTool)?;
-    let rod: Option<(serde_json::Value, i64)> = sqlx::query_as(
-        "SELECT d.data, i.current_durability FROM item_instances i \
+    let rod: Option<(serde_json::Value, i64, Option<serde_json::Value>)> = sqlx::query_as(
+        "SELECT d.data, i.current_durability, \n                (SELECT jsonb_object_agg(e.enchant_key, e.level) FROM item_instance_embedded_enchants e \n                  WHERE e.item_instance_id = i.id) \n           FROM item_instances i \
            JOIN item_definition_versions d ON d.key = i.definition_key AND d.version = i.definition_version \
            JOIN item_instance_equipment_structural_state x ON x.item_instance_id = i.id \
           WHERE i.id = $1 AND i.owner_player_id = $2 AND i.location = 'AUTOMATION_SLOT' \
             AND d.is_ordinary_equipment AND NOT i.is_broken AND i.current_durability > 0 \
             AND x.upgrade_level = 0 \
-            AND NOT EXISTS(SELECT 1 FROM item_instance_embedded_enchants e WHERE e.item_instance_id = i.id) \
           FOR UPDATE OF i",
     )
     .bind(tool)
     .bind(player_id)
     .fetch_optional(&mut **tx)
     .await?;
-    let (data, durability) = rod.ok_or(AutomationError::UnsupportedTool)?;
+    let (data, durability, enchants) = rod.ok_or(AutomationError::UnsupportedTool)?;
+    let (lure, unbreaking) =
+        rod_enchants(enchants.as_ref()).ok_or(AutomationError::UnsupportedTool)?;
+    // Lure is 1.5% action speed per level; automation never casts faster than every 24 s.
+    let cast_millis = (CAST_MILLIS * 1_000 / (1_000 + 15 * lure)).max(24_000);
     let tier = crate::fishing_rod_state::ordinary_rod_tier_from_definition(&data)
         .ok_or(AutomationError::UnsupportedTool)?;
 
     let coal = i64::from(machine.try_get::<i32, _>("fuel_coal")?);
     let millis_per_coal = 720_000 + 4_608 * level(AutomationTrack::Fuel);
-    let max_casts = (coal * millis_per_coal / CAST_MILLIS).min(durability);
+    let max_casts = coal * millis_per_coal / cast_millis;
     if max_casts == 0 {
         return Err(AutomationError::NoFuel);
     }
@@ -145,11 +148,20 @@ pub(crate) async fn start_fisher(
             .map_err(|_| AutomationError::InvalidStoredState)?,
     );
     let operation = OperationId::from_uuid(operation_id);
-    let (mut casts, mut grams, mut manual_aexp) = (0_i64, 0_i64, 0_i64);
+    let (mut casts, mut grams, mut manual_aexp, mut wear) = (0_i64, 0_i64, 0_i64, 0_i64);
     let mut fish = Vec::<FishingFishInstanceDeliveryRequestV1>::new();
-    while casts < max_casts && grams < capacity_grams && manual_aexp * 27 / 20 < pool_cap {
+    while casts < max_casts
+        && wear < durability
+        && grams < capacity_grams
+        && manual_aexp * 27 / 20 < pool_cap
+    {
         let domain = format!("automation.fisher.v1.{casts}.branch");
         let branch = DomainRng::derive(root, operation, &domain).sample_weighted(&weights)?;
+        // Unbreaking ignores each cast's wear with 2% chance per level.
+        let domain = format!("automation.fisher.v1.{casts}.unbreaking");
+        if DomainRng::derive(root, operation, &domain).sample_uniform_below(50)? >= unbreaking {
+            wear += 1;
+        }
         casts += 1;
         if branch != 0 {
             continue;
@@ -195,10 +207,10 @@ pub(crate) async fn start_fisher(
            is_broken = current_durability <= $2 WHERE id = $1",
     )
     .bind(tool)
-    .bind(casts)
+    .bind(wear)
     .execute(&mut **tx)
     .await?;
-    let coal_used = (casts * CAST_MILLIS + millis_per_coal - 1) / millis_per_coal;
+    let coal_used = (casts * cast_millis + millis_per_coal - 1) / millis_per_coal;
     sqlx::query(
         "UPDATE automation_machines SET fuel_coal = fuel_coal - $2 \
           WHERE player_id = $1 AND machine = 'FISHER'",
@@ -207,7 +219,7 @@ pub(crate) async fn start_fisher(
     .bind(i32::try_from(coal_used).map_err(|_| AutomationError::HopperLimit)?)
     .execute(&mut **tx)
     .await?;
-    let runtime_seconds = casts * CAST_MILLIS / 1_000;
+    let runtime_seconds = casts * cast_millis / 1_000;
     crate::automation_trip::insert_trip(
         tx,
         player_id,
@@ -225,6 +237,23 @@ pub(crate) async fn start_fisher(
         coal_used,
         runtime_seconds,
     })
+}
+
+/// `(Lure, Unbreaking)` levels, or `None` for any other enchant.
+fn rod_enchants(enchants: Option<&serde_json::Value>) -> Option<(i64, u64)> {
+    let mut levels = (0, 0);
+    let Some(enchants) = enchants else {
+        return Some(levels);
+    };
+    for (key, level) in enchants.as_object()? {
+        let level = level.as_u64().filter(|level| *level <= 10)?;
+        match CanonicalEnchant::from_persisted_key(key)? {
+            CanonicalEnchant::Lure => levels.0 = i64::try_from(level).ok()?,
+            CanonicalEnchant::Unbreaking => levels.1 = level,
+            _ => return None,
+        }
+    }
+    Some(levels)
 }
 
 /// Whether a load/strength ratio of `numerator/denominator` fits `1 + 0.004 * level`.
@@ -354,7 +383,16 @@ pub async fn commit_fisher_collect_v1(
 
 #[cfg(test)]
 mod tests {
-    use super::holds;
+    use super::{holds, rod_enchants};
+
+    #[test]
+    fn only_lure_and_unbreaking_rods_are_accepted() {
+        use crate::CanonicalEnchant as E;
+        let rod = |enchant: E| serde_json::json!({enchant.persisted_key(): 10});
+        assert_eq!(rod_enchants(Some(&rod(E::Lure))), Some((10, 0)));
+        assert_eq!(rod_enchants(Some(&rod(E::Unbreaking))), Some((0, 10)));
+        assert_eq!(rod_enchants(Some(&rod(E::Strengthen))), None);
+    }
 
     #[test]
     fn strength_widens_the_capability_limit_by_point_four_percent_per_level() {
