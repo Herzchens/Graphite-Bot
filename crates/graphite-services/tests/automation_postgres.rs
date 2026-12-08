@@ -1,5 +1,6 @@
 use graphite_services::{
-    AutomationError, AutomationPurchase, AutomationTrack, Machine, commit_automation_purchase_v1,
+    AutomationError, AutomationPurchase, AutomationTrack, Machine,
+    commit_automation_fuel_request_v1, commit_automation_purchase_v1, commit_shop_buy_request_v1,
     load_machine,
 };
 use graphite_store::{PgStore, TosDocument};
@@ -79,6 +80,39 @@ async fn unlock_and_upgrade_spend_activity_xp_once_at_the_confirmed_price() {
     assert_eq!(bought.activity_xp_after, 5_000 - cost);
     let view = load_machine(store.pool(), discord, miner).await.unwrap();
     assert!(view.levels.contains(&(AutomationTrack::Radar, 3)));
+
+    sqlx::query("UPDATE player_balances SET wallet = 100000 WHERE player_id = $1")
+        .bind(player)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    commit_shop_buy_request_v1(begin().await, discord, &key(), "resource.coal", 40)
+        .await
+        .unwrap();
+    assert!(matches!(
+        commit_automation_fuel_request_v1(begin().await, discord, &key(), miner, 33).await,
+        Err(AutomationError::HopperLimit)
+    ));
+    let fuel_key = key();
+    for _ in 0..2 {
+        let loaded =
+            commit_automation_fuel_request_v1(begin().await, discord, &fuel_key, miner, 32)
+                .await
+                .unwrap();
+        assert_eq!(loaded.coal_after, 32);
+    }
+    let taken = commit_automation_fuel_request_v1(begin().await, discord, &key(), miner, -2)
+        .await
+        .unwrap();
+    assert_eq!(taken.coal_after, 30);
+    let bag: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(quantity), 0)::BIGINT FROM item_stacks           WHERE player_id = $1 AND definition_key = 'resource.coal' AND location = 'ITEM_BAG'",
+    )
+    .bind(player)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(bag, 10);
     assert!(view.levels.contains(&(AutomationTrack::Drill, 0)));
     // The same confirmation no longer matches: the next three levels cost more.
     assert!(matches!(

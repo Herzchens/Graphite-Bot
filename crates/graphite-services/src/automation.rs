@@ -17,11 +17,18 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
 
+use graphite_items::{
+    StackConsumptionMutationError, StackConsumptionMutationRequest, StackDeliveryMutationError,
+    StackDeliveryMutationRequest, apply_stack_consumption_mutation, apply_stack_delivery_mutation,
+};
+
 use crate::request_operation::{
     RequestOperationError, RequestResolution, finalize_request_operation, lock_request_operation,
 };
 
 const POLICY_VERSION: i32 = 1;
+/// Both machines burn Coal only and hold at most this many.
+pub const AUTOMATION_HOPPER_CAPACITY: i64 = 32;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Machine {
@@ -115,6 +122,12 @@ pub enum AutomationError {
     PlayerNotFound,
     #[error("that machine is not unlocked yet")]
     NotUnlocked,
+    #[error("the hopper holds 0 to {AUTOMATION_HOPPER_CAPACITY} Coal")]
+    HopperLimit,
+    #[error(transparent)]
+    Consume(#[from] StackConsumptionMutationError),
+    #[error(transparent)]
+    Deliver(#[from] StackDeliveryMutationError),
     #[error("that machine is already unlocked")]
     AlreadyUnlocked,
     #[error("that machine has no such upgrade")]
@@ -172,6 +185,7 @@ pub struct AutomationReceiptV1 {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MachineView {
+    pub fuel_coal: i32,
     pub unlocked: bool,
     pub activity_xp_points: i64,
     pub levels: Vec<(AutomationTrack, u16)>,
@@ -375,6 +389,115 @@ pub async fn commit_automation_purchase_v1(
     Ok(receipt)
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct AutomationFuelReceiptV1 {
+    pub operation_id: Uuid,
+    pub player_id: Uuid,
+    pub coal_after: i64,
+}
+
+/// Moves Coal between the Item Bag and a hopper: positive `delta` loads, negative takes back.
+pub async fn commit_automation_fuel_request_v1(
+    mut tx: Transaction<'_, Postgres>,
+    discord_user_id: u64,
+    external_request_key: &str,
+    machine: Machine,
+    delta: i64,
+) -> Result<AutomationFuelReceiptV1, AutomationError> {
+    let actor = i64::try_from(discord_user_id).map_err(|_| AutomationError::SnowflakeOutOfRange)?;
+    let mut hasher = Hasher::new();
+    hasher.update(b"graphite.operation.automation-fuel.v1\0");
+    hasher.update(format!("{machine:?}/{delta}").as_bytes());
+    let (operation_id, player_id) = match lock_request_operation::<AutomationFuelReceiptV1>(
+        &mut tx,
+        actor,
+        external_request_key,
+        "AUTOMATION_FUEL",
+        POLICY_VERSION,
+        hasher.finalize().as_bytes(),
+    )
+    .await?
+    {
+        RequestResolution::Replay(receipt) => {
+            tx.commit().await?;
+            return Ok(receipt);
+        }
+        RequestResolution::Pending {
+            operation_id,
+            player_id,
+        } => (operation_id, player_id),
+    };
+    // Same first lock as purchases, then the machine row, then items.
+    lock_activity_xp_settlement_context(&mut tx, operation_id, player_id).await?;
+    let held: i32 = sqlx::query_scalar(
+        "SELECT fuel_coal FROM automation_machines WHERE player_id = $1 AND machine = $2 FOR UPDATE",
+    )
+    .bind(player_id)
+    .bind(machine.code())
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AutomationError::NotUnlocked)?;
+    let coal_after = i64::from(held)
+        .checked_add(delta)
+        .filter(|after| delta != 0 && (0..=AUTOMATION_HOPPER_CAPACITY).contains(after))
+        .ok_or(AutomationError::HopperLimit)?;
+    let provenance = json!({"machine": machine.code()});
+    if delta > 0 {
+        apply_stack_consumption_mutation(
+            &mut tx,
+            &StackConsumptionMutationRequest {
+                operation_id,
+                player_id,
+                mutation_key: "automation:fuel".to_owned(),
+                definition_key: "resource.coal".to_owned(),
+                definition_version: 1,
+                quantity: delta,
+                source: "AUTOMATION_FUEL".to_owned(),
+                provenance,
+            },
+        )
+        .await?;
+    } else {
+        apply_stack_delivery_mutation(
+            &mut tx,
+            &StackDeliveryMutationRequest {
+                operation_id,
+                player_id,
+                mutation_key: "automation:fuel".to_owned(),
+                definition_key: "resource.coal".to_owned(),
+                definition_version: 1,
+                quantity: -delta,
+                source: "AUTOMATION_FUEL".to_owned(),
+                provenance,
+            },
+        )
+        .await?;
+    }
+    sqlx::query(
+        "UPDATE automation_machines SET fuel_coal = $3 WHERE player_id = $1 AND machine = $2",
+    )
+    .bind(player_id)
+    .bind(machine.code())
+    .bind(i32::try_from(coal_after).map_err(|_| AutomationError::HopperLimit)?)
+    .execute(&mut *tx)
+    .await?;
+    let receipt = AutomationFuelReceiptV1 {
+        operation_id,
+        player_id,
+        coal_after,
+    };
+    finalize_request_operation(
+        &mut tx,
+        operation_id,
+        player_id,
+        "automation.fueled",
+        &serde_json::to_value(&receipt)?,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(receipt)
+}
+
 pub async fn load_machine(
     pool: &PgPool,
     discord_user_id: u64,
@@ -382,7 +505,7 @@ pub async fn load_machine(
 ) -> Result<MachineView, AutomationError> {
     let actor = i64::try_from(discord_user_id).map_err(|_| AutomationError::SnowflakeOutOfRange)?;
     let row = sqlx::query(
-        "SELECT g.activity_xp_points, m.levels FROM players p \
+        "SELECT g.activity_xp_points, m.levels, m.fuel_coal FROM players p \
            JOIN player_progression g ON g.player_id = p.id \
            LEFT JOIN automation_machines m ON m.player_id = p.id AND m.machine = $2 \
           WHERE p.discord_user_id = $1 AND p.status <> 'DELETED'",
@@ -395,6 +518,7 @@ pub async fn load_machine(
     let levels: Option<serde_json::Value> = row.try_get("levels")?;
     Ok(MachineView {
         unlocked: levels.is_some(),
+        fuel_coal: row.try_get::<Option<i32>, _>("fuel_coal")?.unwrap_or(0),
         activity_xp_points: row.try_get("activity_xp_points")?,
         levels: machine
             .tracks()
