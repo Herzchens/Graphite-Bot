@@ -139,6 +139,23 @@ pub(crate) async fn pay_minigame_reward(
     let net = money
         .checked_add(level_money)
         .ok_or(EnvelopeError::Overflow)?;
+    credit_wallet(tx, operation_id, player_id, wallet, net, provenance).await?;
+    Ok(MinigameRewardV1 {
+        money,
+        activity_xp,
+        account_xp,
+    })
+}
+
+/// Credits `net` Money to the Wallet with its single `MINIGAME_REWARD` ledger transaction.
+async fn credit_wallet(
+    tx: &mut Transaction<'_, Postgres>,
+    operation_id: Uuid,
+    player_id: Uuid,
+    wallet: i64,
+    net: i64,
+    provenance: Value,
+) -> Result<(), EnvelopeError> {
     if net > 0 {
         let wallet_after = wallet.checked_add(net).ok_or(EnvelopeError::Overflow)?;
         sqlx::query(
@@ -169,10 +186,24 @@ pub(crate) async fn pay_minigame_reward(
         .execute(&mut **tx)
         .await?;
     }
+    Ok(())
+}
+
+/// Pays a Daily mode's base Money straight from the Daily singleton pool: it neither reads nor
+/// spends the ordinary hourly bucket. The caller guarantees one payout per account, game and day.
+pub(crate) async fn pay_daily_reward(
+    tx: &mut Transaction<'_, Postgres>,
+    operation_id: Uuid,
+    player_id: Uuid,
+    wallet: i64,
+    base: i64,
+    provenance: Value,
+) -> Result<MinigameRewardV1, EnvelopeError> {
+    credit_wallet(tx, operation_id, player_id, wallet, base, provenance).await?;
     Ok(MinigameRewardV1 {
-        money,
-        activity_xp,
-        account_xp,
+        money: base,
+        activity_xp: 0,
+        account_xp: 0,
     })
 }
 

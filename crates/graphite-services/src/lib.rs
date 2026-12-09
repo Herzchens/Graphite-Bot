@@ -17,6 +17,7 @@ mod combat_armor;
 mod combat_encounter;
 mod combat_monsters;
 mod combat_rewards;
+mod daily_wordle;
 mod enchant_apply;
 mod enchant_apply_resolver;
 mod enchant_appraisal;
@@ -209,6 +210,7 @@ pub use combat_rewards::{
     MONEY_ROLL_PERCENT, MobChest, chest_chance_ppm, chest_danger_tier, monster_loot_rows,
     roll_kill_reward, roll_mob_chest,
 };
+pub use daily_wordle::commit_daily_wordle_request_v1;
 pub use enchant_apply::{
     EnchantApplyAction, EnchantApplyError, EnchantApplyPreview, EnchantSlotCapacity,
     EnchantSlotOccupancy, ExistingAppliedEnchant, preview_standard_finished_book_application,
