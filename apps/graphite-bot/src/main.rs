@@ -1579,8 +1579,19 @@ impl App {
                 input,
             )
             .await
-            .map(|receipt| render_wordle(&receipt))
+            .map(|receipt| render_wordle(&receipt, "g mg <word>"))
             .map_err(|error| format!("Wordle: {error}")),
+            MinigameRequest::DailyWordle(input) => {
+                graphite_services::commit_daily_wordle_request_v1(
+                    tx,
+                    discord_user_id,
+                    &external_request_key,
+                    input,
+                )
+                .await
+                .map(|receipt| render_wordle(&receipt, "g mg daily <word>"))
+                .map_err(|error| format!("Daily Wordle: {error}"))
+            }
             MinigameRequest::Hangman(input) => graphite_services::commit_hangman_request_v1(
                 tx,
                 discord_user_id,
@@ -2723,13 +2734,14 @@ fn quest_objective(template: &str) -> &str {
     }
 }
 
-const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. No AI, solver or macro in rewarded games.";
+const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. No AI, solver or macro in rewarded games.";
 
 #[derive(Clone, Debug)]
 enum MinigameRequest {
     Math(graphite_services::MathRushInput),
     Wordle(graphite_services::WordleInput),
     Hangman(graphite_services::HangmanInput),
+    DailyWordle(graphite_services::WordleInput),
 }
 
 fn parse_minigame(args: &str) -> Option<MinigameRequest> {
@@ -2745,6 +2757,14 @@ fn parse_minigame(args: &str) -> Option<MinigameRequest> {
     if let Some(answer) = text.strip_prefix("solve ") {
         return Some(MinigameRequest::Hangman(HangmanInput::Answer(
             answer.trim().to_owned(),
+        )));
+    }
+    if text == "daily" {
+        return Some(MinigameRequest::DailyWordle(WordleInput::Start));
+    }
+    if let Some(word) = text.strip_prefix("daily ") {
+        return Some(MinigameRequest::DailyWordle(WordleInput::Guess(
+            word.trim().to_owned(),
         )));
     }
     let mut chars = text.chars();
@@ -2764,7 +2784,7 @@ fn parse_minigame(args: &str) -> Option<MinigameRequest> {
     })
 }
 
-fn render_wordle(receipt: &graphite_services::WordleReceiptV1) -> String {
+fn render_wordle(receipt: &graphite_services::WordleReceiptV1, hint: &str) -> String {
     use graphite_services::WordleStatus;
     let mut lines: Vec<String> = receipt
         .board
@@ -2784,7 +2804,7 @@ fn render_wordle(receipt: &graphite_services::WordleReceiptV1) -> String {
     let secret = receipt.secret.as_deref().unwrap_or_default();
     lines.push(match receipt.status {
         WordleStatus::Active if receipt.board.is_empty() => {
-            "New board: guess with `g mg <word>` (6 tries).".to_owned()
+            format!("New board: guess with `{hint}` (6 tries).")
         }
         WordleStatus::Active => format!("{} tries left.", 6 - receipt.board.len().min(6)),
         WordleStatus::Solved => receipt.reward.map_or_else(String::new, |reward| {

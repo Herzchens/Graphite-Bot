@@ -65,6 +65,8 @@ pub enum WordleError {
     UnknownWord,
     #[error("you already tried that (no guess used)")]
     Repeated,
+    #[error("today's Daily Wordle is already finished; come back tomorrow")]
+    DailyDone,
     #[error("invalid stored Wordle state")]
     InvalidStoredState,
     #[error(transparent)]
@@ -80,7 +82,7 @@ pub enum WordleError {
 }
 
 /// Marks a five-letter guess; each secret letter satisfies at most one position.
-fn marks(secret: &str, guess: &str) -> String {
+pub(crate) fn marks(secret: &str, guess: &str) -> String {
     let secret = secret.as_bytes();
     let guess = guess.as_bytes();
     let mut out = [b'-'; 5];
