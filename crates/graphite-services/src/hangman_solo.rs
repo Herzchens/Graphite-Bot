@@ -20,7 +20,7 @@ use crate::request_operation::{
     RequestOperationError, RequestResolution, finalize_request_operation, lock_request_operation,
 };
 
-const MAX_MISTAKES: usize = 6;
+pub(crate) const MAX_MISTAKES: usize = 6;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HangmanDifficulty {
@@ -92,6 +92,8 @@ pub enum HangmanError {
     TooFast,
     #[error("you already tried that (no mistake added)")]
     Repeated,
+    #[error("today's Daily Hangman is already finished; come back tomorrow")]
+    DailyDone,
     #[error("invalid stored Hangman state")]
     InvalidStoredState,
     #[error(transparent)]
@@ -117,7 +119,7 @@ fn solve_money(difficulty: i16, mistakes: usize) -> i64 {
     (anchor * percent + 2_500) / 5_000 * 50
 }
 
-fn shown(secret: &str, letters: &str) -> String {
+pub(crate) fn shown(secret: &str, letters: &str) -> String {
     secret
         .chars()
         .map(|letter| {
