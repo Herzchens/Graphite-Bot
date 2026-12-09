@@ -1581,6 +1581,17 @@ impl App {
             .await
             .map(|receipt| render_wordle(&receipt, "g mg <word>"))
             .map_err(|error| format!("Wordle: {error}")),
+            MinigameRequest::DailyHangman(input) => {
+                graphite_services::commit_daily_hangman_request_v1(
+                    tx,
+                    discord_user_id,
+                    &external_request_key,
+                    input,
+                )
+                .await
+                .map(|receipt| render_hangman(&receipt))
+                .map_err(|error| format!("Daily Hangman: {error}"))
+            }
             MinigameRequest::DailyWordle(input) => {
                 graphite_services::commit_daily_wordle_request_v1(
                     tx,
@@ -2734,7 +2745,7 @@ fn quest_objective(template: &str) -> &str {
     }
 }
 
-const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. No AI, solver or macro in rewarded games.";
+const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. No AI, solver or macro in rewarded games.";
 
 #[derive(Clone, Debug)]
 enum MinigameRequest {
@@ -2742,6 +2753,7 @@ enum MinigameRequest {
     Wordle(graphite_services::WordleInput),
     Hangman(graphite_services::HangmanInput),
     DailyWordle(graphite_services::WordleInput),
+    DailyHangman(graphite_services::HangmanInput),
 }
 
 fn parse_minigame(args: &str) -> Option<MinigameRequest> {
@@ -2758,6 +2770,21 @@ fn parse_minigame(args: &str) -> Option<MinigameRequest> {
         return Some(MinigameRequest::Hangman(HangmanInput::Answer(
             answer.trim().to_owned(),
         )));
+    }
+    if text == "daily hangman" {
+        return Some(MinigameRequest::DailyHangman(HangmanInput::Start(
+            HangmanDifficulty::Normal,
+        )));
+    }
+    if let Some(rest) = text.strip_prefix("daily hangman ") {
+        let rest = rest.trim();
+        let mut chars = rest.chars();
+        return Some(MinigameRequest::DailyHangman(
+            match (chars.next(), chars.next()) {
+                (Some(letter), None) if letter.is_ascii_lowercase() => HangmanInput::Letter(letter),
+                _ => HangmanInput::Answer(rest.strip_prefix("solve ").unwrap_or(rest).to_owned()),
+            },
+        ));
     }
     if text == "daily" {
         return Some(MinigameRequest::DailyWordle(WordleInput::Start));
