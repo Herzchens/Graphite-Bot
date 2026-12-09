@@ -22,7 +22,8 @@ use graphite_services::{
     UpgradeAttemptAction,
 };
 use graphite_services::{
-    ManualMiningReceiptV1, MiningDepth, commit_manual_mining_request_v1, commit_pay_request_v1,
+    ChainLanguage, ManualMiningReceiptV1, MiningDepth, WordChainOutcome, WordChainRejection,
+    commit_manual_mining_request_v1, commit_pay_request_v1,
     commit_supported_manual_fishing_cast_request_v1,
 };
 use graphite_store::{PgStore, StoreError, TosDocument};
@@ -3152,8 +3153,53 @@ fn soulbind_unbind_error_reply(error: SoulBindUnbindLifecycleError) -> Reply {
     }
 }
 
+/// WordChain lookups are cached briefly so ordinary chat does not hit the database.
+#[derive(Default)]
+struct ChainCache {
+    channels: std::sync::Mutex<
+        std::collections::HashMap<u64, (std::time::Instant, Option<ChainLanguage>)>,
+    >,
+    last_input: std::sync::Mutex<std::collections::HashMap<u64, std::time::Instant>>,
+}
+
+impl ChainCache {
+    fn channel(&self, channel: u64) -> Option<Option<ChainLanguage>> {
+        let channels = self.channels.lock().ok()?;
+        let (at, language) = channels.get(&channel)?;
+        (at.elapsed() < std::time::Duration::from_secs(30)).then_some(*language)
+    }
+
+    fn remember(&self, channel: u64, language: Option<ChainLanguage>) {
+        if let Ok(mut channels) = self.channels.lock() {
+            if channels.len() > 50_000 {
+                channels.clear();
+            }
+            channels.insert(channel, (std::time::Instant::now(), language));
+        }
+    }
+
+    /// The 0.75 s per-actor input floor.
+    fn allow(&self, actor: u64) -> bool {
+        let Ok(mut inputs) = self.last_input.lock() else {
+            return false;
+        };
+        if inputs.len() > 50_000 {
+            inputs.clear();
+        }
+        let now = std::time::Instant::now();
+        match inputs.get(&actor) {
+            Some(at) if now.duration_since(*at) < std::time::Duration::from_millis(750) => false,
+            _ => {
+                inputs.insert(actor, now);
+                true
+            }
+        }
+    }
+}
+
 struct Handler {
     app: Arc<App>,
+    chains: ChainCache,
     dev_guild_id: Option<u64>,
     bot_user_id: AtomicU64,
 }
@@ -3177,14 +3223,18 @@ impl EventHandler for Handler {
         let Some(id) = CommandId::from_token(&command.data.name) else {
             return;
         };
-        let payload = slash_payload(id, &command.data.options);
-        let request = CommandRequest {
-            id,
-            payload,
-            discord_user_id: command.user.id.get(),
-            external_request_key: format!("discord:interaction:{}", command.id.get()),
+        let reply = if let Some(reply) = self.wordchain_config(&command).await {
+            reply
+        } else {
+            let payload = slash_payload(id, &command.data.options);
+            let request = CommandRequest {
+                id,
+                payload,
+                discord_user_id: command.user.id.get(),
+                external_request_key: format!("discord:interaction:{}", command.id.get()),
+            };
+            self.app.execute(request).await
         };
-        let reply = self.app.execute(request).await;
         let response = CreateInteractionResponse::Message(
             CreateInteractionResponseMessage::new()
                 .content(reply.content)
@@ -3207,6 +3257,7 @@ impl EventHandler for Handler {
             return;
         }
         let Some(parsed) = parse_text_command(&message.content, bot_user_id, None) else {
+            self.wordchain_message(&ctx, &message).await;
             return;
         };
         let payload = text_payload(parsed.id, parsed.args);
@@ -3220,6 +3271,117 @@ impl EventHandler for Handler {
         if let Err(error) = message.reply(&ctx.http, reply.content).await {
             warn!(%error, "failed to respond to Discord text command");
         }
+    }
+}
+
+impl Handler {
+    /// Treats a plain channel message as a WordChain move when its channel is one.
+    async fn wordchain_message(&self, ctx: &Context, message: &Message) {
+        if message.guild_id.is_none() {
+            return;
+        }
+        let pool = self.app.store.pool();
+        let channel = message.channel_id.get();
+        let language = match self.chains.channel(channel) {
+            Some(language) => language,
+            None => {
+                let language = graphite_services::wordchain_channel_language_v1(pool, channel)
+                    .await
+                    .unwrap_or_else(|error| {
+                        warn!(%error, "wordchain channel lookup failed");
+                        None
+                    });
+                self.chains.remember(channel, language);
+                language
+            }
+        };
+        if language.is_none() || !self.chains.allow(message.author.id.get()) {
+            return;
+        }
+        let outcome = graphite_services::commit_wordchain_move_v1(
+            pool,
+            channel,
+            message.author.id.get(),
+            message.id.get(),
+            &message.content,
+        )
+        .await;
+        let emoji = match outcome {
+            Ok(WordChainOutcome::Ignored) => return,
+            Ok(WordChainOutcome::Rejected(WordChainRejection::Invalid)) => '❌',
+            Ok(WordChainOutcome::Rejected(WordChainRejection::Repeated)) => '🔁',
+            Ok(WordChainOutcome::Rejected(WordChainRejection::SameActor)) => '🚫',
+            Ok(WordChainOutcome::Accepted(accepted)) => {
+                if let Some(next) = accepted.finished_next {
+                    let text = format!("Chain finished! New word: **{next}**");
+                    if let Err(error) = message.reply(&ctx.http, text).await {
+                        warn!(%error, "failed to announce the finished chain");
+                    }
+                }
+                '✅'
+            }
+            Err(error) => {
+                warn!(%error, "wordchain move failed");
+                return;
+            }
+        };
+        if let Err(error) = message.react(&ctx.http, emoji).await {
+            warn!(%error, "failed to react to a wordchain move");
+        }
+    }
+
+    /// `/minigame input:wordchain <en|vi|off>`: needs Manage Channels in the channel's guild.
+    async fn wordchain_config(&self, command: &serenity::all::CommandInteraction) -> Option<Reply> {
+        let input = command.data.options.iter().find_map(|option| {
+            match (option.name.as_str(), &option.value) {
+                ("input", CommandDataOptionValue::String(value)) => Some(value.to_lowercase()),
+                _ => None,
+            }
+        })?;
+        let setting = input.strip_prefix("wordchain")?.trim().to_owned();
+        let (Some(guild), Some(member)) = (command.guild_id, command.member.as_ref()) else {
+            return Some(Reply::private(
+                "WordChain is set up inside a server channel.",
+            ));
+        };
+        let allowed = member
+            .permissions
+            .is_some_and(|permissions| permissions.manage_channels());
+        if !allowed {
+            return Some(Reply::private(
+                "Setting up WordChain needs the Manage Channels permission.",
+            ));
+        }
+        let language = match setting.as_str() {
+            "en" => Some(ChainLanguage::English),
+            "vi" => Some(ChainLanguage::Vietnamese),
+            "off" => None,
+            _ => {
+                return Some(Reply::private(
+                    "Usage: `/minigame input:wordchain en|vi|off`.",
+                ));
+            }
+        };
+        let channel = command.channel_id.get();
+        let result = graphite_services::configure_wordchain_channel_v1(
+            self.app.store.pool(),
+            guild.get(),
+            channel,
+            command.user.id.get(),
+            language,
+        )
+        .await;
+        self.chains.remember(channel, language);
+        Some(match result {
+            Ok(Some(word)) => Reply::public(format!(
+                "WordChain is on in this channel. First word: **{word}**"
+            )),
+            Ok(None) => Reply::public("WordChain is off in this channel."),
+            Err(error) => {
+                warn!(%error, "wordchain setup failed");
+                Reply::private("Unable to change WordChain right now.")
+            }
+        })
     }
 }
 
@@ -3913,7 +4075,7 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
             .add_option(CreateCommandOption::new(
                 CommandOptionType::String,
                 "input",
-                "math, wordle, hangman, a guess or skip",
+                "math, wordle, hangman, a guess, skip or wordchain en|vi|off",
             )),
         CreateCommand::new("quests")
             .description("View, claim or reroll your Daily and Weekly quests")
@@ -4126,6 +4288,7 @@ async fn main() -> Result<()> {
     });
     let handler = Handler {
         app,
+        chains: ChainCache::default(),
         dev_guild_id: settings.dev_guild_id,
         bot_user_id: AtomicU64::new(0),
     };

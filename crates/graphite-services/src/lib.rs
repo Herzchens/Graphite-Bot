@@ -125,6 +125,7 @@ mod shop_buy;
 mod slot_orb;
 mod slot_orb_attempt;
 mod slot_orb_resolver;
+mod wordchain;
 mod wordle_solo;
 pub use slot_orb_attempt::{
     SlotOrbAttemptError, SlotOrbAttemptReceiptV1, commit_slot_orb_attempt_request_v1,
@@ -804,6 +805,10 @@ pub use upgrade_outcome::{
 pub use upgrade_state_writer::{
     AppliedUpgradeLevelTransition, ResolvedUpgradeLevelTransition, UpgradeLevelStateWriterError,
     write_resolved_upgrade_level_transition_to_owned_ordinary_equipment,
+};
+pub use wordchain::{
+    ChainLanguage, WordChainAccepted, WordChainError, WordChainOutcome, WordChainRejection,
+    commit_wordchain_move_v1, configure_wordchain_channel_v1, wordchain_channel_language_v1,
 };
 pub use wordle_solo::{
     WordleError, WordleInput, WordleReceiptV1, WordleStatus, commit_wordle_request_v1,

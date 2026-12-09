@@ -1,6 +1,6 @@
 //! Bundled Minigame lexicons (sources and licences in `data/words/README.md`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 fn lexicon(text: &'static str) -> HashSet<&'static str> {
@@ -16,6 +16,48 @@ static ENGLISH_COMMON: LazyLock<Vec<&str>> = LazyLock::new(|| {
 });
 static VIETNAMESE: LazyLock<HashSet<&str>> =
     LazyLock::new(|| lexicon(include_str!("../data/words/vi_two_syllable.txt")));
+
+static VIETNAMESE_LIST: LazyLock<Vec<&str>> = LazyLock::new(|| {
+    include_str!("../data/words/vi_two_syllable.txt")
+        .lines()
+        .collect()
+});
+static ENGLISH_BY_FIRST: LazyLock<HashMap<char, Vec<&str>>> = LazyLock::new(|| {
+    let mut index: HashMap<char, Vec<&str>> = HashMap::new();
+    for word in include_str!("../data/words/en_valid.txt").lines() {
+        if let Some(first) = word.chars().next() {
+            index.entry(first).or_default().push(word);
+        }
+    }
+    index
+});
+static VIETNAMESE_BY_FIRST: LazyLock<HashMap<&str, Vec<&str>>> = LazyLock::new(|| {
+    let mut index: HashMap<&str, Vec<&str>> = HashMap::new();
+    for phrase in VIETNAMESE_LIST.iter().copied() {
+        if let Some((first, _)) = phrase.split_once(' ') {
+            index.entry(first).or_default().push(phrase);
+        }
+    }
+    index
+});
+
+/// English words that start with `letter`.
+#[must_use]
+pub fn english_words_starting(letter: char) -> &'static [&'static str] {
+    ENGLISH_BY_FIRST.get(&letter).map_or(&[], Vec::as_slice)
+}
+
+/// Vietnamese two-syllable words whose first syllable is `syllable`.
+#[must_use]
+pub fn vietnamese_words_starting(syllable: &str) -> &'static [&'static str] {
+    VIETNAMESE_BY_FIRST.get(syllable).map_or(&[], Vec::as_slice)
+}
+
+/// Every Vietnamese two-syllable word, in sorted order.
+#[must_use]
+pub fn vietnamese_words() -> &'static [&'static str] {
+    &VIETNAMESE_LIST
+}
 
 /// Whether `word` (lowercase) is an accepted English word.
 #[must_use]
