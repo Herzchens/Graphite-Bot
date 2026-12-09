@@ -16,6 +16,7 @@ graphite-items = { path = "../graphite-items" }
 graphite-progression = { path = "../graphite-progression" }
 serde.workspace = true
 serde_json.workspace = true
+unicode-normalization.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
 uuid.workspace = true

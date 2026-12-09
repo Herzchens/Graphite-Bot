@@ -3950,3 +3950,7 @@ Evidence: spec section 93.12 fixes five letters, six guesses, free invalid or re
 ## Hangman Solo (PROPOSED)
 
 Evidence: spec section 93.13 fixes six mistakes, the difficulty anchors, mistake-quality factors rounded to 50, the 75 s start cooldown and 5 min hard expiry. PROPOSED: one uncategorised pool of common words with difficulty by length (Easy 9-12, Normal 6-8, Hard 4-5); an abandoned board is closed by the next Hangman input. Categories, phrases, gallows art, Daily, Co-op and Race are not implemented. Not smoke-tested on real Discord.
+
+## WordChain (PROPOSED)
+
+Server-side channel game, enabled per channel by a member with Manage Channels. A message is a move only when it is a single English word or exactly two Vietnamese syllables; other chat is ignored. Links: English by last/first letter, Vietnamese by last/first syllable. No word may repeat within a chain and the same player cannot move twice in a row. A chain ends when no unused follower exists and restarts from a CSPRNG-seeded word with at least 20 followers. Reward: 150 Money per accepted move (one paid move per account per 15 s), 500 finisher bonus for ending a chain of at least 8 moves with at least 3 players (one per 10 min). Guild x language bucket: 20,000 capacity, 120,000/hour, full-or-zero. Paid through the shared envelope, so account caps still apply. Unregistered players advance the chain unpaid. Not smoke-tested on real Discord. The numeric values are PROPOSED balancing choices, not frozen by the spec.
