@@ -222,8 +222,185 @@ impl Reply {
     }
 }
 
+/// Operator Discord IDs from `GRAPHITE_OPERATOR_IDS` (comma-separated); empty or unset means nobody
+/// is an operator. Invalid entries are ignored so a typo can only remove access.
+fn operator_ids() -> &'static std::collections::HashSet<u64> {
+    static IDS: std::sync::OnceLock<std::collections::HashSet<u64>> = std::sync::OnceLock::new();
+    IDS.get_or_init(|| {
+        env::var("GRAPHITE_OPERATOR_IDS")
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|part| part.trim().parse::<u64>().ok())
+            .collect()
+    })
+}
+
+/// Verdict-first lines (§76); details follow the verdict only for GUILTY, or for the operator view.
+fn render_case(case: &graphite_services::EnforcementCase, operator_view: bool) -> String {
+    let details = vec![
+        format!("Case #{}", case.case_no),
+        format!("Scope: {:?}", case.scope),
+        format!(
+            "Level: {:?}{}",
+            case.level,
+            if case.released { " (released)" } else { "" }
+        ),
+        format!("Reason: {}", case.reason),
+        "Appeal: contact the operators.".to_owned(),
+    ];
+    let mut lines = graphite_services::render_verdict_lines(case.verdict, &details);
+    if operator_view && case.verdict != graphite_services::Verdict::Guilty {
+        lines.extend(details);
+    }
+    lines.join("\n")
+}
+
+/// The text after the prefix when `content` is `g op ...` or `graphite op ...`.
+fn operator_args(content: &str) -> Option<&str> {
+    let input = content.trim_start();
+    for prefix in ["graphite", "g"] {
+        let rest = input.get(prefix.len()..)?;
+        if input[..prefix.len()].eq_ignore_ascii_case(prefix)
+            && rest.starts_with(char::is_whitespace)
+        {
+            let rest = rest.trim_start();
+            if let Some(tail) = rest.get(..2).filter(|head| head.eq_ignore_ascii_case("op")) {
+                let tail = &rest[tail.len()..];
+                if tail.is_empty() || tail.starts_with(char::is_whitespace) {
+                    return Some(tail.trim());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_user_id(token: &str) -> Option<u64> {
+    token
+        .trim_start_matches("<@")
+        .trim_start_matches('!')
+        .trim_end_matches('>')
+        .parse()
+        .ok()
+}
+
 impl App {
+    /// A verdict-first reply when an unreleased freeze blocks `gate`; `None` lets the action run.
+    async fn gate_reply(
+        &self,
+        user: u64,
+        gate: graphite_services::EnforcementGate,
+    ) -> Option<Reply> {
+        match graphite_services::enforcement_blocking_case_v1(self.store.pool(), user, gate).await {
+            Ok(None) => None,
+            Ok(Some(case)) => Some(Reply::private(format!(
+                "{}\nSome actions are unavailable on this account while the case is open.",
+                render_case(&case, false)
+            ))),
+            // Fail closed: if the check cannot run, do not let a possibly frozen account act.
+            Err(_) => Some(Reply::private(
+                "Account checks are unavailable right now. Try again shortly.",
+            )),
+        }
+    }
+
+    async fn operator_command(&self, operator: u64, args: &str) -> String {
+        const USAGE: &str = "`g op case open <user> <automation|chat|economy|exploit|account> <reason>`, `case escalate <n> [signals=N] [objective] [association]`, `case verdict <n> guilty|not_guilty`, `case release <n>`, `case show <user>`.";
+        let pool = self.store.pool();
+        let mut parts = args.split_whitespace();
+        if parts.next() != Some("case") {
+            return format!("Usage: {USAGE}");
+        }
+        let result = match parts.next() {
+            Some("open") => {
+                let (Some(target), Some(scope)) = (
+                    parts.next().and_then(parse_user_id),
+                    parts.next().and_then(graphite_services::parse_scope),
+                ) else {
+                    return format!("Usage: {USAGE}");
+                };
+                let reason = parts.collect::<Vec<_>>().join(" ");
+                graphite_services::enforcement_open_v1(pool, operator, target, scope, &reason)
+                    .await
+                    .map(|case| render_case(&case, true))
+            }
+            Some("escalate") => {
+                let Some(number) = parts.next().and_then(|token| token.parse::<i64>().ok()) else {
+                    return format!("Usage: {USAGE}");
+                };
+                let (mut signals, mut objective, mut association) = (1_u8, false, false);
+                for token in parts {
+                    if let Some(value) = token.strip_prefix("signals=") {
+                        signals = value.parse().unwrap_or(1);
+                    } else if token == "objective" {
+                        objective = true;
+                    } else if token == "association" {
+                        association = true;
+                    }
+                }
+                graphite_services::enforcement_escalate_v1(
+                    pool,
+                    number,
+                    signals,
+                    objective,
+                    association,
+                )
+                .await
+                .map(|case| render_case(&case, true))
+            }
+            Some("verdict") => {
+                let (Some(number), Some(verdict)) = (
+                    parts.next().and_then(|token| token.parse::<i64>().ok()),
+                    parts.next().and_then(graphite_services::parse_verdict),
+                ) else {
+                    return format!("Usage: {USAGE}");
+                };
+                graphite_services::enforcement_verdict_v1(pool, operator, number, verdict)
+                    .await
+                    .map(|case| render_case(&case, true))
+            }
+            Some("release") => {
+                let Some(number) = parts.next().and_then(|token| token.parse::<i64>().ok()) else {
+                    return format!("Usage: {USAGE}");
+                };
+                graphite_services::enforcement_release_v1(pool, operator, number)
+                    .await
+                    .map(|case| render_case(&case, true))
+            }
+            Some("show") => {
+                let Some(target) = parts.next().and_then(parse_user_id) else {
+                    return format!("Usage: {USAGE}");
+                };
+                graphite_services::enforcement_cases_v1(pool, target)
+                    .await
+                    .map(|cases| {
+                        if cases.is_empty() {
+                            "No cases on record.".to_owned()
+                        } else {
+                            cases
+                                .iter()
+                                .map(|case| render_case(case, true))
+                                .collect::<Vec<_>>()
+                                .join("\n\n")
+                        }
+                    })
+            }
+            _ => return format!("Usage: {USAGE}"),
+        };
+        result.unwrap_or_else(|error| format!("Enforcement: {error}"))
+    }
+
     async fn execute(&self, request: CommandRequest) -> Reply {
+        if !matches!(request.id, CommandId::Help | CommandId::Tos) {
+            let gate = if matches!(request.id, CommandId::AutoMiner | CommandId::AutoFisher) {
+                graphite_services::EnforcementGate::Automation
+            } else {
+                graphite_services::EnforcementGate::Commands
+            };
+            if let Some(reply) = self.gate_reply(request.discord_user_id, gate).await {
+                return reply;
+            }
+        }
         match request.id {
             CommandId::Help => Reply::private(
                 "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher, /clan, /minigame (`g mg`), /forge, /repair, /smelt, /upgrade, /bind, /rebirth, /enchant, /combine, /slot, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
@@ -3390,6 +3567,19 @@ impl EventHandler for Handler {
         if bot_user_id == 0 {
             return;
         }
+        if let Some(args) = operator_args(&message.content)
+            && operator_ids().contains(&message.author.id.get())
+        {
+            let text = self
+                .app
+                .operator_command(message.author.id.get(), args)
+                .await;
+            // Operator output (case reasons) goes to a DM, never the public channel.
+            if let Ok(dm) = message.author.create_dm_channel(&ctx.http).await {
+                post_text(&ctx.http, dm.id.get(), Some(text)).await;
+            }
+            return;
+        }
         let Some(parsed) = parse_text_command(&message.content, bot_user_id, None) else {
             if !self.bomb_message(&ctx, &message).await
                 && !self.race_message(&ctx, &message).await
@@ -3397,7 +3587,15 @@ impl EventHandler for Handler {
                 && !self.hangman_coop_message(&ctx, &message).await
                 && !self.relay_message(&ctx, &message).await
             {
-                self.wordchain_message(&ctx, &message).await;
+                let chat_gate = graphite_services::EnforcementGate::Chat;
+                if self
+                    .app
+                    .gate_reply(message.author.id.get(), chat_gate)
+                    .await
+                    .is_none()
+                {
+                    self.wordchain_message(&ctx, &message).await;
+                }
             }
             return;
         };
