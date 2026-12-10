@@ -2173,6 +2173,15 @@ impl App {
                 .map(|receipt| render_wordle(&receipt, "g mg daily <word>"))
                 .map_err(|error| format!("Daily Wordle: {error}"))
             }
+            MinigameRequest::Guessr(input) => graphite_services::commit_guessr_request_v1(
+                tx,
+                discord_user_id,
+                &external_request_key,
+                input,
+            )
+            .await
+            .map(|receipt| render_guessr(&receipt))
+            .map_err(|error| format!("Guessr: {error}")),
             MinigameRequest::Trivia(input) => graphite_services::commit_trivia_request_v1(
                 tx,
                 discord_user_id,
@@ -3332,7 +3341,7 @@ fn quest_objective(template: &str) -> &str {
     }
 }
 
-const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Trivia practice (no rewards): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20]`, then `g mg answer <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room). No AI, solver or macro in rewarded games.";
+const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Guessr flags: `g mg guessr [en|vi] [easy|normal|hard|expert]`, then `g mg guess <country>` (one guess) or `g mg guessr reveal`. Trivia practice (no rewards): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20]`, then `g mg answer <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room). No AI, solver or macro in rewarded games.";
 
 #[derive(Clone, Debug)]
 enum MinigameRequest {
@@ -3343,6 +3352,7 @@ enum MinigameRequest {
     DailyHangman(graphite_services::HangmanInput),
     Typing(graphite_services::TypingInput),
     Trivia(graphite_services::TriviaInput),
+    Guessr(graphite_services::GuessrInput),
 }
 
 fn parse_minigame(args: &str) -> Option<MinigameRequest> {
@@ -3377,6 +3387,36 @@ fn parse_minigame(args: &str) -> Option<MinigameRequest> {
         if rest.is_empty() || rest.starts_with(' ') {
             return Some(MinigameRequest::Typing(TypingInput::Start(language, class)));
         }
+    }
+    if let Some(rest) = text.strip_prefix("guessr") {
+        use graphite_services::{GuessrDifficulty, GuessrInput, GuessrLanguage};
+        if rest.trim() == "reveal" {
+            return Some(MinigameRequest::Guessr(GuessrInput::Reveal));
+        }
+        if !rest.is_empty() && !rest.starts_with(' ') {
+            return None;
+        }
+        let mut language = GuessrLanguage::English;
+        let mut difficulty = GuessrDifficulty::Normal;
+        for token in rest.split_whitespace() {
+            match token {
+                "en" => language = GuessrLanguage::English,
+                "vi" => language = GuessrLanguage::Vietnamese,
+                "easy" => difficulty = GuessrDifficulty::Easy,
+                "normal" => difficulty = GuessrDifficulty::Normal,
+                "hard" => difficulty = GuessrDifficulty::Hard,
+                "expert" => difficulty = GuessrDifficulty::Expert,
+                _ => return None,
+            }
+        }
+        return Some(MinigameRequest::Guessr(GuessrInput::Start(
+            language, difficulty,
+        )));
+    }
+    if let Some(guess) = args.trim().strip_prefix("guess ") {
+        return Some(MinigameRequest::Guessr(
+            graphite_services::GuessrInput::Answer(guess.to_owned()),
+        ));
     }
     if let Some(rest) = text.strip_prefix("trivia") {
         use graphite_services::{TriviaDifficulty, TriviaInput, TriviaLanguage};
@@ -3504,6 +3544,41 @@ fn render_typing(receipt: &graphite_services::TypingReceiptV1) -> String {
         }),
         TypingStatus::Failed => "That did not match exactly; the run is over.".to_owned(),
         TypingStatus::Expired => "Too slow; the run expired.".to_owned(),
+    }
+}
+
+fn render_guessr(receipt: &graphite_services::GuessrReceiptV1) -> String {
+    use graphite_services::GuessrStatus;
+    match receipt.status {
+        GuessrStatus::Active => {
+            let hint = if receipt.hint.is_empty() {
+                String::new()
+            } else {
+                format!("\nHint ({} reveal(s)): {}", receipt.reveals, receipt.hint)
+            };
+            format!(
+                "Which country's flag is this? {}{hint}\n{} s. One guess: `g mg guess <name>`; `g mg guessr reveal` costs 15% of the reward.",
+                receipt.prompt, receipt.seconds
+            )
+        }
+        GuessrStatus::Correct => format!(
+            "Correct: {}. {}",
+            receipt.answer.clone().unwrap_or_default(),
+            receipt.reward.map_or_else(String::new, |reward| format!(
+                "+{} Money, +{} AEXP, +{} Account XP",
+                reward.money, reward.activity_xp, reward.account_xp
+            ))
+        ),
+        GuessrStatus::Wrong => format!(
+            "Not quite. {} is {}.",
+            receipt.prompt,
+            receipt.answer.clone().unwrap_or_default()
+        ),
+        GuessrStatus::Expired => format!(
+            "Time is up. {} is {}.",
+            receipt.prompt,
+            receipt.answer.clone().unwrap_or_default()
+        ),
     }
 }
 
