@@ -45,6 +45,12 @@ pub enum BombError {
     InvalidStoredState,
     #[error("no prompt is available")]
     NoPrompt,
+    #[error("you are not in an active Two Truths and a Lie match")]
+    NoActiveMatch,
+    #[error("that action is not open right now")]
+    WrongPhase,
+    #[error("{0}")]
+    BadStatement(&'static str),
     #[error(transparent)]
     Database(#[from] sqlx::Error),
 }
@@ -117,7 +123,8 @@ pub async fn bomb_party_load_active_v1(pool: &PgPool) -> Result<(), BombError> {
 
 async fn sync_channel(pool: &PgPool, channel: i64) -> Result<(), BombError> {
     let active: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM minigame_matches WHERE channel_id = $1 AND state = 'ACTIVE')",
+        "SELECT EXISTS(SELECT 1 FROM minigame_matches WHERE channel_id = $1 AND state = 'ACTIVE' \
+                                                      AND game = 'BOMB_PARTY')",
     )
     .bind(channel)
     .fetch_one(pool)
@@ -132,11 +139,11 @@ async fn sync_channel(pool: &PgPool, channel: i64) -> Result<(), BombError> {
     Ok(())
 }
 
-fn snowflake(value: u64) -> Result<i64, BombError> {
+pub(crate) fn snowflake(value: u64) -> Result<i64, BombError> {
     i64::try_from(value).map_err(|_| BombError::InvalidStoredState)
 }
 
-fn unsnowflake(value: i64) -> Result<u64, BombError> {
+pub(crate) fn unsnowflake(value: i64) -> Result<u64, BombError> {
     u64::try_from(value).map_err(|_| BombError::InvalidStoredState)
 }
 
@@ -218,10 +225,10 @@ fn full_mask(language: ChainLanguage) -> i64 {
     (1_i64 << size) - 1
 }
 
-struct Draw(DomainRng);
+pub(crate) struct Draw(DomainRng);
 
 impl Draw {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self(DomainRng::derive(
             RootSeed::generate(),
             OperationId::new(),
@@ -229,7 +236,7 @@ impl Draw {
         ))
     }
 
-    fn below(&mut self, upper: usize) -> Result<usize, BombError> {
+    pub(crate) fn below(&mut self, upper: usize) -> Result<usize, BombError> {
         let upper = u64::try_from(upper).map_err(|_| BombError::NoPrompt)?;
         self.0
             .sample_uniform_below(upper)
@@ -257,23 +264,25 @@ fn word_fits(language: ChainLanguage, word: &str, prompt: &str) -> bool {
 // ---------------------------------------------------------------------------------------------
 // Match plumbing
 
-struct OpenMatch {
-    id: Uuid,
-    language: ChainLanguage,
-    owner: i64,
+pub(crate) struct OpenMatch {
+    pub(crate) id: Uuid,
+    pub(crate) language: ChainLanguage,
+    pub(crate) owner: i64,
 }
 
-async fn lock_match(
+pub(crate) async fn lock_match(
     tx: &mut Transaction<'_, Postgres>,
     channel: i64,
     state: &str,
+    game: &str,
 ) -> Result<Option<(OpenMatch, i64)>, BombError> {
     let row = sqlx::query(
         "SELECT id, language, owner_discord, last_message_id FROM minigame_matches \
-          WHERE channel_id = $1 AND state = $2 AND game = 'BOMB_PARTY' FOR UPDATE",
+          WHERE channel_id = $1 AND state = $2 AND game = $3 FOR UPDATE",
     )
     .bind(channel)
     .bind(state)
+    .bind(game)
     .fetch_optional(&mut **tx)
     .await?;
     row.map(|row| {
@@ -291,7 +300,7 @@ async fn lock_match(
     .transpose()
 }
 
-async fn alive_seats(
+pub(crate) async fn alive_seats(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
 ) -> Result<Vec<(i32, i64)>, BombError> {
@@ -304,7 +313,7 @@ async fn alive_seats(
     .await?)
 }
 
-fn next_after(alive: &[(i32, i64)], seat: i32) -> Option<(i32, i64)> {
+pub(crate) fn next_after(alive: &[(i32, i64)], seat: i32) -> Option<(i32, i64)> {
     alive
         .iter()
         .find(|(candidate, _)| *candidate > seat)
@@ -312,7 +321,7 @@ fn next_after(alive: &[(i32, i64)], seat: i32) -> Option<(i32, i64)> {
         .copied()
 }
 
-async fn settle(
+pub(crate) async fn settle(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
     state: &str,
@@ -334,13 +343,13 @@ async fn settle(
     Ok(())
 }
 
-fn constraint_of(error: &sqlx::Error) -> Option<String> {
+pub(crate) fn constraint_of(error: &sqlx::Error) -> Option<String> {
     error
         .as_database_error()
         .and_then(|error| error.constraint().map(str::to_owned))
 }
 
-async fn claim_lease(
+pub(crate) async fn claim_lease(
     tx: &mut Transaction<'_, Postgres>,
     user: i64,
     id: Uuid,
@@ -414,7 +423,7 @@ pub async fn bomb_party_join_v1(
 ) -> Result<Vec<BombEvent>, BombError> {
     let (channel, user) = (snowflake(channel_id)?, snowflake(user)?);
     let mut tx = pool.begin().await?;
-    let (open, _) = lock_match(&mut tx, channel, "LOBBY")
+    let (open, _) = lock_match(&mut tx, channel, "LOBBY", "BOMB_PARTY")
         .await?
         .ok_or(BombError::NoLobby)?;
     let count: i64 =
@@ -447,7 +456,7 @@ pub async fn bomb_party_start_v1(
 ) -> Result<Vec<BombEvent>, BombError> {
     let (channel, user) = (snowflake(channel_id)?, snowflake(user)?);
     let mut tx = pool.begin().await?;
-    let (open, _) = lock_match(&mut tx, channel, "LOBBY")
+    let (open, _) = lock_match(&mut tx, channel, "LOBBY", "BOMB_PARTY")
         .await?
         .ok_or(BombError::NoLobby)?;
     if open.owner != user {
@@ -515,10 +524,10 @@ pub async fn bomb_party_leave_v1(
 ) -> Result<Vec<BombEvent>, BombError> {
     let (channel, user) = (snowflake(channel_id)?, snowflake(user)?);
     let mut tx = pool.begin().await?;
-    let mut found = lock_match(&mut tx, channel, "LOBBY").await?;
+    let mut found = lock_match(&mut tx, channel, "LOBBY", "BOMB_PARTY").await?;
     let lobby = found.is_some();
     if found.is_none() {
-        found = lock_match(&mut tx, channel, "ACTIVE").await?;
+        found = lock_match(&mut tx, channel, "ACTIVE", "BOMB_PARTY").await?;
     }
     let (open, _) = found.ok_or(BombError::NoLobby)?;
     let seat: Option<i32> = sqlx::query_scalar(
@@ -705,7 +714,8 @@ pub async fn bomb_party_submit_v1(
         snowflake(message_id)?,
     );
     let mut tx = pool.begin().await?;
-    let Some((open, last_message)) = lock_match(&mut tx, channel, "ACTIVE").await? else {
+    let Some((open, last_message)) = lock_match(&mut tx, channel, "ACTIVE", "BOMB_PARTY").await?
+    else {
         return Ok(Vec::new());
     };
     if message <= last_message {
@@ -824,7 +834,7 @@ pub async fn bomb_party_sweep_v1(pool: &PgPool) -> Result<Vec<(u64, BombEvent)>,
     .await?;
     for channel in overdue {
         let mut tx = pool.begin().await?;
-        let Some((open, _)) = lock_match(&mut tx, channel, "ACTIVE").await? else {
+        let Some((open, _)) = lock_match(&mut tx, channel, "ACTIVE", "BOMB_PARTY").await? else {
             continue;
         };
         let row = sqlx::query(
@@ -858,7 +868,7 @@ pub async fn bomb_party_sweep_v1(pool: &PgPool) -> Result<Vec<(u64, BombEvent)>,
     .await?;
     for channel in stale {
         let mut tx = pool.begin().await?;
-        let Some((open, _)) = lock_match(&mut tx, channel, "LOBBY").await? else {
+        let Some((open, _)) = lock_match(&mut tx, channel, "LOBBY", "BOMB_PARTY").await? else {
             continue;
         };
         settle(&mut tx, open.id, "EXPIRED", None).await?;
