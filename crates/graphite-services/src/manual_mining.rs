@@ -94,6 +94,10 @@ pub struct ManualMiningReceiptV1 {
 
 #[derive(Debug, Error)]
 pub enum ManualMiningError {
+    #[error(transparent)]
+    Event(#[from] crate::EventError),
+    #[error(transparent)]
+    Modifier(#[from] crate::ModifierError),
     #[error("the Nether depths stay locked until the Portal unlock exists")]
     NetherLocked,
     #[error("cancel your locked trade before a death-risk expedition")]
@@ -246,6 +250,15 @@ pub async fn commit_manual_mining_request_v1(
         // Efficiency X: +15% mining action-speed rating.
         speed.push(
             ActionSpeedBonus::new(3 * u64::from(kit.efficiency), 200)
+                .map_err(|_| ManualMiningError::ActionSpeed)?,
+        );
+    }
+    // Active events share the capped action-speed bucket (Spec §65); evaluated at commit time.
+    let speed_event =
+        crate::event_bonus_v1(&mut tx, crate::ModifierFamily::ActionSpeed, false).await?;
+    if speed_event.applied_bp > 0 {
+        speed.push(
+            ActionSpeedBonus::new(speed_event.applied_bp.unsigned_abs(), 10_000)
                 .map_err(|_| ManualMiningError::ActionSpeed)?,
         );
     }
@@ -452,6 +465,8 @@ pub async fn commit_manual_mining_request_v1(
         } else {
             apply_account_xp_settlement(&mut tx, &request).await?;
         }
+        let aexp_event =
+            crate::event_bonus_v1(&mut tx, crate::ModifierFamily::ActivityExp, false).await?;
         apply_activity_xp_mutation(
             &mut tx,
             &ActivityXpMutationRequest {
@@ -459,7 +474,10 @@ pub async fn commit_manual_mining_request_v1(
                 player_id,
                 mutation_key: AEXP_MUTATION_KEY.to_owned(),
                 kind: ActivityXpMutationKind::Grant,
-                amount: base_activity_xp + rewards.activity_xp,
+                amount: crate::apply_modifier_bonus(
+                    base_activity_xp + rewards.activity_xp,
+                    aexp_event.applied_bp,
+                )?,
                 source: "MANUAL_MINING".to_owned(),
                 provenance: provenance.clone(),
             },

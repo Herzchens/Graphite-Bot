@@ -39,6 +39,10 @@ pub struct ManualFishingProgressionSettlementReceiptV1 {
 #[derive(Debug, Error)]
 pub enum ManualFishingProgressionSettlementError {
     #[error(transparent)]
+    Event(#[from] crate::EventError),
+    #[error(transparent)]
+    Modifier(#[from] crate::ModifierError),
+    #[error(transparent)]
     Aexp(#[from] ManualFishingAexpError),
     #[error(transparent)]
     AccountXp(#[from] AccountXpSettlementError),
@@ -106,6 +110,7 @@ pub async fn settle_manual_fishing_successful_progression_v1(
     )
     .await?;
 
+    let event = crate::event_bonus_v1(tx, crate::ModifierFamily::ActivityExp, false).await?;
     let activity_xp = apply_activity_xp_mutation(
         tx,
         &ActivityXpMutationRequest {
@@ -113,7 +118,7 @@ pub async fn settle_manual_fishing_successful_progression_v1(
             player_id,
             mutation_key: MANUAL_FISHING_ACTIVITY_XP_MUTATION_KEY.to_owned(),
             kind: ActivityXpMutationKind::Grant,
-            amount: base_activity_xp,
+            amount: crate::apply_modifier_bonus(base_activity_xp, event.applied_bp)?,
             source: MANUAL_FISHING_PROGRESSION_SOURCE.to_owned(),
             provenance,
         },
