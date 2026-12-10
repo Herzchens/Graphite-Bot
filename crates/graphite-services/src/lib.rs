@@ -31,6 +31,7 @@ mod enchant_conflict;
 mod enchant_placement;
 mod enchant_remove_recovery;
 mod enchant_remove_resolver;
+mod enforcement;
 mod equipment_appraisal;
 mod equipment_policy;
 mod equipment_recraft_resolver;
@@ -272,6 +273,11 @@ pub use enchant_remove_recovery::{
 pub use enchant_remove_resolver::{
     EnchantRemovalStateWriterError, RemovedEmbeddedEnchant,
     write_exact_enchant_removal_after_removability_check,
+};
+pub use enforcement::{
+    CaseError, EnforcementCase, EnforcementGate, enforcement_blocking_case_v1,
+    enforcement_cases_v1, enforcement_escalate_v1, enforcement_open_v1, enforcement_release_v1,
+    enforcement_verdict_v1, parse_scope, parse_verdict,
 };
 pub use equipment_appraisal::{
     CREATION_ROLL_RESOLUTION, CanonicalEquipmentAppraisal, CanonicalEquipmentAppraisalError,
