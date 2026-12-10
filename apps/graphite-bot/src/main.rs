@@ -22,9 +22,9 @@ use graphite_services::{
     UpgradeAttemptAction,
 };
 use graphite_services::{
-    BombError, BombEvent, ChainLanguage, HangmanRoomEvent, ManualMiningReceiptV1, MiningDepth,
-    RaceEvent, RelayEvent, TruthsEvent, WordChainOutcome, WordChainRejection, WordleRoomEvent,
-    commit_manual_mining_request_v1, commit_pay_request_v1,
+    BombError, BombEvent, ChainLanguage, HangmanRoomEvent, ManualMiningReceiptV1, MathRoomEvent,
+    MiningDepth, RaceEvent, RelayEvent, TruthsEvent, WordChainOutcome, WordChainRejection,
+    WordleRoomEvent, commit_manual_mining_request_v1, commit_pay_request_v1,
     commit_supported_manual_fishing_cast_request_v1,
 };
 use graphite_store::{PgStore, StoreError, TosDocument};
@@ -2932,7 +2932,7 @@ fn quest_objective(template: &str) -> &str {
     }
 }
 
-const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay). No AI, solver or macro in rewarded games.";
+const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room). No AI, solver or macro in rewarded games.";
 
 #[derive(Clone, Debug)]
 enum MinigameRequest {
@@ -3507,6 +3507,11 @@ impl EventHandler for Handler {
                 warn!(%error, "failed to load active Typing Relay channels");
             }
             if let Err(error) =
+                graphite_services::math_room_load_active_v1(self.app.store.pool()).await
+            {
+                warn!(%error, "failed to load active Math Rush Co-op channels");
+            }
+            if let Err(error) =
                 graphite_services::wordle_room_load_active_v1(self.app.store.pool()).await
             {
                 warn!(%error, "failed to load active Wordle Co-op channels");
@@ -3586,6 +3591,7 @@ impl EventHandler for Handler {
                 && !self.wordle_coop_message(&ctx, &message).await
                 && !self.hangman_coop_message(&ctx, &message).await
                 && !self.relay_message(&ctx, &message).await
+                && !self.math_coop_message(&ctx, &message).await
             {
                 let chat_gate = graphite_services::EnforcementGate::Chat;
                 if self
@@ -3641,6 +3647,14 @@ async fn bomb_party_sweeper(app: Arc<App>, http: Arc<serenity::http::Http>) {
                 }
             }
             Err(error) => warn!(%error, "Hangman room sweep failed"),
+        }
+        match graphite_services::math_room_sweep_v1(app.store.pool()).await {
+            Ok(posts) => {
+                for (channel, event) in posts {
+                    post_text(&http, channel, render_math_room(&event)).await;
+                }
+            }
+            Err(error) => warn!(%error, "Math Rush room sweep failed"),
         }
         match graphite_services::wordle_room_sweep_v1(app.store.pool()).await {
             Ok(posts) => {
@@ -3961,6 +3975,70 @@ fn render_hangman_room(event: &HangmanRoomEvent) -> Option<String> {
     })
 }
 
+fn render_math_room(event: &MathRoomEvent) -> Option<String> {
+    let mode_name = |mode: &graphite_services::MathRoomMode| {
+        if *mode == graphite_services::MathRoomMode::Room {
+            "Room"
+        } else {
+            "Co-op"
+        }
+    };
+    Some(match event {
+        MathRoomEvent::Created { mode, seconds } => format!(
+            "Math Rush {} lobby open ({seconds}s)! `g mg mrush join`, then the owner runs `g mg mrush start`.",
+            mode_name(mode)
+        ),
+        MathRoomEvent::Joined { players } => format!("Joined ({players} players)."),
+        MathRoomEvent::Left => "Left the lobby.".to_owned(),
+        MathRoomEvent::Cancelled => "The owner left; the lobby is cancelled.".to_owned(),
+        MathRoomEvent::LobbyExpired => "The Math Rush lobby expired.".to_owned(),
+        MathRoomEvent::Started {
+            mode,
+            seconds,
+            first,
+        } => match first {
+            Some(problem) => format!(
+                "Math Rush {} starts ({seconds}s)! Post the answer as a number; `g mg mrush skip` votes to skip.
+First problem: **{problem}**",
+                mode_name(mode)
+            ),
+            None => format!(
+                "Math Rush {} starts ({seconds}s)! Play privately: `/minigame input:mrush show`, then `mrush answer <n>` or `mrush skip`.",
+                mode_name(mode)
+            ),
+        },
+        MathRoomEvent::CoopSolved {
+            player,
+            correct,
+            next,
+        } => format!("✅ <@{player}> solved it (team score {correct}). Next: **{next}**"),
+        MathRoomEvent::SkipVote { votes, needed } => {
+            format!("Skip vote: {votes}/{needed}.")
+        }
+        MathRoomEvent::CoopSkipped { next } => format!("Skipped. Next: **{next}**"),
+        MathRoomEvent::CoopSettled {
+            correct,
+            mistakes,
+            skips,
+        } => format!("🏁 Time! Team score {correct} ({mistakes} wrong answers, {skips} skips)."),
+        MathRoomEvent::RoomSettled { ranking } => {
+            let mut rank = 0;
+            let lines: Vec<String> = ranking
+                .iter()
+                .enumerate()
+                .map(|(index, (user, correct, mistakes, tied))| {
+                    if !tied {
+                        rank = index + 1;
+                    }
+                    format!("{rank}. <@{user}> — {correct} correct, {mistakes} mistakes")
+                })
+                .collect();
+            format!("🏁 Math Rush Room over!\n{}", lines.join("\n"))
+        }
+        MathRoomEvent::Forfeit { player } => format!("<@{player}> left the game."),
+    })
+}
+
 fn render_wordle_room(event: &WordleRoomEvent) -> Option<String> {
     let tiles = |marks: &str| -> String {
         marks
@@ -4106,7 +4184,8 @@ impl Handler {
                 || lower.starts_with("race")
                 || lower.starts_with("wroom")
                 || lower.starts_with("hroom")
-                || lower.starts_with("relay"))
+                || lower.starts_with("relay")
+                || lower.starts_with("mrush"))
             .then(|| Reply::private("Multiplayer games are played inside a server channel."));
         };
         self.bomb_command(
@@ -4291,6 +4370,132 @@ impl Handler {
                 }
             }
             Err(error) => warn!(%error, "hangman co-op guess failed"),
+        }
+        true
+    }
+
+    async fn math_room_command(
+        &self,
+        http: &serenity::http::Http,
+        slash: bool,
+        (guild, channel, user): (u64, u64, u64),
+        input: &str,
+    ) -> Option<Reply> {
+        use graphite_services::{MathRoomMode, RoomInput};
+        let lower = input.trim().to_ascii_lowercase();
+        let rest = lower.strip_prefix("mrush")?;
+        if !rest.is_empty() && !rest.starts_with(' ') {
+            return None;
+        }
+        let mut parts = rest.split_whitespace();
+        let pool = self.app.store.pool();
+        let private_only = "Room boards are private: use the slash command `/minigame input:mrush show|answer <n>|skip`.";
+        let result = match parts.next() {
+            Some("create") => {
+                let mode = match parts.next() {
+                    Some("coop") | None => MathRoomMode::CoOp,
+                    Some("room") => MathRoomMode::Room,
+                    Some(_) => {
+                        return Some(Reply::private(
+                            "Usage: `g mg mrush create [coop|room] [30-180 seconds]`.",
+                        ));
+                    }
+                };
+                let seconds = parts.next().and_then(|text| text.parse::<i32>().ok());
+                graphite_services::math_room_create_v1(pool, guild, channel, user, mode, seconds)
+                    .await
+            }
+            Some("join") => graphite_services::math_room_join_v1(pool, channel, user).await,
+            Some("start") => graphite_services::math_room_start_v1(pool, channel, user).await,
+            Some("leave") => graphite_services::math_room_leave_v1(pool, channel, user).await,
+            Some("skip") if !slash => {
+                graphite_services::math_coop_skip_v1(pool, channel, user).await
+            }
+            Some(word @ ("show" | "answer" | "skip")) => {
+                if !slash {
+                    return Some(Reply::private(private_only));
+                }
+                let input = match word {
+                    "show" => RoomInput::Show,
+                    "skip" => RoomInput::Skip,
+                    _ => match parts.next().and_then(|text| text.parse::<i64>().ok()) {
+                        Some(number) => RoomInput::Answer(number),
+                        None => return Some(Reply::private("Usage: `mrush answer <number>`.")),
+                    },
+                };
+                // A slash `skip` in a Co-op match is a public team vote.
+                if matches!(input, RoomInput::Skip) {
+                    match graphite_services::math_coop_skip_v1(pool, channel, user).await {
+                        Ok(events) => {
+                            let text: Vec<String> =
+                                events.iter().filter_map(render_math_room).collect();
+                            return Some(Reply::public(text.join("\n")));
+                        }
+                        Err(BombError::NoActiveMatch | BombError::WrongPhase) => {}
+                        Err(error) => {
+                            return Some(Reply::private(format!("Math Rush: {error}")));
+                        }
+                    }
+                }
+                return Some(
+                    match graphite_services::math_room_input_v1(pool, user, input).await {
+                        Ok(step) => {
+                            for event in &step.events {
+                                post_text(http, step.channel, render_math_room(event)).await;
+                            }
+                            let verdict = match step.accepted {
+                                Some(true) => "✅ Correct! ",
+                                Some(false) => "❌ Wrong. ",
+                                None => "",
+                            };
+                            Reply::private(format!(
+                                "{verdict}**{}** (score {}, {}s left)",
+                                step.problem, step.correct, step.seconds_left
+                            ))
+                        }
+                        Err(error) => Reply::private(format!("Math Rush: {error}")),
+                    },
+                );
+            }
+            _ => {
+                return Some(Reply::private(
+                    "Math Rush multiplayer (no rewards): `g mg mrush create [coop|room] [30-180]`, `join`, `start` (owner), `leave`. Co-op (2-6): post the answer number; `g mg mrush skip` is a majority vote. Room (2-16): private boards with `/minigame input:mrush show|answer <n>|skip`.",
+                ));
+            }
+        };
+        Some(match result {
+            Ok(events) => {
+                let text: Vec<String> = events.iter().filter_map(render_math_room).collect();
+                Reply::public(text.join("\n"))
+            }
+            Err(error) => Reply::private(format!("Math Rush: {error}")),
+        })
+    }
+
+    /// Whether the message was handled as a Math Rush Co-op answer in its channel.
+    async fn math_coop_message(&self, ctx: &Context, message: &Message) -> bool {
+        let channel = message.channel_id.get();
+        if message.guild_id.is_none() || !graphite_services::math_coop_channel_active(channel) {
+            return false;
+        }
+        if !self.chains.allow(message.author.id.get()) {
+            return true;
+        }
+        match graphite_services::math_coop_message_v1(
+            self.app.store.pool(),
+            channel,
+            message.author.id.get(),
+            message.id.get(),
+            &message.content,
+        )
+        .await
+        {
+            Ok(events) => {
+                for event in &events {
+                    post_text(&ctx.http, channel, render_math_room(event)).await;
+                }
+            }
+            Err(error) => warn!(%error, "math rush co-op answer failed"),
         }
         true
     }
@@ -4572,6 +4777,11 @@ impl Handler {
         if input.trim().to_ascii_lowercase().starts_with("hroom") {
             return self
                 .hangman_room_command(http, slash, (guild, channel, user), input)
+                .await;
+        }
+        if input.trim().to_ascii_lowercase().starts_with("mrush") {
+            return self
+                .math_room_command(http, slash, (guild, channel, user), input)
                 .await;
         }
         if input.trim().to_ascii_lowercase().starts_with("wroom") {

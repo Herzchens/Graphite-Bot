@@ -97,6 +97,7 @@ mod manual_mining;
 mod manual_mining_combat;
 mod market;
 mod master_enchant;
+mod math_room;
 mod math_rush;
 mod mending;
 mod minigame_envelope;
@@ -622,6 +623,12 @@ pub use master_enchant::{
     MasterEnchantPolicyError, MasterEnchantTier, MasterFullRepairChargePlan,
     MasterIIUpgradePreview, MasterIPurchasePolicy, master_i_purchase_policy,
     plan_master_full_repair_charge_use, preview_master_ii_upgrade,
+};
+pub use math_room::{
+    MathRoomEvent, MathRoomMode, RoomInput, RoomStep, math_coop_channel_active,
+    math_coop_message_v1, math_coop_skip_v1, math_room_create_v1, math_room_input_v1,
+    math_room_join_v1, math_room_leave_v1, math_room_load_active_v1, math_room_start_v1,
+    math_room_sweep_v1, math_seconds,
 };
 pub use math_rush::{
     MathRushError, MathRushInput, MathRushReceiptV1, MathRushResultV1, commit_math_rush_request_v1,
