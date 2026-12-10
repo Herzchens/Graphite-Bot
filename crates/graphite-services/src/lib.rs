@@ -282,9 +282,12 @@ pub use enchant_remove_resolver::{
     write_exact_enchant_removal_after_removability_check,
 };
 pub use enforcement::{
-    CaseError, EnforcementCase, EnforcementGate, enforcement_blocking_case_v1,
-    enforcement_cases_v1, enforcement_escalate_v1, enforcement_open_v1, enforcement_release_v1,
-    enforcement_verdict_v1, parse_scope, parse_verdict,
+    Appeal, CaseDuration, CaseError, EnforcementCase, EnforcementGate,
+    enforcement_appeal_resolve_v1, enforcement_appeal_v1, enforcement_appeals_open_v1,
+    enforcement_blocking_case_v1, enforcement_cases_v1, enforcement_compensation_applied_v1,
+    enforcement_compensations_open_v1, enforcement_duration_v1, enforcement_escalate_v1,
+    enforcement_open_v1, enforcement_release_v1, enforcement_verdict_v1, parse_scope,
+    parse_verdict,
 };
 pub use equipment_appraisal::{
     CREATION_ROLL_RESOLUTION, CanonicalEquipmentAppraisal, CanonicalEquipmentAppraisalError,
