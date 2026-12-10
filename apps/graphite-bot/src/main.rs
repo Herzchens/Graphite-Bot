@@ -247,7 +247,7 @@ fn render_case(case: &graphite_services::EnforcementCase, operator_view: bool) -
             if case.released { " (released)" } else { "" }
         ),
         format!("Reason: {}", case.reason),
-        "Appeal: contact the operators.".to_owned(),
+        "Appeal: send me `g appeal <case number> <statement>` in a DM within 30 days of the verdict.".to_owned(),
     ];
     let mut lines = graphite_services::render_verdict_lines(case.verdict, &details);
     if operator_view && case.verdict != graphite_services::Verdict::Guilty {
@@ -258,6 +258,11 @@ fn render_case(case: &graphite_services::EnforcementCase, operator_view: bool) -
 
 /// The text after the prefix when `content` is `g op ...` or `graphite op ...`.
 fn operator_args(content: &str) -> Option<&str> {
+    prefixed_args(content, "op")
+}
+
+/// The text after `g <word>` / `graphite <word>`.
+fn prefixed_args<'a>(content: &'a str, word: &str) -> Option<&'a str> {
     let input = content.trim_start();
     for prefix in ["graphite", "g"] {
         let rest = input.get(prefix.len()..)?;
@@ -265,7 +270,10 @@ fn operator_args(content: &str) -> Option<&str> {
             && rest.starts_with(char::is_whitespace)
         {
             let rest = rest.trim_start();
-            if let Some(tail) = rest.get(..2).filter(|head| head.eq_ignore_ascii_case("op")) {
+            if let Some(tail) = rest
+                .get(..word.len())
+                .filter(|head| head.eq_ignore_ascii_case(word))
+            {
                 let tail = &rest[tail.len()..];
                 if tail.is_empty() || tail.starts_with(char::is_whitespace) {
                     return Some(tail.trim());
@@ -305,11 +313,41 @@ impl App {
         }
     }
 
+    /// `g appeal <case> <statement>` (DM only; works while frozen).
+    async fn appeal_command(&self, user: u64, args: &str) -> String {
+        let mut parts = args.splitn(2, char::is_whitespace);
+        let (Some(case_no), Some(statement)) = (
+            parts
+                .next()
+                .and_then(|token| token.trim_start_matches('#').parse::<i64>().ok()),
+            parts.next(),
+        ) else {
+            return "Usage: `g appeal <case number> <your statement>` (within 30 days of a guilty verdict).".to_owned();
+        };
+        match graphite_services::enforcement_appeal_v1(self.store.pool(), user, case_no, statement)
+            .await
+        {
+            Ok(appeal) => format!(
+                "Appeal #{} for case #{} sent. A human reviewer will decide it.",
+                appeal.id, appeal.case_no
+            ),
+            Err(graphite_services::CaseError::Database(_)) => {
+                "Appeals are unavailable right now.".to_owned()
+            }
+            Err(error) => format!("Appeal: {error}"),
+        }
+    }
+
     async fn operator_command(&self, operator: u64, args: &str) -> String {
-        const USAGE: &str = "`g op case open <user> <automation|chat|economy|exploit|account> <reason>`, `case escalate <n> [signals=N] [objective] [association]`, `case verdict <n> guilty|not_guilty`, `case release <n>`, `case show <user>`.";
+        const USAGE: &str = "`g op case open <user> <automation|chat|economy|exploit|account> <reason>`, `case escalate <n> [signals=N] [objective] [association]`, `case verdict <n> guilty|not_guilty`, `case release <n>`, `case duration <n> 15m|1h|24h|1d|7d|30d|permanent`, `case show <user>`, plus `report`, `event`, `appeal`, `compensation`.";
         let pool = self.store.pool();
         let mut parts = args.split_whitespace();
         let first = parts.next();
+        if first == Some("appeal") || first == Some("compensation") {
+            return self
+                .operator_appeal(operator, first == Some("appeal"), parts.collect())
+                .await;
+        }
         if first == Some("event") {
             return self.operator_event(operator, parts.collect()).await;
         }
@@ -375,6 +413,19 @@ impl App {
                     .await
                     .map(|case| render_case(&case, true))
             }
+            Some("duration") => {
+                let (Some(number), Some(duration)) = (
+                    parts.next().and_then(|token| token.parse::<i64>().ok()),
+                    parts
+                        .next()
+                        .and_then(graphite_services::CaseDuration::parse),
+                ) else {
+                    return format!("Usage: {USAGE}");
+                };
+                graphite_services::enforcement_duration_v1(pool, number, duration)
+                    .await
+                    .map(|case| render_case(&case, true))
+            }
             Some("show") => {
                 let Some(target) = parts.next().and_then(parse_user_id) else {
                     return format!("Usage: {USAGE}");
@@ -392,6 +443,60 @@ impl App {
                                 .join("\n\n")
                         }
                     })
+            }
+            _ => return format!("Usage: {USAGE}"),
+        };
+        result.unwrap_or_else(|error| format!("Enforcement: {error}"))
+    }
+
+    /// `g op appeal list|resolve <id> upheld|overturned`, `g op compensation list|applied <case>`.
+    async fn operator_appeal(&self, operator: u64, appeals: bool, args: Vec<&str>) -> String {
+        const USAGE: &str = "`g op appeal list`, `appeal resolve <id> upheld|overturned`, `compensation list`, `compensation applied <case>`.";
+        let pool = self.store.pool();
+        let number = args.get(1).and_then(|token| token.parse::<i64>().ok());
+        let result: Result<String, graphite_services::CaseError> = match (appeals, args.first().copied(), number) {
+            (true, Some("list"), _) => graphite_services::enforcement_appeals_open_v1(pool)
+                .await
+                .map(|list| {
+                    if list.is_empty() {
+                        "No open appeals.".to_owned()
+                    } else {
+                        list.iter()
+                            .map(|a| {
+                                format!("Appeal #{} case #{} by <@{}>: {}", a.id, a.case_no, a.user, a.statement)
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    }
+                }),
+            (true, Some("resolve"), Some(id)) => {
+                let overturn = match args.get(2).copied() {
+                    Some("overturned") => true,
+                    Some("upheld") => false,
+                    _ => return format!("Usage: {USAGE}"),
+                };
+                graphite_services::enforcement_appeal_resolve_v1(pool, operator, id, overturn)
+                    .await
+                    .map(|a| format!("Appeal #{} {}.", a.id, a.state))
+            }
+            (false, Some("list"), _) => graphite_services::enforcement_compensations_open_v1(pool)
+                .await
+                .map(|list| {
+                    if list.is_empty() {
+                        "No compensation pending.".to_owned()
+                    } else {
+                        list.iter()
+                            .map(|(case, user, secs)| {
+                                format!("Case #{case}: <@{user}> was restricted for {secs} s; correct their benefits, then `compensation applied {case}`.")
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    }
+                }),
+            (false, Some("applied"), Some(case)) => {
+                graphite_services::enforcement_compensation_applied_v1(pool, case)
+                    .await
+                    .map(|()| "Marked as applied.".to_owned())
             }
             _ => return format!("Usage: {USAGE}"),
         };
@@ -3778,6 +3883,18 @@ impl EventHandler for Handler {
             // Operator output (case reasons) goes to a DM, never the public channel.
             if let Ok(dm) = message.author.create_dm_channel(&ctx.http).await {
                 post_text(&ctx.http, dm.id.get(), Some(text)).await;
+            }
+            return;
+        }
+        if let Some(args) = prefixed_args(&message.content, "appeal") {
+            let text = if message.guild_id.is_some() {
+                "Appeals contain private details: send `g appeal <case number> <your statement>` to me in a DM."
+                    .to_owned()
+            } else {
+                self.app.appeal_command(message.author.id.get(), args).await
+            };
+            if let Err(error) = message.reply(&ctx.http, text).await {
+                warn!(%error, "failed to respond to an appeal");
             }
             return;
         }
