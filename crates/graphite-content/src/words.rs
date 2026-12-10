@@ -41,6 +41,15 @@ static VIETNAMESE_BY_FIRST: LazyLock<HashMap<&str, Vec<&str>>> = LazyLock::new(|
     index
 });
 
+static ENGLISH_LIST: LazyLock<Vec<&str>> =
+    LazyLock::new(|| include_str!("../data/words/en_valid.txt").lines().collect());
+
+/// Every accepted English word, in sorted order.
+#[must_use]
+pub fn english_words() -> &'static [&'static str] {
+    &ENGLISH_LIST
+}
+
 /// English words that start with `letter`.
 #[must_use]
 pub fn english_words_starting(letter: char) -> &'static [&'static str] {
