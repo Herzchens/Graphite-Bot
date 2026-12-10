@@ -2,6 +2,7 @@ mod action_speed;
 mod advanced_forge_jobs;
 mod automation;
 mod automation_fisher;
+mod guessr_solo;
 mod trivia_solo;
 pub mod werewolf;
 pub use automation_fisher::{FisherCollectReceiptV1, commit_fisher_collect_v1};
@@ -605,6 +606,10 @@ pub use grinding::{
     GRINDING_MAX_LEVEL, GRINDING_MAX_REDUCTION_BPS, GRINDING_REDUCTION_BPS_PER_LEVEL,
     GrindingPolicyError, GrindingRepairModifier, REPAIR_TIME_REDUCTION_BUCKET_CAP_BPS,
     grinding_repair_modifier,
+};
+pub use guessr_solo::{
+    GuessrDifficulty, GuessrError, GuessrInput, GuessrLanguage, GuessrReceiptV1, GuessrStatus,
+    commit_guessr_request_v1,
 };
 pub use hangman_room::{
     HangmanRaceGuess, HangmanRoomEvent, HangmanRoomMode, hangman_coop_channel_active,
