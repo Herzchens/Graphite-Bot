@@ -3341,7 +3341,7 @@ fn quest_objective(template: &str) -> &str {
     }
 }
 
-const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Guessr flags: `g mg guessr [en|vi] [easy|normal|hard|expert]`, then `g mg guess <country>` (one guess) or `g mg guessr reveal`. Trivia practice (no rewards): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20]`, then `g mg answer <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room). No AI, solver or macro in rewarded games.";
+const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Guessr flags: `g mg guessr [en|vi] [easy|normal|hard|expert]`, then `g mg guess <country>` (one guess) or `g mg guessr reveal`. Trivia practice (no rewards): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20]`, then `g mg answer <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room), `g mg werewolf` (Voice Werewolf, text mode). No AI, solver or macro in rewarded games.";
 
 #[derive(Clone, Debug)]
 enum MinigameRequest {
@@ -4250,6 +4250,14 @@ async fn bomb_party_sweeper(app: Arc<App>, http: Arc<serenity::http::Http>) {
             }
             Err(error) => warn!(%error, "Typing Race sweep failed"),
         }
+        match graphite_services::werewolf_sweep_v1(app.store.pool()).await {
+            Ok(posts) => {
+                for (channel, event) in posts {
+                    post_text(&http, channel, render_werewolf(&event)).await;
+                }
+            }
+            Err(error) => warn!(%error, "Werewolf sweep failed"),
+        }
         match graphite_services::truths_sweep_v1(app.store.pool()).await {
             Ok(posts) => {
                 for (channel, event) in posts {
@@ -4702,6 +4710,146 @@ fn render_wordle_room(event: &WordleRoomEvent) -> Option<String> {
             )
         }
         WordleRoomEvent::Forfeit { player } => format!("<@{player}> left the game."),
+    })
+}
+
+fn werewolf_error_text(error: &BombError) -> String {
+    match error {
+        BombError::Database(_) | BombError::InvalidStoredState | BombError::NoPrompt => {
+            "Werewolf is unavailable right now.".to_owned()
+        }
+        BombError::NoActiveMatch => "You are not in an active Werewolf game.".to_owned(),
+        other => format!("Werewolf: {other}"),
+    }
+}
+
+fn werewolf_role_name(role: graphite_services::WerewolfRole) -> &'static str {
+    use graphite_services::WerewolfRole;
+    match role {
+        WerewolfRole::Werewolf => "Werewolf",
+        WerewolfRole::Seer => "Seer",
+        WerewolfRole::Guard => "Guard",
+        WerewolfRole::Witch => "Witch",
+        WerewolfRole::Hunter => "Hunter",
+        WerewolfRole::Cupid => "Cupid",
+        WerewolfRole::Villager => "Villager",
+    }
+}
+
+fn render_werewolf_card(card: &graphite_services::WerewolfCard) -> String {
+    let roster: Vec<String> = card
+        .players
+        .iter()
+        .enumerate()
+        .map(|(seat, id)| format!("{}: <@{id}>", seat + 1))
+        .collect();
+    let mut lines = vec![
+        format!(
+            "You are seat {} and your role is {}{}.",
+            card.seat + 1,
+            werewolf_role_name(card.role),
+            if card.alive { "" } else { " (dead)" }
+        ),
+        format!("Players: {}", roster.join(", ")),
+    ];
+    if !card.wolves.is_empty() {
+        let wolves: Vec<String> = card
+            .wolves
+            .iter()
+            .map(|seat| (seat + 1).to_string())
+            .collect();
+        lines.push(format!("Werewolf seats: {}.", wolves.join(", ")));
+    }
+    if card.your_turn {
+        lines.push("It is your turn in the night.".to_owned());
+        if card.role == graphite_services::WerewolfRole::Witch {
+            lines.push(if card.victim_exists {
+                "Someone was bitten tonight.".to_owned()
+            } else {
+                "Nobody was bitten tonight.".to_owned()
+            });
+        }
+    }
+    lines.join("\n")
+}
+
+fn render_werewolf(event: &graphite_services::WerewolfEvent) -> Option<String> {
+    use graphite_services::WerewolfEvent as E;
+    let mentions = |ids: &[u64]| {
+        ids.iter()
+            .map(|id| format!("<@{id}>"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    Some(match event {
+        E::Created => "Werewolf lobby open (6-16 players, 8-14 recommended)! `g mg werewolf join`, then the owner runs `g mg werewolf start`.".to_owned(),
+        E::Joined { players } => format!("Werewolf: {players} player(s) in the lobby."),
+        E::Left => "A player left the Werewolf lobby.".to_owned(),
+        E::Cancelled => "The Werewolf lobby was cancelled.".to_owned(),
+        E::LobbyExpired => "The Werewolf lobby expired.".to_owned(),
+        E::Forfeit { player } => format!("<@{player}> left the game and is out."),
+        E::Started { players } => {
+            let roster: Vec<String> = players
+                .iter()
+                .enumerate()
+                .map(|(seat, id)| format!("{}: <@{id}>", seat + 1))
+                .collect();
+            format!(
+                "Werewolf begins! Seats: {}. Check your role privately with `/minigame input:werewolf role`.",
+                roster.join(", ")
+            )
+        }
+        E::NightFalls { night } => format!("Night {night} falls. Everyone closes their eyes."),
+        E::Call { role } => format!("{}, wake up.", werewolf_role_name(*role)),
+        E::Dawn { dead, alive } => {
+            if dead.is_empty() {
+                format!("Dawn breaks. Nobody died tonight. {alive} players remain.")
+            } else {
+                format!(
+                    "Dawn breaks. Dead tonight: {}. {alive} players remain.",
+                    mentions(dead)
+                )
+            }
+        }
+        E::DayOpens { seconds } => format!(
+            "Day discussion ({seconds} s max). Nominate privately with `/minigame input:werewolf nominate <seat|blank>`; end early with `early`."
+        ),
+        E::NominationLocks { seconds } => {
+            format!("Discussion is over. Last {seconds} s to set your nomination.")
+        }
+        E::NominationTie { candidates, seconds } => format!(
+            "Tie between {}. Runoff nominations for {seconds} s.",
+            mentions(candidates)
+        ),
+        E::NoExecution => "Nobody is executed today.".to_owned(),
+        E::Defense { defendant, seconds } => format!(
+            "<@{defendant}> is on trial and has {seconds} s to defend (`done` ends it)."
+        ),
+        E::FinalVote { defendant, seconds } => format!(
+            "Final vote on <@{defendant}> ({seconds} s): `/minigame input:werewolf vote execute|spare|blank`."
+        ),
+        E::Executed { player, also_dead } => {
+            if also_dead.is_empty() {
+                format!("<@{player}> is executed.")
+            } else {
+                format!("<@{player}> is executed. Also dead: {}.", mentions(also_dead))
+            }
+        }
+        E::Spared { player } => format!("<@{player}> is spared."),
+        E::GameOver { winner, roles } => {
+            let reveal: Vec<String> = roles
+                .iter()
+                .map(|(id, role)| format!("<@{id}> {}", werewolf_role_name(*role)))
+                .collect();
+            format!(
+                "GAME OVER: {} win! Roles: {}.",
+                match winner {
+                    graphite_services::WerewolfFaction::Village => "the Village",
+                    graphite_services::WerewolfFaction::Wolves => "the Werewolves",
+                },
+                reveal.join(", ")
+            )
+        }
     })
 }
 
@@ -5370,6 +5518,107 @@ impl Handler {
         })
     }
 
+    async fn werewolf_command(
+        &self,
+        http: &serenity::http::Http,
+        slash: bool,
+        (guild, channel, user): (u64, u64, u64),
+        input: &str,
+    ) -> Option<Reply> {
+        use graphite_services::{WerewolfAct, WerewolfBallot};
+        let lower = input.trim().to_ascii_lowercase();
+        let rest = lower.strip_prefix("werewolf")?;
+        if !rest.is_empty() && !rest.starts_with(' ') {
+            return None;
+        }
+        let pool = self.app.store.pool();
+        let mut words = rest.split_whitespace();
+        let action = words.next();
+        let lobby = match action {
+            Some("create") => {
+                Some(graphite_services::werewolf_create_v1(pool, guild, channel, user).await)
+            }
+            Some("join") => Some(graphite_services::werewolf_join_v1(pool, channel, user).await),
+            Some("start") => Some(graphite_services::werewolf_start_v1(pool, channel, user).await),
+            Some("leave") => Some(graphite_services::werewolf_leave_v1(pool, channel, user).await),
+            _ => None,
+        };
+        if let Some(outcome) = lobby {
+            return Some(match outcome {
+                Ok(events) => {
+                    let text: Vec<String> = events.iter().filter_map(render_werewolf).collect();
+                    Reply::public(text.join("\n"))
+                }
+                Err(error) => Reply::private(werewolf_error_text(&error)),
+            });
+        }
+        if !slash {
+            return Some(Reply::private(
+                "Werewolf (6-16 players, Vietnamese narration planned, no rewards): `g mg werewolf create`, `join`, `start` (owner), `leave`. Every secret action is private and goes through the slash command: `/minigame input:werewolf role`, `bite|protect|poison|inspect|hunt <seat>`, `pair <seat> <seat>`, `heal`, `nominate <seat|blank>`, `early`, `vote execute|spare|blank`, `done`. Voice, TTS and voice packs are not available yet.",
+            ));
+        }
+        let seat = |word: Option<&str>| {
+            word.and_then(|word| word.parse::<usize>().ok())
+                .and_then(|number| number.checked_sub(1))
+        };
+        let act = match action {
+            Some("role" | "status") => {
+                return Some(
+                    match graphite_services::werewolf_card_v1(pool, user).await {
+                        Ok(card) => Reply::private(render_werewolf_card(&card)),
+                        Err(error) => Reply::private(werewolf_error_text(&error)),
+                    },
+                );
+            }
+            Some("protect") => seat(words.next()).map(WerewolfAct::Protect),
+            Some("bite") => seat(words.next()).map(WerewolfAct::Bite),
+            Some("poison") => seat(words.next()).map(WerewolfAct::Poison),
+            Some("inspect") => seat(words.next()).map(WerewolfAct::Inspect),
+            Some("hunt") => seat(words.next()).map(WerewolfAct::Hunt),
+            Some("pair") => match (seat(words.next()), seat(words.next())) {
+                (Some(a), Some(b)) => Some(WerewolfAct::Pair(a, b)),
+                _ => None,
+            },
+            Some("heal") => Some(WerewolfAct::Heal),
+            Some("nominate") => match words.next() {
+                Some("blank") => Some(WerewolfAct::Nominate(None)),
+                other => seat(other).map(|target| WerewolfAct::Nominate(Some(target))),
+            },
+            Some("early") => Some(WerewolfAct::EarlyEnd),
+            Some("done") => Some(WerewolfAct::DefenseDone),
+            Some("vote") => match words.next() {
+                Some("execute") => Some(WerewolfAct::Vote(WerewolfBallot::Execute)),
+                Some("spare") => Some(WerewolfAct::Vote(WerewolfBallot::Spare)),
+                Some("blank") => Some(WerewolfAct::Vote(WerewolfBallot::Blank)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(act) = act else {
+            return Some(Reply::private(
+                "Unknown Werewolf action. Seats are numbered from 1; try `role` first.",
+            ));
+        };
+        Some(
+            match graphite_services::werewolf_act_v1(pool, user, act).await {
+                Ok(outcome) => {
+                    for event in &outcome.events {
+                        post_text(http, outcome.channel, render_werewolf(event)).await;
+                    }
+                    Reply::private(match outcome.note {
+                        graphite_services::WerewolfNote::Accepted => "Done.".to_owned(),
+                        graphite_services::WerewolfNote::Alignment { seat, wolf } => format!(
+                            "Seat {} is {}.",
+                            seat + 1,
+                            if wolf { "a WEREWOLF" } else { "NOT a werewolf" }
+                        ),
+                    })
+                }
+                Err(error) => Reply::private(werewolf_error_text(&error)),
+            },
+        )
+    }
+
     async fn bomb_command(
         &self,
         http: &serenity::http::Http,
@@ -5403,6 +5652,11 @@ impl Handler {
         if input.trim().to_ascii_lowercase().starts_with("truths") {
             return self
                 .truths_command(http, slash, (guild, channel, user), input)
+                .await;
+        }
+        if input.trim().to_ascii_lowercase().starts_with("werewolf") {
+            return self
+                .werewolf_command(http, slash, (guild, channel, user), input)
                 .await;
         }
         let lower = input.trim().to_ascii_lowercase();
