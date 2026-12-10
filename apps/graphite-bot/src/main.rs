@@ -199,6 +199,7 @@ struct CommandRequest {
     payload: CommandPayload,
     discord_user_id: u64,
     external_request_key: String,
+    guild_id: Option<u64>,
 }
 
 struct Reply {
@@ -309,6 +310,9 @@ impl App {
         let pool = self.store.pool();
         let mut parts = args.split_whitespace();
         let first = parts.next();
+        if first == Some("event") {
+            return self.operator_event(operator, parts.collect()).await;
+        }
         if first == Some("report") {
             return self.operator_report(operator, parts.collect()).await;
         }
@@ -392,6 +396,116 @@ impl App {
             _ => return format!("Usage: {USAGE}"),
         };
         result.unwrap_or_else(|error| format!("Enforcement: {error}"))
+    }
+
+    /// `g op event ...` (operators only): the event lifecycle.
+    async fn operator_event(&self, operator: u64, args: Vec<&str>) -> String {
+        use graphite_services::{EventScope, EventSpec, ModifierFamily};
+        const USAGE: &str = "`g op event create <global|system|guild=<id>> <aexp|speed> <percent> <minutes> [auto] <name>`, `event list`, `event show|start|pause|resume|end|cancel <n>`, `event schedule <n> <minutes from now>`.";
+        let pool = self.store.pool();
+        let number = args.get(1).and_then(|token| token.parse::<i64>().ok());
+        let render = |event: &graphite_services::Event| {
+            format!(
+                "Event #{} **{}** [{}] {} {} +{}%{}{}{}, {} min usable, {} s compensated",
+                event.id,
+                event.name,
+                event.state,
+                event.scope,
+                event.family,
+                event.value_bp / 100,
+                event
+                    .guild_id
+                    .map_or_else(String::new, |guild| format!(" guild {guild}")),
+                if event.automation_allowed {
+                    " (automation ok)"
+                } else {
+                    ""
+                },
+                event
+                    .seconds_left
+                    .map_or_else(String::new, |left| format!(", {left} s left")),
+                event.duration_secs / 60,
+                event.compensated_secs
+            )
+        };
+        let result = match (args.first().copied(), number) {
+            (Some("create"), _) => {
+                let scope = match args.get(1).copied() {
+                    Some("global") => EventScope::Global,
+                    Some("system") => EventScope::System,
+                    Some(text) => {
+                        match text.strip_prefix("guild=").and_then(|id| id.parse().ok()) {
+                            Some(id) => EventScope::PartnerGuild(id),
+                            None => return format!("Usage: {USAGE}"),
+                        }
+                    }
+                    None => return format!("Usage: {USAGE}"),
+                };
+                let family = match args.get(2).copied() {
+                    Some("aexp") => ModifierFamily::ActivityExp,
+                    Some("speed") => ModifierFamily::ActionSpeed,
+                    _ => return format!("Usage: {USAGE}"),
+                };
+                let (Some(percent), Some(minutes)) = (
+                    args.get(3).and_then(|token| token.parse::<i64>().ok()),
+                    args.get(4).and_then(|token| token.parse::<i64>().ok()),
+                ) else {
+                    return format!("Usage: {USAGE}");
+                };
+                let automation_allowed = args.get(5).copied() == Some("auto");
+                let name = args[if automation_allowed { 6 } else { 5 }..].join(" ");
+                graphite_services::event_create_v1(
+                    pool,
+                    operator,
+                    &EventSpec {
+                        name,
+                        scope,
+                        family,
+                        value_bp: percent * 100,
+                        duration_secs: minutes * 60,
+                        automation_allowed,
+                        stack_group: None,
+                    },
+                )
+                .await
+                .map(|event| format!("Created (DRAFT).\n{}", render(&event)))
+            }
+            (Some("list"), _) => graphite_services::events_open_v1(pool).await.map(|events| {
+                if events.is_empty() {
+                    "No open events.".to_owned()
+                } else {
+                    events.iter().map(render).collect::<Vec<_>>().join("\n")
+                }
+            }),
+            (Some("show"), Some(id)) => graphite_services::event_get_v1(pool, id)
+                .await
+                .map(|e| render(&e)),
+            (Some("start"), Some(id)) => graphite_services::event_start_v1(pool, id)
+                .await
+                .map(|e| render(&e)),
+            (Some("pause"), Some(id)) => graphite_services::event_pause_v1(pool, id)
+                .await
+                .map(|e| render(&e)),
+            (Some("resume"), Some(id)) => graphite_services::event_resume_v1(pool, id)
+                .await
+                .map(|e| render(&e)),
+            (Some("end"), Some(id)) => graphite_services::event_end_v1(pool, id)
+                .await
+                .map(|e| render(&e)),
+            (Some("cancel"), Some(id)) => graphite_services::event_cancel_v1(pool, id)
+                .await
+                .map(|e| render(&e)),
+            (Some("schedule"), Some(id)) => {
+                let Some(minutes) = args.get(2).and_then(|token| token.parse::<i64>().ok()) else {
+                    return format!("Usage: {USAGE}");
+                };
+                graphite_services::event_schedule_v1(pool, id, minutes * 60)
+                    .await
+                    .map(|e| render(&e))
+            }
+            _ => return format!("Usage: {USAGE}"),
+        };
+        result.unwrap_or_else(|error| format!("Events: {error}"))
     }
 
     /// `g op report list|show <n>|close <n> actioned|dismissed|hold <n>|unhold <n>` (operators only).
@@ -515,6 +629,7 @@ impl App {
             CommandId::Fish => {
                 self.fish_reply(
                     request.discord_user_id,
+                    request.guild_id,
                     request.external_request_key,
                     request.payload,
                 )
@@ -677,6 +792,7 @@ impl App {
             CommandId::Mine => {
                 self.mine_reply(
                     request.discord_user_id,
+                    request.guild_id,
                     request.external_request_key,
                     request.payload,
                 )
@@ -1097,6 +1213,7 @@ impl App {
     async fn fish_reply(
         &self,
         discord_user_id: u64,
+        guild_id: Option<u64>,
         external_request_key: String,
         payload: CommandPayload,
     ) -> Reply {
@@ -1105,13 +1222,20 @@ impl App {
                 "Unknown area. Use one of: starter_pool, river, lake, coast, deep_sea, abyss.",
             );
         };
-        let tx = match self.store.pool().begin().await {
+        let mut tx = match self.store.pool().begin().await {
             Ok(tx) => tx,
             Err(error) => {
                 error!(%error, "failed to begin the fishing transaction");
                 return Reply::private("Unable to fish right now.");
             }
         };
+        if let Some(guild) = guild_id
+            && graphite_services::set_event_guild_context_v1(&mut tx, guild)
+                .await
+                .is_err()
+        {
+            return Reply::private("Unable to fish right now.");
+        }
         match commit_supported_manual_fishing_cast_request_v1(
             tx,
             discord_user_id,
@@ -2299,6 +2423,7 @@ impl App {
     async fn mine_reply(
         &self,
         discord_user_id: u64,
+        guild_id: Option<u64>,
         external_request_key: String,
         payload: CommandPayload,
     ) -> Reply {
@@ -2307,13 +2432,20 @@ impl App {
                 "Unknown depth. Use one of: surface, shallow, upper_cavern, dripstone_cavern, cavern, lower_cavern, deep_cavern, crystal_depths, diamond_shelf, diamond_depths, obsidian_chasm.",
             );
         };
-        let tx = match self.store.pool().begin().await {
+        let mut tx = match self.store.pool().begin().await {
             Ok(tx) => tx,
             Err(error) => {
                 error!(%error, "failed to begin the mining transaction");
                 return Reply::private("Unable to mine right now.");
             }
         };
+        if let Some(guild) = guild_id
+            && graphite_services::set_event_guild_context_v1(&mut tx, guild)
+                .await
+                .is_err()
+        {
+            return Reply::private("Unable to mine right now.");
+        }
         match commit_manual_mining_request_v1(tx, discord_user_id, &external_request_key, depth)
             .await
         {
@@ -3611,6 +3743,7 @@ impl EventHandler for Handler {
                 payload,
                 discord_user_id: command.user.id.get(),
                 external_request_key: format!("discord:interaction:{}", command.id.get()),
+                guild_id: command.guild_id.map(|guild| guild.get()),
             };
             self.app.execute(request).await
         };
@@ -3682,6 +3815,7 @@ impl EventHandler for Handler {
             payload,
             discord_user_id: message.author.id.get(),
             external_request_key: format!("discord:message:{}", message.id.get()),
+            guild_id: message.guild_id.map(|guild| guild.get()),
         };
         let reply = self.app.execute(request).await;
         if let Err(error) = message.reply(&ctx.http, reply.content).await {
@@ -3697,6 +3831,14 @@ async fn bomb_party_sweeper(app: Arc<App>, http: Arc<serenity::http::Http>) {
     loop {
         ticker.tick().await;
         ticks = ticks.wrapping_add(1);
+        match graphite_services::events_tick_v1(app.store.pool()).await {
+            Ok(tick) => {
+                if tick.compensated_secs > 0 || !tick.started.is_empty() || !tick.ended.is_empty() {
+                    info!(?tick, "event tick");
+                }
+            }
+            Err(error) => warn!(%error, "event tick failed"),
+        }
         if ticks % 3_600 == 1 {
             match graphite_services::reports_purge_v1(app.store.pool()).await {
                 Ok(0) => {}

@@ -36,6 +36,7 @@ mod enforcement;
 mod equipment_appraisal;
 mod equipment_policy;
 mod equipment_recraft_resolver;
+mod events;
 mod fishing_aexp;
 mod fishing_area;
 mod fishing_area_state;
@@ -298,6 +299,12 @@ pub use equipment_recraft_resolver::{
     OrdinaryEquipmentRecraftAppraisal, OrdinaryEquipmentRecraftResolverError,
     ResolvedEmbeddedEnchantAppraisal, lock_owned_ordinary_equipment_enhanced_appraisal,
     lock_owned_ordinary_equipment_recraft_appraisal,
+};
+pub use events::{
+    Event, EventBonus, EventError, EventScope, EventSpec, EventTick, event_bonus_v1,
+    event_cancel_v1, event_create_v1, event_end_v1, event_family, event_get_v1, event_pause_v1,
+    event_resume_v1, event_schedule_v1, event_start_v1, events_open_v1, events_tick_v1,
+    set_event_guild_context_v1,
 };
 pub use fishing_aexp::{
     MANUAL_FISHING_BASE_JUNK_AEXP, MANUAL_FISHING_BASE_MULTI_CATCH_AEXP_CAP_MULTIPLIER,
