@@ -36,7 +36,7 @@ pub enum TypingClass {
 }
 
 impl TypingClass {
-    const fn code(self) -> i16 {
+    pub(crate) const fn code(self) -> i16 {
         match self {
             Self::Sprint => 0,
             Self::Standard => 1,
@@ -45,7 +45,7 @@ impl TypingClass {
     }
 
     /// (minimum length, maximum length, deadline seconds, base Money).
-    const fn profile(self) -> (usize, usize, i32, i64) {
+    pub(crate) const fn profile(self) -> (usize, usize, i32, i64) {
         match self {
             Self::Sprint => (35, 60, 45, 500),
             Self::Standard => (90, 140, 90, 950),
@@ -53,7 +53,7 @@ impl TypingClass {
         }
     }
 
-    fn from_code(code: i16) -> Option<Self> {
+    pub(crate) fn from_code(code: i16) -> Option<Self> {
         match code {
             0 => Some(Self::Sprint),
             1 => Some(Self::Standard),
@@ -121,7 +121,7 @@ pub enum TypingError {
 }
 
 /// Builds a prompt of `min..=max` characters from random lexicon entries.
-fn generate_prompt(
+pub(crate) fn generate_prompt(
     rng: &mut DomainRng,
     language: TypingLanguage,
     min: usize,
@@ -157,7 +157,7 @@ fn generate_prompt(
 }
 
 /// The visible text with a zero-width space after every fourth character.
-fn poisoned(text: &str) -> String {
+pub(crate) fn poisoned(text: &str) -> String {
     let mut out = String::new();
     for (index, letter) in text.chars().enumerate() {
         out.push(letter);
@@ -168,7 +168,7 @@ fn poisoned(text: &str) -> String {
     out
 }
 
-fn matches_canonical(canonical: &str, submission: &str) -> bool {
+pub(crate) fn matches_canonical(canonical: &str, submission: &str) -> bool {
     submission.nfc().collect::<String>().trim() == canonical
 }
 

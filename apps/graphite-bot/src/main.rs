@@ -22,9 +22,9 @@ use graphite_services::{
     UpgradeAttemptAction,
 };
 use graphite_services::{
-    BombError, BombEvent, ChainLanguage, ManualMiningReceiptV1, MiningDepth, TruthsEvent,
-    WordChainOutcome, WordChainRejection, commit_manual_mining_request_v1, commit_pay_request_v1,
-    commit_supported_manual_fishing_cast_request_v1,
+    BombError, BombEvent, ChainLanguage, ManualMiningReceiptV1, MiningDepth, RaceEvent,
+    TruthsEvent, WordChainOutcome, WordChainRejection, commit_manual_mining_request_v1,
+    commit_pay_request_v1, commit_supported_manual_fishing_cast_request_v1,
 };
 use graphite_store::{PgStore, StoreError, TosDocument};
 use serenity::{
@@ -2754,7 +2754,7 @@ fn quest_objective(template: &str) -> &str {
     }
 }
 
-const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Bomb Party and Two Truths and a Lie (multiplayer, no rewards): `g mg bomb`, `g mg truths`. No AI, solver or macro in rewarded games.";
+const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`. No AI, solver or macro in rewarded games.";
 
 #[derive(Clone, Debug)]
 enum MinigameRequest {
@@ -3319,6 +3319,10 @@ impl EventHandler for Handler {
             {
                 warn!(%error, "failed to load active Bomb Party channels");
             }
+            if let Err(error) = graphite_services::race_load_active_v1(self.app.store.pool()).await
+            {
+                warn!(%error, "failed to load active Typing Race channels");
+            }
             tokio::spawn(bomb_party_sweeper(self.app.clone(), ctx.http.clone()));
         }
         if let Err(error) = register_commands(&ctx, self.dev_guild_id).await {
@@ -3372,7 +3376,8 @@ impl EventHandler for Handler {
             return;
         }
         let Some(parsed) = parse_text_command(&message.content, bot_user_id, None) else {
-            if !self.bomb_message(&ctx, &message).await {
+            if !self.bomb_message(&ctx, &message).await && !self.race_message(&ctx, &message).await
+            {
                 self.wordchain_message(&ctx, &message).await;
             }
             return;
@@ -3404,6 +3409,14 @@ async fn bomb_party_sweeper(app: Arc<App>, http: Arc<serenity::http::Http>) {
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     loop {
         ticker.tick().await;
+        match graphite_services::race_sweep_v1(app.store.pool()).await {
+            Ok(posts) => {
+                for (channel, event) in posts {
+                    post_text(&http, channel, render_race(&event)).await;
+                }
+            }
+            Err(error) => warn!(%error, "Typing Race sweep failed"),
+        }
         match graphite_services::truths_sweep_v1(app.store.pool()).await {
             Ok(posts) => {
                 for (channel, event) in posts {
@@ -3559,6 +3572,41 @@ Which one is the lie? Vote privately with `/minigame input:truths vote <1-3>` (4
     })
 }
 
+fn render_race(event: &RaceEvent) -> Option<String> {
+    Some(match event {
+        RaceEvent::Created => "Typing Race lobby open (2-8 players)! `g mg race join`, then the owner runs `g mg race start`.".to_owned(),
+        RaceEvent::Joined { players } => format!("Joined ({players} players)."),
+        RaceEvent::Left => "Left the lobby.".to_owned(),
+        RaceEvent::Cancelled => "The owner left; the lobby is cancelled.".to_owned(),
+        RaceEvent::LobbyExpired => "The Typing Race lobby expired.".to_owned(),
+        RaceEvent::Started { prompt, seconds } => format!(
+            "🏁 Go! Type this exactly as a normal message within {seconds} s (copy-paste will not work):\n> {prompt}"
+        ),
+        RaceEvent::Finished {
+            player,
+            millis,
+            place,
+        } => format!("#{place} <@{player}> finished in {}.{:03} s", millis / 1000, millis % 1000),
+        RaceEvent::Forfeit { player } => format!("<@{player}> left the race."),
+        RaceEvent::Settled {
+            ranking,
+            unfinished,
+        } => {
+            let mut lines: Vec<String> = ranking
+                .iter()
+                .enumerate()
+                .map(|(index, (user, millis))| {
+                    format!("{}. <@{user}> — {}.{:03} s", index + 1, millis / 1000, millis % 1000)
+                })
+                .collect();
+            for user in unfinished {
+                lines.push(format!("— <@{user}> did not finish"));
+            }
+            format!("🏆 Typing Race over!\n{}", lines.join("\n"))
+        }
+    })
+}
+
 fn truths_error_text(error: &BombError) -> String {
     match error {
         BombError::Database(_) | BombError::InvalidStoredState | BombError::NoPrompt => {
@@ -3611,8 +3659,10 @@ impl Handler {
         })?;
         let Some(guild) = command.guild_id else {
             let lower = input.trim().to_ascii_lowercase();
-            return (lower.starts_with("bomb") || lower.starts_with("truths"))
-                .then(|| Reply::private("Multiplayer games are played inside a server channel."));
+            return (lower.starts_with("bomb")
+                || lower.starts_with("truths")
+                || lower.starts_with("race"))
+            .then(|| Reply::private("Multiplayer games are played inside a server channel."));
         };
         self.bomb_command(
             http,
@@ -3623,6 +3673,84 @@ impl Handler {
             input,
         )
         .await
+    }
+
+    async fn race_command(
+        &self,
+        (guild, channel, user): (u64, u64, u64),
+        input: &str,
+    ) -> Option<Reply> {
+        let lower = input.trim().to_ascii_lowercase();
+        let rest = lower.strip_prefix("race")?;
+        if !rest.is_empty() && !rest.starts_with(' ') {
+            return None;
+        }
+        let mut parts = rest.split_whitespace();
+        let pool = self.app.store.pool();
+        let result = match parts.next() {
+            Some("create") => {
+                let mut language = ChainLanguage::English;
+                let mut class = graphite_services::TypingClass::Standard;
+                for token in parts {
+                    match token {
+                        "en" => language = ChainLanguage::English,
+                        "vi" => language = ChainLanguage::Vietnamese,
+                        "sprint" => class = graphite_services::TypingClass::Sprint,
+                        "standard" => class = graphite_services::TypingClass::Standard,
+                        "endurance" => class = graphite_services::TypingClass::Endurance,
+                        _ => {
+                            return Some(Reply::private(
+                                "Usage: `g mg race create [en|vi] [sprint|standard|endurance]`.",
+                            ));
+                        }
+                    }
+                }
+                graphite_services::race_create_v1(pool, guild, channel, user, language, class).await
+            }
+            Some("join") => graphite_services::race_join_v1(pool, channel, user).await,
+            Some("start") => graphite_services::race_start_v1(pool, channel, user).await,
+            Some("leave") => graphite_services::race_leave_v1(pool, channel, user).await,
+            _ => {
+                return Some(Reply::private(
+                    "Typing Race (2-8 players, no rewards): `g mg race create [en|vi] [sprint|standard|endurance]`, `join`, `start` (owner), `leave`. When it starts, type the prompt as a normal message.",
+                ));
+            }
+        };
+        Some(match result {
+            Ok(events) => {
+                let text: Vec<String> = events.iter().filter_map(render_race).collect();
+                Reply::public(text.join("\n"))
+            }
+            Err(error) => Reply::private(format!("Typing Race: {error}")),
+        })
+    }
+
+    /// Whether the message was handled as a move in an active Typing Race in its channel.
+    async fn race_message(&self, ctx: &Context, message: &Message) -> bool {
+        let channel = message.channel_id.get();
+        if message.guild_id.is_none() || !graphite_services::race_channel_active(channel) {
+            return false;
+        }
+        if !self.chains.allow(message.author.id.get()) {
+            return true;
+        }
+        match graphite_services::race_submit_v1(
+            self.app.store.pool(),
+            channel,
+            message.author.id.get(),
+            message.id.get(),
+            &message.content,
+        )
+        .await
+        {
+            Ok(events) => {
+                for event in &events {
+                    post_text(&ctx.http, channel, render_race(event)).await;
+                }
+            }
+            Err(error) => warn!(%error, "typing race move failed"),
+        }
+        true
     }
 
     async fn truths_command(
@@ -3712,6 +3840,9 @@ impl Handler {
         user: u64,
         input: &str,
     ) -> Option<Reply> {
+        if input.trim().to_ascii_lowercase().starts_with("race") {
+            return self.race_command((guild, channel, user), input).await;
+        }
         if input.trim().to_ascii_lowercase().starts_with("truths") {
             return self
                 .truths_command(http, slash, (guild, channel, user), input)
