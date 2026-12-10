@@ -22,8 +22,8 @@ use graphite_services::{
     UpgradeAttemptAction,
 };
 use graphite_services::{
-    BombError, BombEvent, ChainLanguage, ManualMiningReceiptV1, MiningDepth, WordChainOutcome,
-    WordChainRejection, commit_manual_mining_request_v1, commit_pay_request_v1,
+    BombError, BombEvent, ChainLanguage, ManualMiningReceiptV1, MiningDepth, TruthsEvent,
+    WordChainOutcome, WordChainRejection, commit_manual_mining_request_v1, commit_pay_request_v1,
     commit_supported_manual_fishing_cast_request_v1,
 };
 use graphite_store::{PgStore, StoreError, TosDocument};
@@ -2745,7 +2745,7 @@ fn quest_objective(template: &str) -> &str {
     }
 }
 
-const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Bomb Party (multiplayer, no rewards): `g mg bomb`. No AI, solver or macro in rewarded games.";
+const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Bomb Party and Two Truths and a Lie (multiplayer, no rewards): `g mg bomb`, `g mg truths`. No AI, solver or macro in rewarded games.";
 
 #[derive(Clone, Debug)]
 enum MinigameRequest {
@@ -3284,7 +3284,7 @@ impl EventHandler for Handler {
         };
         let special = match self.wordchain_config(&command).await {
             Some(reply) => Some(reply),
-            None => self.bomb_slash(&command).await,
+            None => self.bomb_slash(&ctx.http, &command).await,
         };
         let reply = if let Some(reply) = special {
             reply
@@ -3326,7 +3326,7 @@ impl EventHandler for Handler {
             return;
         };
         if parsed.id == CommandId::Minigame
-            && let Some(reply) = self.bomb_text(&message, parsed.args).await
+            && let Some(reply) = self.bomb_text(&ctx.http, &message, parsed.args).await
         {
             if let Err(error) = message.reply(&ctx.http, reply.content).await {
                 warn!(%error, "failed to respond to a Bomb Party command");
@@ -3352,6 +3352,14 @@ async fn bomb_party_sweeper(app: Arc<App>, http: Arc<serenity::http::Http>) {
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     loop {
         ticker.tick().await;
+        match graphite_services::truths_sweep_v1(app.store.pool()).await {
+            Ok(posts) => {
+                for (channel, event) in posts {
+                    post_text(&http, channel, render_truths(&event)).await;
+                }
+            }
+            Err(error) => warn!(%error, "Two Truths sweep failed"),
+        }
         match graphite_services::bomb_party_sweep_v1(app.store.pool()).await {
             Ok(posts) => {
                 for (channel, event) in posts {
@@ -3364,7 +3372,11 @@ async fn bomb_party_sweeper(app: Arc<App>, http: Arc<serenity::http::Http>) {
 }
 
 async fn post_bomb_event(http: &serenity::http::Http, channel: u64, event: &BombEvent) {
-    let Some(text) = render_bomb(event) else {
+    post_text(http, channel, render_bomb(event)).await;
+}
+
+async fn post_text(http: &serenity::http::Http, channel: u64, text: Option<String>) {
+    let Some(text) = text else {
         return;
     };
     let message = serenity::builder::CreateMessage::new()
@@ -3442,6 +3454,68 @@ fn render_bomb(event: &BombEvent) -> Option<String> {
     })
 }
 
+fn render_truths(event: &TruthsEvent) -> Option<String> {
+    Some(match event {
+        TruthsEvent::Created => "Two Truths and a Lie lobby open (3-12 players)! `g mg truths join`, then the owner runs `g mg truths start`.".to_owned(),
+        TruthsEvent::Joined { players } => format!("Joined ({players} players)."),
+        TruthsEvent::Left => "Left the lobby.".to_owned(),
+        TruthsEvent::Cancelled => "The owner left; the lobby is cancelled.".to_owned(),
+        TruthsEvent::LobbyExpired => "The Two Truths lobby expired.".to_owned(),
+        TruthsEvent::Started { order, author } => {
+            let seats: Vec<String> = order.iter().map(|id| format!("<@{id}>")).collect();
+            format!(
+                "Two Truths and a Lie starts! Author order: {}. <@{author}>, you write first: use the slash command `/minigame input:truths submit <statement> | <statement> | <statement> | <number of the lie>` (90 s).",
+                seats.join(" → ")
+            )
+        }
+        TruthsEvent::NextAuthor { author } => format!(
+            "<@{author}>, you are the next author: `/minigame input:truths submit <statement> | <statement> | <statement> | <number of the lie>` (90 s)."
+        ),
+        TruthsEvent::AuthorSkipped { author } => {
+            format!("<@{author}> ran out of time; that round is skipped.")
+        }
+        TruthsEvent::Voting { author, statements } => format!(
+            "<@{author}> wrote:
+1. {}
+2. {}
+3. {}
+Which one is the lie? Vote privately with `/minigame input:truths vote <1-3>` (45 s, you may change your vote).",
+            statements[0], statements[1], statements[2]
+        ),
+        TruthsEvent::Revealed {
+            author,
+            statements,
+            lie,
+            fooled,
+            correct,
+            no_vote,
+        } => format!(
+            "The lie was #{lie}: \"{}\". <@{author}> fooled {fooled}, {correct} guessed right, {no_vote} did not vote.",
+            statements.get(lie - 1).map_or("", String::as_str)
+        ),
+        TruthsEvent::Forfeit { player } => format!("<@{player}> left the game."),
+        TruthsEvent::Finished { ranking } => {
+            let lines: Vec<String> = ranking
+                .iter()
+                .enumerate()
+                .map(|(index, (user, points))| format!("{}. <@{user}> — {points}", index + 1))
+                .collect();
+            format!("🏆 Two Truths and a Lie is over!
+{}", lines.join("
+"))
+        }
+    })
+}
+
+fn truths_error_text(error: &BombError) -> String {
+    match error {
+        BombError::Database(_) | BombError::InvalidStoredState | BombError::NoPrompt => {
+            "Two Truths and a Lie is unavailable right now.".to_owned()
+        }
+        other => format!("Two Truths and a Lie: {other}"),
+    }
+}
+
 fn bomb_error_text(error: &BombError) -> String {
     match error {
         BombError::Database(_) | BombError::InvalidStoredState | BombError::NoPrompt => {
@@ -3453,9 +3527,16 @@ fn bomb_error_text(error: &BombError) -> String {
 
 impl Handler {
     /// `g mg bomb ...` typed as a text command.
-    async fn bomb_text(&self, message: &Message, args: &str) -> Option<Reply> {
+    async fn bomb_text(
+        &self,
+        http: &serenity::http::Http,
+        message: &Message,
+        args: &str,
+    ) -> Option<Reply> {
         let guild = message.guild_id?;
         self.bomb_command(
+            http,
+            false,
             guild.get(),
             message.channel_id.get(),
             message.author.id.get(),
@@ -3465,7 +3546,11 @@ impl Handler {
     }
 
     /// `/minigame input:bomb ...`.
-    async fn bomb_slash(&self, command: &serenity::all::CommandInteraction) -> Option<Reply> {
+    async fn bomb_slash(
+        &self,
+        http: &serenity::http::Http,
+        command: &serenity::all::CommandInteraction,
+    ) -> Option<Reply> {
         let input = command.data.options.iter().find_map(|option| {
             match (option.name.as_str(), &option.value) {
                 ("input", CommandDataOptionValue::String(value)) => Some(value.as_str()),
@@ -3473,13 +3558,13 @@ impl Handler {
             }
         })?;
         let Some(guild) = command.guild_id else {
-            return input
-                .trim()
-                .to_ascii_lowercase()
-                .starts_with("bomb")
-                .then(|| Reply::private("Bomb Party is played inside a server channel."));
+            let lower = input.trim().to_ascii_lowercase();
+            return (lower.starts_with("bomb") || lower.starts_with("truths"))
+                .then(|| Reply::private("Multiplayer games are played inside a server channel."));
         };
         self.bomb_command(
+            http,
+            true,
             guild.get(),
             command.channel_id.get(),
             command.user.id.get(),
@@ -3488,13 +3573,98 @@ impl Handler {
         .await
     }
 
+    async fn truths_command(
+        &self,
+        http: &serenity::http::Http,
+        slash: bool,
+        (guild, channel, user): (u64, u64, u64),
+        input: &str,
+    ) -> Option<Reply> {
+        let trimmed = input.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        let rest = lower.strip_prefix("truths")?;
+        if !rest.is_empty() && !rest.starts_with(' ') {
+            return None;
+        }
+        let pool = self.app.store.pool();
+        let action = rest.split_whitespace().next();
+        let outcome = match action {
+            Some("create") => graphite_services::truths_create_v1(pool, guild, channel, user).await,
+            Some("join") => graphite_services::truths_join_v1(pool, channel, user).await,
+            Some("start") => graphite_services::truths_start_v1(pool, channel, user).await,
+            Some("leave") => graphite_services::truths_leave_v1(pool, channel, user).await,
+            Some("submit" | "vote") if !slash => {
+                return Some(Reply::private(
+                    "Statements and votes are private: use the slash command `/minigame` with `input:truths ...` (a typed message would be visible to everyone).",
+                ));
+            }
+            Some("submit") => {
+                let body = trimmed.get(trimmed.to_ascii_lowercase().find("submit")? + 6..)?;
+                let fields: Vec<&str> = body.split('|').map(str::trim).collect();
+                let [first, second, third, lie] = fields.as_slice() else {
+                    return Some(Reply::private(
+                        "Usage: `submit <statement> | <statement> | <statement> | <number of the lie 1-3>`.",
+                    ));
+                };
+                let Ok(lie) = lie.parse::<usize>() else {
+                    return Some(Reply::private("The last field must be 1, 2 or 3."));
+                };
+                match graphite_services::truths_submit_v1(pool, user, [first, second, third], lie)
+                    .await
+                {
+                    Ok(outcome) => {
+                        for event in &outcome.events {
+                            post_text(http, outcome.channel, render_truths(event)).await;
+                        }
+                        return Some(Reply::private("Submitted. Voting is open."));
+                    }
+                    Err(error) => return Some(Reply::private(truths_error_text(&error))),
+                }
+            }
+            Some("vote") => {
+                let choice = rest.split_whitespace().nth(1).and_then(|n| n.parse().ok());
+                let Some(choice) = choice else {
+                    return Some(Reply::private("Usage: `vote <1-3>`."));
+                };
+                return Some(
+                    match graphite_services::truths_vote_v1(pool, user, choice).await {
+                        Ok(()) => Reply::private("Vote recorded."),
+                        Err(error) => Reply::private(truths_error_text(&error)),
+                    },
+                );
+            }
+            _ => {
+                return Some(Reply::private(
+                    "Two Truths and a Lie (3-12 players, no rewards): `g mg truths create`, `join`, `start` (owner), `leave`. Statements and votes are private and go through the slash command: `/minigame input:truths submit a | b | c | <lie number>` and `/minigame input:truths vote <1-3>`.",
+                ));
+            }
+        };
+        Some(match outcome {
+            Ok(outcome) => {
+                let text: Vec<String> = outcome.events.iter().filter_map(render_truths).collect();
+                Reply::public(text.join(
+                    "
+",
+                ))
+            }
+            Err(error) => Reply::private(truths_error_text(&error)),
+        })
+    }
+
     async fn bomb_command(
         &self,
+        http: &serenity::http::Http,
+        slash: bool,
         guild: u64,
         channel: u64,
         user: u64,
         input: &str,
     ) -> Option<Reply> {
+        if input.trim().to_ascii_lowercase().starts_with("truths") {
+            return self
+                .truths_command(http, slash, (guild, channel, user), input)
+                .await;
+        }
         let lower = input.trim().to_ascii_lowercase();
         let rest = lower.strip_prefix("bomb")?;
         if !rest.is_empty() && !rest.starts_with(' ') {

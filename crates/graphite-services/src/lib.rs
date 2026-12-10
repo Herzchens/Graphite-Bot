@@ -128,6 +128,7 @@ mod shop_buy;
 mod slot_orb;
 mod slot_orb_attempt;
 mod slot_orb_resolver;
+mod two_truths;
 mod wordchain;
 mod wordle_solo;
 pub use slot_orb_attempt::{
@@ -790,6 +791,10 @@ pub use trade::{
     TRADE_FEE_BP, TRADE_MAX_ITEM_KINDS, TRADE_TIMEOUT_SECONDS, TradeAction, TradeError,
     TradeReceiptV1, TradeSideView, TradeView, commit_trade_request_v1, expire_trades, load_trade,
     trade_fee_split,
+};
+pub use two_truths::{
+    TruthsEvent, TruthsOutcome, truths_create_v1, truths_join_v1, truths_leave_v1, truths_start_v1,
+    truths_submit_v1, truths_sweep_v1, truths_vote_v1,
 };
 pub use upgrade_aexp::{
     UPGRADE_AEXP_ALGORITHM_VERSION, UpgradeAexp, UpgradeAexpError, upgrade_aexp,
