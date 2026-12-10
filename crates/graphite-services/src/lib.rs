@@ -5,6 +5,7 @@ mod automation_fisher;
 mod guessr_solo;
 mod trivia_solo;
 pub mod werewolf;
+mod werewolf_room;
 pub use automation_fisher::{FisherCollectReceiptV1, commit_fisher_collect_v1};
 mod automation_trip;
 mod catch_sale;
@@ -893,6 +894,13 @@ pub use verification::{
     AnswerOutcome, VerificationError, WebChallenge, verification_answer_v1,
     verification_complete_web_v1, verification_issue_web_v1, verification_needed_v1,
     verification_start_v1,
+};
+pub use werewolf::{Faction as WerewolfFaction, Role as WerewolfRole};
+pub use werewolf_room::{
+    Act as WerewolfAct, ActOutcome as WerewolfActOutcome, Ballot as WerewolfBallot,
+    Note as WerewolfNote, Phase as WerewolfPhase, RoleCard as WerewolfCard, WerewolfEvent,
+    werewolf_act_v1, werewolf_card_v1, werewolf_create_v1, werewolf_join_v1, werewolf_leave_v1,
+    werewolf_start_v1, werewolf_sweep_v1,
 };
 pub use wordchain::{
     ChainLanguage, WordChainAccepted, WordChainError, WordChainOutcome, WordChainRejection,

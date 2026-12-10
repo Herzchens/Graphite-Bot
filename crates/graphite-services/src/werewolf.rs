@@ -10,12 +10,13 @@
 //! saving the same victim is one save (the victim lives, the Witch potion is spent); an Execute
 //! vote needs strictly more Execute than Spare votes; a Seer may not inspect themselves.
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub const MIN_PLAYERS: usize = 6;
 pub const MAX_PLAYERS: usize = 16;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum Role {
     Werewolf,
     Seer,
@@ -26,7 +27,7 @@ pub enum Role {
     Villager,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum Faction {
     Village,
     Wolves,
@@ -126,7 +127,7 @@ pub enum WerewolfError {
 }
 
 /// Everything submitted for one night, by seat index.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct NightActions {
     pub guard: Option<usize>,
     /// (wolf seat, target seat), at most one per living wolf.
@@ -149,7 +150,7 @@ pub struct NightOutcome {
     pub winner: Option<Faction>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Game {
     roles: Vec<Role>,
     alive: Vec<bool>,
@@ -194,6 +195,21 @@ impl Game {
     }
 
     #[must_use]
+    pub fn heal_left(&self) -> bool {
+        self.heal_left
+    }
+
+    #[must_use]
+    pub fn poison_left(&self) -> bool {
+        self.poison_left
+    }
+
+    #[must_use]
+    pub const fn cupid_pair(&self) -> Option<(usize, usize)> {
+        self.cupid_pair
+    }
+
+    #[must_use]
     pub const fn hunter_target(&self) -> Option<usize> {
         self.hunter_target
     }
@@ -219,7 +235,7 @@ impl Game {
 
     /// Checks every submitted action against the night-start state, so a role that will die this
     /// night can still act.
-    fn validate(&self, actions: &NightActions) -> Result<(), WerewolfError> {
+    pub fn check(&self, actions: &NightActions) -> Result<(), WerewolfError> {
         let first_night = self.night == 0;
         if let Some(target) = actions.guard {
             if !self.acts_as(Role::Guard) {
@@ -295,7 +311,7 @@ impl Game {
         actions: &NightActions,
         pick: &mut dyn FnMut(usize) -> usize,
     ) -> Result<NightOutcome, WerewolfError> {
-        self.validate(actions)?;
+        self.check(actions)?;
         let victim = plurality(
             &actions
                 .wolf_votes
