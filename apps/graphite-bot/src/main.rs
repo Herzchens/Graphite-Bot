@@ -23,7 +23,7 @@ use graphite_services::{
 };
 use graphite_services::{
     BombError, BombEvent, ChainLanguage, HangmanRoomEvent, ManualMiningReceiptV1, MiningDepth,
-    RaceEvent, TruthsEvent, WordChainOutcome, WordChainRejection, WordleRoomEvent,
+    RaceEvent, RelayEvent, TruthsEvent, WordChainOutcome, WordChainRejection, WordleRoomEvent,
     commit_manual_mining_request_v1, commit_pay_request_v1,
     commit_supported_manual_fishing_cast_request_v1,
 };
@@ -2755,7 +2755,7 @@ fn quest_objective(template: &str) -> &str {
     }
 }
 
-const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race). No AI, solver or macro in rewarded games.";
+const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay). No AI, solver or macro in rewarded games.";
 
 #[derive(Clone, Debug)]
 enum MinigameRequest {
@@ -3325,6 +3325,10 @@ impl EventHandler for Handler {
             {
                 warn!(%error, "failed to load active Hangman Co-op channels");
             }
+            if let Err(error) = graphite_services::relay_load_active_v1(self.app.store.pool()).await
+            {
+                warn!(%error, "failed to load active Typing Relay channels");
+            }
             if let Err(error) =
                 graphite_services::wordle_room_load_active_v1(self.app.store.pool()).await
             {
@@ -3391,6 +3395,7 @@ impl EventHandler for Handler {
                 && !self.race_message(&ctx, &message).await
                 && !self.wordle_coop_message(&ctx, &message).await
                 && !self.hangman_coop_message(&ctx, &message).await
+                && !self.relay_message(&ctx, &message).await
             {
                 self.wordchain_message(&ctx, &message).await;
             }
@@ -3423,6 +3428,14 @@ async fn bomb_party_sweeper(app: Arc<App>, http: Arc<serenity::http::Http>) {
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     loop {
         ticker.tick().await;
+        match graphite_services::relay_sweep_v1(app.store.pool()).await {
+            Ok(posts) => {
+                for (channel, event) in posts {
+                    post_text(&http, channel, render_relay(&event)).await;
+                }
+            }
+            Err(error) => warn!(%error, "Typing Relay sweep failed"),
+        }
         match graphite_services::hangman_room_sweep_v1(app.store.pool()).await {
             Ok(posts) => {
                 for (channel, event) in posts {
@@ -3633,6 +3646,36 @@ fn render_race(event: &RaceEvent) -> Option<String> {
                 lines.push(format!("— <@{user}> did not finish"));
             }
             format!("🏆 Typing Race over!\n{}", lines.join("\n"))
+        }
+    })
+}
+
+fn render_relay(event: &RelayEvent) -> Option<String> {
+    Some(match event {
+        RelayEvent::Created => "Typing Relay lobby open (2-8 players)! `g mg relay join`, then the owner runs `g mg relay start`.".to_owned(),
+        RelayEvent::Joined { players } => format!("Joined ({players} players)."),
+        RelayEvent::Left => "Left the relay.".to_owned(),
+        RelayEvent::Cancelled => "The owner left; the lobby is cancelled.".to_owned(),
+        RelayEvent::LobbyExpired => "The Typing Relay lobby expired.".to_owned(),
+        RelayEvent::Started { segments, seconds } => {
+            let lines: Vec<String> = segments
+                .iter()
+                .map(|(player, text)| format!("<@{player}>: {text}"))
+                .collect();
+            format!(
+                "🏃 Relay! Each of you types only your own segment as a normal message within {seconds} s (copy-paste will not work). Everyone must finish.\n{}",
+                lines.join("\n")
+            )
+        }
+        RelayEvent::SegmentDone { player, remaining } => {
+            format!("<@{player}> finished their segment ({remaining} left).")
+        }
+        RelayEvent::Won { millis } => {
+            format!("🎉 Relay complete in {}.{:03} s!", millis / 1000, millis % 1000)
+        }
+        RelayEvent::Failed { missing } => {
+            let who: Vec<String> = missing.iter().map(|user| format!("<@{user}>")).collect();
+            format!("Relay failed — still missing: {}.", who.join(", "))
         }
     })
 }
@@ -3864,7 +3907,8 @@ impl Handler {
                 || lower.starts_with("truths")
                 || lower.starts_with("race")
                 || lower.starts_with("wroom")
-                || lower.starts_with("hroom"))
+                || lower.starts_with("hroom")
+                || lower.starts_with("relay"))
             .then(|| Reply::private("Multiplayer games are played inside a server channel."));
         };
         self.bomb_command(
@@ -3876,6 +3920,85 @@ impl Handler {
             input,
         )
         .await
+    }
+
+    async fn relay_command(
+        &self,
+        (guild, channel, user): (u64, u64, u64),
+        input: &str,
+    ) -> Option<Reply> {
+        let lower = input.trim().to_ascii_lowercase();
+        let rest = lower.strip_prefix("relay")?;
+        if !rest.is_empty() && !rest.starts_with(' ') {
+            return None;
+        }
+        let mut parts = rest.split_whitespace();
+        let pool = self.app.store.pool();
+        let result = match parts.next() {
+            Some("create") => {
+                let mut language = ChainLanguage::English;
+                let mut class = graphite_services::TypingClass::Standard;
+                for token in parts {
+                    match token {
+                        "en" => language = ChainLanguage::English,
+                        "vi" => language = ChainLanguage::Vietnamese,
+                        "sprint" => class = graphite_services::TypingClass::Sprint,
+                        "standard" => class = graphite_services::TypingClass::Standard,
+                        "endurance" => class = graphite_services::TypingClass::Endurance,
+                        _ => {
+                            return Some(Reply::private(
+                                "Usage: `g mg relay create [en|vi] [sprint|standard|endurance]`.",
+                            ));
+                        }
+                    }
+                }
+                graphite_services::relay_create_v1(pool, guild, channel, user, language, class)
+                    .await
+            }
+            Some("join") => graphite_services::relay_join_v1(pool, channel, user).await,
+            Some("start") => graphite_services::relay_start_v1(pool, channel, user).await,
+            Some("leave") => graphite_services::relay_leave_v1(pool, channel, user).await,
+            _ => {
+                return Some(Reply::private(
+                    "Typing Relay (2-8 players, co-op, no rewards): `g mg relay create [en|vi] [sprint|standard|endurance]`, `join`, `start` (owner), `leave`. Each player types only their own segment as a normal message; everyone must finish in time.",
+                ));
+            }
+        };
+        Some(match result {
+            Ok(events) => {
+                let text: Vec<String> = events.iter().filter_map(render_relay).collect();
+                Reply::public(text.join("\n"))
+            }
+            Err(error) => Reply::private(format!("Typing Relay: {error}")),
+        })
+    }
+
+    /// Whether the message was handled as a segment attempt in an active Typing Relay.
+    async fn relay_message(&self, ctx: &Context, message: &Message) -> bool {
+        let channel = message.channel_id.get();
+        if message.guild_id.is_none() || !graphite_services::relay_channel_active(channel) {
+            return false;
+        }
+        if !self.chains.allow(message.author.id.get()) {
+            return true;
+        }
+        match graphite_services::relay_submit_v1(
+            self.app.store.pool(),
+            channel,
+            message.author.id.get(),
+            message.id.get(),
+            &message.content,
+        )
+        .await
+        {
+            Ok(events) => {
+                for event in &events {
+                    post_text(&ctx.http, channel, render_relay(event)).await;
+                }
+            }
+            Err(error) => warn!(%error, "typing relay segment failed"),
+        }
+        true
     }
 
     async fn hangman_room_command(
@@ -4245,6 +4368,9 @@ impl Handler {
         user: u64,
         input: &str,
     ) -> Option<Reply> {
+        if input.trim().to_ascii_lowercase().starts_with("relay") {
+            return self.relay_command((guild, channel, user), input).await;
+        }
         if input.trim().to_ascii_lowercase().starts_with("hroom") {
             return self
                 .hangman_room_command(http, slash, (guild, channel, user), input)

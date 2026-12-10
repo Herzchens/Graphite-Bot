@@ -132,6 +132,7 @@ mod slot_orb_resolver;
 mod two_truths;
 mod typing_race;
 mod typing_race_room;
+mod typing_relay;
 mod wordchain;
 mod wordle_room;
 mod wordle_solo;
@@ -813,6 +814,10 @@ pub use typing_race::{
 pub use typing_race_room::{
     RaceEvent, race_channel_active, race_create_v1, race_join_v1, race_leave_v1,
     race_load_active_v1, race_start_v1, race_submit_v1, race_sweep_v1,
+};
+pub use typing_relay::{
+    RelayEvent, relay_channel_active, relay_create_v1, relay_join_v1, relay_leave_v1,
+    relay_load_active_v1, relay_start_v1, relay_submit_v1, relay_sweep_v1,
 };
 pub use upgrade_aexp::{
     UPGRADE_AEXP_ALGORITHM_VERSION, UpgradeAexp, UpgradeAexpError, upgrade_aexp,
