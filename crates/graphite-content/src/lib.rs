@@ -1,3 +1,4 @@
+pub mod packs;
 pub mod words;
 use graphite_store::PgStore;
 use serde::{Deserialize, Serialize};
