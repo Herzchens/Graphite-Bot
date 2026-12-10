@@ -130,6 +130,7 @@ mod slot_orb_attempt;
 mod slot_orb_resolver;
 mod two_truths;
 mod typing_race;
+mod typing_race_room;
 mod wordchain;
 mod wordle_solo;
 pub use slot_orb_attempt::{
@@ -800,6 +801,10 @@ pub use two_truths::{
 pub use typing_race::{
     TypingClass, TypingError, TypingInput, TypingLanguage, TypingReceiptV1, TypingStatus,
     commit_typing_request_v1,
+};
+pub use typing_race_room::{
+    RaceEvent, race_channel_active, race_create_v1, race_join_v1, race_leave_v1,
+    race_load_active_v1, race_start_v1, race_submit_v1, race_sweep_v1,
 };
 pub use upgrade_aexp::{
     UPGRADE_AEXP_ALGORITHM_VERSION, UpgradeAexp, UpgradeAexpError, upgrade_aexp,
