@@ -18,6 +18,7 @@ mod combat_armor;
 mod combat_encounter;
 mod combat_monsters;
 mod combat_rewards;
+mod content_report;
 mod daily_hangman;
 mod daily_wordle;
 mod enchant_apply;
@@ -224,6 +225,10 @@ pub use combat_rewards::{
     ChestEntry, ChestFamily, ChestGrade, KillReward, KillRewardError, LootDrop, LootRow,
     MONEY_ROLL_PERCENT, MobChest, chest_chance_ppm, chest_danger_tier, monster_loot_rows,
     roll_kill_reward, roll_mob_chest,
+};
+pub use content_report::{
+    ContentReport, ReportCategory, ReportError, ReportOutcome, report_close_v1, report_get_v1,
+    report_hold_v1, report_truths_v1, reports_open_v1, reports_purge_v1,
 };
 pub use daily_hangman::commit_daily_hangman_request_v1;
 pub use daily_wordle::commit_daily_wordle_request_v1;

@@ -308,7 +308,11 @@ impl App {
         const USAGE: &str = "`g op case open <user> <automation|chat|economy|exploit|account> <reason>`, `case escalate <n> [signals=N] [objective] [association]`, `case verdict <n> guilty|not_guilty`, `case release <n>`, `case show <user>`.";
         let pool = self.store.pool();
         let mut parts = args.split_whitespace();
-        if parts.next() != Some("case") {
+        let first = parts.next();
+        if first == Some("report") {
+            return self.operator_report(operator, parts.collect()).await;
+        }
+        if first != Some("case") {
             return format!("Usage: {USAGE}");
         }
         let result = match parts.next() {
@@ -388,6 +392,65 @@ impl App {
             _ => return format!("Usage: {USAGE}"),
         };
         result.unwrap_or_else(|error| format!("Enforcement: {error}"))
+    }
+
+    /// `g op report list|show <n>|close <n> actioned|dismissed|hold <n>|unhold <n>` (operators only).
+    async fn operator_report(&self, operator: u64, args: Vec<&str>) -> String {
+        use graphite_services::ReportOutcome;
+        const USAGE: &str = "`g op report list`, `report show <n>`, `report close <n> actioned|dismissed`, `report hold <n>`, `report unhold <n>`. Closing never sanctions anyone; open an enforcement case for that.";
+        let pool = self.store.pool();
+        let number = args.get(1).and_then(|token| token.parse::<i64>().ok());
+        let render = |report: &graphite_services::ContentReport| {
+            format!(
+                "Report #{} [{}{}] {} in <#{}>, author <@{}>, reporter <@{}> ({}), match {}\nNote: {}\nEvidence: {}",
+                report.id,
+                report.status,
+                if report.held { ", held" } else { "" },
+                report.category,
+                report.channel,
+                report.author,
+                report.reporter,
+                report.reporter_role,
+                report.match_id,
+                if report.note.is_empty() {
+                    "-"
+                } else {
+                    &report.note
+                },
+                report.evidence.join(" | ")
+            )
+        };
+        let result = match (args.first().copied(), number) {
+            (Some("list"), _) => {
+                graphite_services::reports_open_v1(pool, 10)
+                    .await
+                    .map(|reports| {
+                        if reports.is_empty() {
+                            "No open reports.".to_owned()
+                        } else {
+                            reports.iter().map(render).collect::<Vec<_>>().join("\n\n")
+                        }
+                    })
+            }
+            (Some("show"), Some(id)) => graphite_services::report_get_v1(pool, id)
+                .await
+                .map(|report| render(&report)),
+            (Some("close"), Some(id)) => {
+                let Some(outcome) = args.get(2).copied().and_then(ReportOutcome::parse) else {
+                    return format!("Usage: {USAGE}");
+                };
+                graphite_services::report_close_v1(pool, operator, id, outcome)
+                    .await
+                    .map(|report| format!("Closed.\n{}", render(&report)))
+            }
+            (Some(word @ ("hold" | "unhold")), Some(id)) => {
+                graphite_services::report_hold_v1(pool, id, word == "hold")
+                    .await
+                    .map(|report| render(&report))
+            }
+            _ => return format!("Usage: {USAGE}"),
+        };
+        result.unwrap_or_else(|error| format!("Reports: {error}"))
     }
 
     async fn execute(&self, request: CommandRequest) -> Reply {
@@ -3630,8 +3693,17 @@ impl EventHandler for Handler {
 /// Detonates overdue bombs and expires stale lobbies, posting each event to its channel.
 async fn bomb_party_sweeper(app: Arc<App>, http: Arc<serenity::http::Http>) {
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
+    let mut ticks: u64 = 0;
     loop {
         ticker.tick().await;
+        ticks = ticks.wrapping_add(1);
+        if ticks % 3_600 == 1 {
+            match graphite_services::reports_purge_v1(app.store.pool()).await {
+                Ok(0) => {}
+                Ok(purged) => info!(purged, "purged expired content-report evidence"),
+                Err(error) => warn!(%error, "content-report purge failed"),
+            }
+        }
         match graphite_services::relay_sweep_v1(app.store.pool()).await {
             Ok(posts) => {
                 for (channel, event) in posts {
@@ -4704,6 +4776,36 @@ impl Handler {
             Some("join") => graphite_services::truths_join_v1(pool, channel, user).await,
             Some("start") => graphite_services::truths_start_v1(pool, channel, user).await,
             Some("leave") => graphite_services::truths_leave_v1(pool, channel, user).await,
+            Some("report") if !slash => {
+                return Some(Reply::private(
+                    "Reports are private: use the slash command `/minigame input:truths report <harassment|offensive|privacy|spam|other> [note]`.",
+                ));
+            }
+            Some("report") => {
+                let mut words = rest.split_whitespace().skip(1);
+                let Some(category) = words
+                    .next()
+                    .and_then(graphite_services::ReportCategory::parse)
+                else {
+                    return Some(Reply::private(
+                        "Usage: `report <harassment|offensive|privacy|spam|other> [note]`.",
+                    ));
+                };
+                let note = words.collect::<Vec<_>>().join(" ");
+                return Some(
+                    match graphite_services::report_truths_v1(pool, channel, user, category, &note)
+                        .await
+                    {
+                        Ok(id) => Reply::private(format!(
+                            "Report #{id} sent to the moderators. Your identity stays private and nothing is punished automatically."
+                        )),
+                        Err(graphite_services::ReportError::Database(_)) => {
+                            Reply::private("Reports are unavailable right now.")
+                        }
+                        Err(error) => Reply::private(format!("Report: {error}")),
+                    },
+                );
+            }
             Some("submit" | "vote") if !slash => {
                 return Some(Reply::private(
                     "Statements and votes are private: use the slash command `/minigame` with `input:truths ...` (a typed message would be visible to everyone).",
@@ -4746,7 +4848,7 @@ impl Handler {
             }
             _ => {
                 return Some(Reply::private(
-                    "Two Truths and a Lie (3-12 players, no rewards): `g mg truths create`, `join`, `start` (owner), `leave`. Statements and votes are private and go through the slash command: `/minigame input:truths submit a | b | c | <lie number>` and `/minigame input:truths vote <1-3>`.",
+                    "Two Truths and a Lie (3-12 players, no rewards): `g mg truths create`, `join`, `start` (owner), `leave`. Statements and votes are private and go through the slash command: `/minigame input:truths submit a | b | c | <lie number>` , `/minigame input:truths vote <1-3>` and `/minigame input:truths report <category> [note]`.",
                 ));
             }
         };
