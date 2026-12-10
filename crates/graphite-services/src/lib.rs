@@ -2,6 +2,7 @@ mod action_speed;
 mod advanced_forge_jobs;
 mod automation;
 mod automation_fisher;
+pub mod werewolf;
 pub use automation_fisher::{FisherCollectReceiptV1, commit_fisher_collect_v1};
 mod automation_trip;
 mod catch_sale;
