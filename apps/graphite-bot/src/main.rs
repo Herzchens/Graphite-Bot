@@ -22,8 +22,8 @@ use graphite_services::{
     UpgradeAttemptAction,
 };
 use graphite_services::{
-    ChainLanguage, ManualMiningReceiptV1, MiningDepth, WordChainOutcome, WordChainRejection,
-    commit_manual_mining_request_v1, commit_pay_request_v1,
+    BombError, BombEvent, ChainLanguage, ManualMiningReceiptV1, MiningDepth, WordChainOutcome,
+    WordChainRejection, commit_manual_mining_request_v1, commit_pay_request_v1,
     commit_supported_manual_fishing_cast_request_v1,
 };
 use graphite_store::{PgStore, StoreError, TosDocument};
@@ -2745,7 +2745,7 @@ fn quest_objective(template: &str) -> &str {
     }
 }
 
-const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. No AI, solver or macro in rewarded games.";
+const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Bomb Party (multiplayer, no rewards): `g mg bomb`. No AI, solver or macro in rewarded games.";
 
 #[derive(Clone, Debug)]
 enum MinigameRequest {
@@ -3246,6 +3246,7 @@ impl ChainCache {
 
 struct Handler {
     app: Arc<App>,
+    sweeper_started: std::sync::atomic::AtomicBool,
     chains: ChainCache,
     dev_guild_id: Option<u64>,
     bot_user_id: AtomicU64,
@@ -3257,6 +3258,17 @@ impl EventHandler for Handler {
         self.bot_user_id
             .store(ready.user.id.get(), Ordering::Relaxed);
         info!(user = %ready.user.name, "Graphite connected to Discord");
+        if !self
+            .sweeper_started
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            if let Err(error) =
+                graphite_services::bomb_party_load_active_v1(self.app.store.pool()).await
+            {
+                warn!(%error, "failed to load active Bomb Party channels");
+            }
+            tokio::spawn(bomb_party_sweeper(self.app.clone(), ctx.http.clone()));
+        }
         if let Err(error) = register_commands(&ctx, self.dev_guild_id).await {
             error!(%error, "failed to register Discord application commands");
         }
@@ -3270,7 +3282,11 @@ impl EventHandler for Handler {
         let Some(id) = CommandId::from_token(&command.data.name) else {
             return;
         };
-        let reply = if let Some(reply) = self.wordchain_config(&command).await {
+        let special = match self.wordchain_config(&command).await {
+            Some(reply) => Some(reply),
+            None => self.bomb_slash(&command).await,
+        };
+        let reply = if let Some(reply) = special {
             reply
         } else {
             let payload = slash_payload(id, &command.data.options);
@@ -3304,9 +3320,19 @@ impl EventHandler for Handler {
             return;
         }
         let Some(parsed) = parse_text_command(&message.content, bot_user_id, None) else {
-            self.wordchain_message(&ctx, &message).await;
+            if !self.bomb_message(&ctx, &message).await {
+                self.wordchain_message(&ctx, &message).await;
+            }
             return;
         };
+        if parsed.id == CommandId::Minigame
+            && let Some(reply) = self.bomb_text(&message, parsed.args).await
+        {
+            if let Err(error) = message.reply(&ctx.http, reply.content).await {
+                warn!(%error, "failed to respond to a Bomb Party command");
+            }
+            return;
+        }
         let payload = text_payload(parsed.id, parsed.args);
         let request = CommandRequest {
             id: parsed.id,
@@ -3321,7 +3347,231 @@ impl EventHandler for Handler {
     }
 }
 
+/// Detonates overdue bombs and expires stale lobbies, posting each event to its channel.
+async fn bomb_party_sweeper(app: Arc<App>, http: Arc<serenity::http::Http>) {
+    let mut ticker = tokio::time::interval(Duration::from_secs(1));
+    loop {
+        ticker.tick().await;
+        match graphite_services::bomb_party_sweep_v1(app.store.pool()).await {
+            Ok(posts) => {
+                for (channel, event) in posts {
+                    post_bomb_event(&http, channel, &event).await;
+                }
+            }
+            Err(error) => warn!(%error, "Bomb Party sweep failed"),
+        }
+    }
+}
+
+async fn post_bomb_event(http: &serenity::http::Http, channel: u64, event: &BombEvent) {
+    let Some(text) = render_bomb(event) else {
+        return;
+    };
+    let message = serenity::builder::CreateMessage::new()
+        .content(text)
+        .allowed_mentions(CreateAllowedMentions::new());
+    if let Err(error) = serenity::all::ChannelId::new(channel)
+        .send_message(http, message)
+        .await
+    {
+        warn!(%error, "failed to post a Bomb Party event");
+    }
+}
+
+fn render_bomb(event: &BombEvent) -> Option<String> {
+    Some(match event {
+        BombEvent::Created => {
+            "Bomb Party lobby open! `g mg bomb join`, then the owner runs `g mg bomb start`."
+                .to_owned()
+        }
+        BombEvent::Joined { players } => format!("Joined ({players} players)."),
+        BombEvent::Left => "Left the lobby.".to_owned(),
+        BombEvent::Cancelled => "The owner left; the lobby is cancelled.".to_owned(),
+        BombEvent::LobbyExpired => "The Bomb Party lobby expired.".to_owned(),
+        BombEvent::Started {
+            order,
+            first,
+            prompt,
+        } => {
+            let seats: Vec<String> = order.iter().map(|id| format!("<@{id}>")).collect();
+            format!(
+                "Bomb Party starts! Order: {}. <@{first}>: type a word containing **{prompt}**",
+                seats.join(" → ")
+            )
+        }
+        BombEvent::Accepted {
+            next,
+            prompt,
+            life_gained,
+            ..
+        } => format!(
+            "✅ Passed{}. <@{next}>: a word containing **{prompt}**",
+            if *life_gained {
+                " (+1 life from the alphabet!)"
+            } else {
+                ""
+            }
+        ),
+        BombEvent::Invalid | BombEvent::Repeated => return None,
+        BombEvent::Exploded {
+            player,
+            lives_left,
+            eliminated,
+            next,
+            prompt,
+        } => {
+            let fate = if *eliminated {
+                "and is out!".to_owned()
+            } else {
+                format!("and has {lives_left} lives left.")
+            };
+            format!(
+                "💥 The bomb exploded on <@{player}> {fate} <@{next}>: a word containing **{prompt}**"
+            )
+        }
+        BombEvent::Forfeit { player, next } => match next {
+            Some((next, prompt)) => format!(
+                "<@{player}> forfeited. <@{next}> holds the bomb: a word containing **{prompt}**"
+            ),
+            None => format!("<@{player}> forfeited."),
+        },
+        BombEvent::Finished { winner } => winner.map_or_else(
+            || "Bomb Party over: no winner.".to_owned(),
+            |winner| format!("🏆 <@{winner}> wins Bomb Party!"),
+        ),
+    })
+}
+
+fn bomb_error_text(error: &BombError) -> String {
+    match error {
+        BombError::Database(_) | BombError::InvalidStoredState | BombError::NoPrompt => {
+            "Bomb Party is unavailable right now.".to_owned()
+        }
+        other => format!("Bomb Party: {other}"),
+    }
+}
+
 impl Handler {
+    /// `g mg bomb ...` typed as a text command.
+    async fn bomb_text(&self, message: &Message, args: &str) -> Option<Reply> {
+        let guild = message.guild_id?;
+        self.bomb_command(
+            guild.get(),
+            message.channel_id.get(),
+            message.author.id.get(),
+            args,
+        )
+        .await
+    }
+
+    /// `/minigame input:bomb ...`.
+    async fn bomb_slash(&self, command: &serenity::all::CommandInteraction) -> Option<Reply> {
+        let input = command.data.options.iter().find_map(|option| {
+            match (option.name.as_str(), &option.value) {
+                ("input", CommandDataOptionValue::String(value)) => Some(value.as_str()),
+                _ => None,
+            }
+        })?;
+        let Some(guild) = command.guild_id else {
+            return input
+                .trim()
+                .to_ascii_lowercase()
+                .starts_with("bomb")
+                .then(|| Reply::private("Bomb Party is played inside a server channel."));
+        };
+        self.bomb_command(
+            guild.get(),
+            command.channel_id.get(),
+            command.user.id.get(),
+            input,
+        )
+        .await
+    }
+
+    async fn bomb_command(
+        &self,
+        guild: u64,
+        channel: u64,
+        user: u64,
+        input: &str,
+    ) -> Option<Reply> {
+        let lower = input.trim().to_ascii_lowercase();
+        let rest = lower.strip_prefix("bomb")?;
+        if !rest.is_empty() && !rest.starts_with(' ') {
+            return None;
+        }
+        let mut parts = rest.split_whitespace();
+        let pool = self.app.store.pool();
+        let result = match parts.next() {
+            Some("create") => {
+                let language = match parts.next() {
+                    None | Some("en") => ChainLanguage::English,
+                    Some("vi") => ChainLanguage::Vietnamese,
+                    Some(_) => {
+                        return Some(Reply::private("Usage: `g mg bomb create [en|vi]`."));
+                    }
+                };
+                graphite_services::bomb_party_create_v1(pool, guild, channel, user, language).await
+            }
+            Some("join") => graphite_services::bomb_party_join_v1(pool, channel, user).await,
+            Some("start") => graphite_services::bomb_party_start_v1(pool, channel, user).await,
+            Some("leave") => graphite_services::bomb_party_leave_v1(pool, channel, user).await,
+            _ => {
+                return Some(Reply::private(
+                    "Bomb Party (2-8 players): `g mg bomb create [en|vi]`, `join`, `start` (owner), `leave` (forfeits during a game). On your turn just type a word containing the prompt.",
+                ));
+            }
+        };
+        Some(match result {
+            Ok(events) => {
+                let text: Vec<String> = events.iter().filter_map(render_bomb).collect();
+                Reply::public(text.join(
+                    "
+",
+                ))
+            }
+            Err(error) => Reply::private(bomb_error_text(&error)),
+        })
+    }
+
+    /// Whether the message was a Bomb Party move for an active match in its channel.
+    async fn bomb_message(&self, ctx: &Context, message: &Message) -> bool {
+        let channel = message.channel_id.get();
+        if message.guild_id.is_none() || !graphite_services::bomb_party_channel_active(channel) {
+            return false;
+        }
+        if !self.chains.allow(message.author.id.get()) {
+            return true;
+        }
+        let result = graphite_services::bomb_party_submit_v1(
+            self.app.store.pool(),
+            channel,
+            message.author.id.get(),
+            message.id.get(),
+            &message.content,
+        )
+        .await;
+        let events = match result {
+            Ok(events) => events,
+            Err(error) => {
+                warn!(%error, "bomb party move failed");
+                return true;
+            }
+        };
+        for event in &events {
+            match event {
+                BombEvent::Invalid => {
+                    let _ = message.react(&ctx.http, '❌').await;
+                }
+                BombEvent::Repeated => {
+                    let _ = message.react(&ctx.http, '🔁').await;
+                }
+                other => post_bomb_event(&ctx.http, channel, other).await,
+            }
+        }
+        true
+    }
+
     /// Treats a plain channel message as a WordChain move when its channel is one.
     async fn wordchain_message(&self, ctx: &Context, message: &Message) {
         if message.guild_id.is_none() {
@@ -4336,6 +4586,7 @@ async fn main() -> Result<()> {
     let handler = Handler {
         app,
         chains: ChainCache::default(),
+        sweeper_started: std::sync::atomic::AtomicBool::new(false),
         dev_guild_id: settings.dev_guild_id,
         bot_user_id: AtomicU64::new(0),
     };

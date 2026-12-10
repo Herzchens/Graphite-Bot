@@ -9,6 +9,7 @@ pub use automation_trip::{
     MinerCollectReceiptV1, MinerTripReceiptV1, commit_automation_start_v1, commit_miner_collect_v1,
     issue_miner_challenge,
 };
+mod bomb_party;
 mod clan;
 mod clan_policy;
 mod clan_reroll;
@@ -167,6 +168,11 @@ pub use automation::{
     AutomationQuote, AutomationReceiptV1, AutomationToolReceiptV1, AutomationTrack, Machine,
     MachineView, commit_automation_fuel_request_v1, commit_automation_purchase_v1,
     commit_automation_tool_request_v1, load_machine, quote_purchase,
+};
+pub use bomb_party::{
+    BombError, BombEvent, bomb_party_channel_active, bomb_party_create_v1, bomb_party_join_v1,
+    bomb_party_leave_v1, bomb_party_load_active_v1, bomb_party_start_v1, bomb_party_submit_v1,
+    bomb_party_sweep_v1,
 };
 pub use catch_sale::{
     CATCH_SALE_OPERATION_KIND, CATCH_SALE_OPERATION_POLICY_VERSION, CatchSaleError,

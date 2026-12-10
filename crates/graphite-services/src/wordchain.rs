@@ -38,14 +38,14 @@ pub enum ChainLanguage {
 }
 
 impl ChainLanguage {
-    const fn code(self) -> &'static str {
+    pub(crate) const fn code(self) -> &'static str {
         match self {
             Self::English => "EN",
             Self::Vietnamese => "VI",
         }
     }
 
-    fn from_code(code: &str) -> Option<Self> {
+    pub(crate) fn from_code(code: &str) -> Option<Self> {
         match code {
             "EN" => Some(Self::English),
             "VI" => Some(Self::Vietnamese),
@@ -54,7 +54,7 @@ impl ChainLanguage {
     }
 
     /// The normalized move in `text`, or `None` when the message is just chat.
-    fn attempt(self, text: &str) -> Option<String> {
+    pub(crate) fn attempt(self, text: &str) -> Option<String> {
         let text: String = text.trim().nfc().collect::<String>().to_lowercase();
         match self {
             Self::English => (text.len() >= 2
@@ -71,7 +71,7 @@ impl ChainLanguage {
         }
     }
 
-    fn valid(self, word: &str) -> bool {
+    pub(crate) fn valid(self, word: &str) -> bool {
         match self {
             Self::English => is_english_word(word),
             Self::Vietnamese => is_vietnamese_pair(word),
