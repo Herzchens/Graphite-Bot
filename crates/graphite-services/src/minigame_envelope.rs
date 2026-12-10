@@ -220,7 +220,9 @@ pub(crate) async fn solo_game_live(
          OR EXISTS(SELECT 1 FROM minigame_hangman_runs \
          WHERE player_id = $1 AND expires_at > clock_timestamp()) \
          OR EXISTS(SELECT 1 FROM minigame_typing_runs \
-         WHERE player_id = $1 AND deadline > clock_timestamp())",
+         WHERE player_id = $1 AND deadline > clock_timestamp()) \
+         OR EXISTS(SELECT 1 FROM minigame_trivia_runs \
+         WHERE player_id = $1 AND active AND deadline > clock_timestamp())",
     )
     .bind(player_id)
     .fetch_one(&mut **tx)

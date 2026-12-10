@@ -2173,6 +2173,15 @@ impl App {
                 .map(|receipt| render_wordle(&receipt, "g mg daily <word>"))
                 .map_err(|error| format!("Daily Wordle: {error}"))
             }
+            MinigameRequest::Trivia(input) => graphite_services::commit_trivia_request_v1(
+                tx,
+                discord_user_id,
+                &external_request_key,
+                input,
+            )
+            .await
+            .map(|receipt| render_trivia(&receipt))
+            .map_err(|error| format!("Trivia: {error}")),
             MinigameRequest::Hangman(input) => graphite_services::commit_hangman_request_v1(
                 tx,
                 discord_user_id,
@@ -3323,7 +3332,7 @@ fn quest_objective(template: &str) -> &str {
     }
 }
 
-const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room). No AI, solver or macro in rewarded games.";
+const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Trivia practice (no rewards): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20]`, then `g mg answer <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room). No AI, solver or macro in rewarded games.";
 
 #[derive(Clone, Debug)]
 enum MinigameRequest {
@@ -3333,6 +3342,7 @@ enum MinigameRequest {
     DailyWordle(graphite_services::WordleInput),
     DailyHangman(graphite_services::HangmanInput),
     Typing(graphite_services::TypingInput),
+    Trivia(graphite_services::TriviaInput),
 }
 
 fn parse_minigame(args: &str) -> Option<MinigameRequest> {
@@ -3367,6 +3377,36 @@ fn parse_minigame(args: &str) -> Option<MinigameRequest> {
         if rest.is_empty() || rest.starts_with(' ') {
             return Some(MinigameRequest::Typing(TypingInput::Start(language, class)));
         }
+    }
+    if let Some(rest) = text.strip_prefix("trivia") {
+        use graphite_services::{TriviaDifficulty, TriviaInput, TriviaLanguage};
+        let mut language = TriviaLanguage::English;
+        let mut difficulty = TriviaDifficulty::Normal;
+        let mut questions = 5_u8;
+        if !rest.is_empty() && !rest.starts_with(' ') {
+            return None;
+        }
+        for token in rest.split_whitespace() {
+            match token {
+                "en" => language = TriviaLanguage::English,
+                "vi" => language = TriviaLanguage::Vietnamese,
+                "easy" => difficulty = TriviaDifficulty::Easy,
+                "normal" => difficulty = TriviaDifficulty::Normal,
+                "hard" => difficulty = TriviaDifficulty::Hard,
+                "expert" => difficulty = TriviaDifficulty::Expert,
+                count => questions = count.parse().ok()?,
+            }
+        }
+        return Some(MinigameRequest::Trivia(TriviaInput::Start {
+            language,
+            difficulty,
+            questions,
+        }));
+    }
+    if let Some(answer) = args.trim().strip_prefix("answer ") {
+        return Some(MinigameRequest::Trivia(
+            graphite_services::TriviaInput::Answer(answer.to_owned()),
+        ));
     }
     if let Some(copy) = args.trim().strip_prefix("type ") {
         return Some(MinigameRequest::Typing(
@@ -3465,6 +3505,33 @@ fn render_typing(receipt: &graphite_services::TypingReceiptV1) -> String {
         TypingStatus::Failed => "That did not match exactly; the run is over.".to_owned(),
         TypingStatus::Expired => "Too slow; the run expired.".to_owned(),
     }
+}
+
+fn render_trivia(receipt: &graphite_services::TriviaReceiptV1) -> String {
+    use graphite_services::TriviaStatus;
+    let mut lines = Vec::new();
+    if let Some(previous) = &receipt.previous {
+        lines.push(if previous.correct {
+            format!("Correct: {}.", previous.answer)
+        } else {
+            format!("Not quite. The answer was: {}.", previous.answer)
+        });
+    }
+    match (receipt.status, &receipt.question) {
+        (TriviaStatus::Asked, Some(question)) => lines.push(format!(
+            "Trivia {}/{} ({}, {} s): {}\nAnswer with `g mg answer <text>`.",
+            question.number, receipt.total, question.difficulty, question.seconds, question.prompt
+        )),
+        (TriviaStatus::Expired, _) => lines.push(format!(
+            "Time is up. Score {}/{}. Practice only: no rewards.",
+            receipt.correct, receipt.total
+        )),
+        _ => lines.push(format!(
+            "Trivia finished: {}/{}. Practice only: no rewards.",
+            receipt.correct, receipt.total
+        )),
+    }
+    lines.join("\n")
 }
 
 fn render_hangman(receipt: &graphite_services::HangmanReceiptV1) -> String {
