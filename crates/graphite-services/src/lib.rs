@@ -2,6 +2,7 @@ mod action_speed;
 mod advanced_forge_jobs;
 mod automation;
 mod automation_fisher;
+mod trivia_solo;
 pub mod werewolf;
 pub use automation_fisher::{FisherCollectReceiptV1, commit_fisher_collect_v1};
 mod automation_trip;
@@ -837,6 +838,10 @@ pub use trade::{
     TRADE_FEE_BP, TRADE_MAX_ITEM_KINDS, TRADE_TIMEOUT_SECONDS, TradeAction, TradeError,
     TradeReceiptV1, TradeSideView, TradeView, commit_trade_request_v1, expire_trades, load_trade,
     trade_fee_split,
+};
+pub use trivia_solo::{
+    TriviaDifficulty, TriviaError, TriviaInput, TriviaLanguage, TriviaReceiptV1, TriviaStatus,
+    commit_trivia_request_v1,
 };
 pub use two_truths::{
     TruthsEvent, TruthsOutcome, truths_create_v1, truths_join_v1, truths_leave_v1, truths_start_v1,
