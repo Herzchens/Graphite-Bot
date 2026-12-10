@@ -1581,6 +1581,15 @@ impl App {
             .await
             .map(|receipt| render_wordle(&receipt, "g mg <word>"))
             .map_err(|error| format!("Wordle: {error}")),
+            MinigameRequest::Typing(input) => graphite_services::commit_typing_request_v1(
+                tx,
+                discord_user_id,
+                &external_request_key,
+                input,
+            )
+            .await
+            .map(|receipt| render_typing(&receipt))
+            .map_err(|error| format!("Typing Race: {error}")),
             MinigameRequest::DailyHangman(input) => {
                 graphite_services::commit_daily_hangman_request_v1(
                     tx,
@@ -2745,7 +2754,7 @@ fn quest_objective(template: &str) -> &str {
     }
 }
 
-const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Bomb Party and Two Truths and a Lie (multiplayer, no rewards): `g mg bomb`, `g mg truths`. No AI, solver or macro in rewarded games.";
+const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Bomb Party and Two Truths and a Lie (multiplayer, no rewards): `g mg bomb`, `g mg truths`. No AI, solver or macro in rewarded games.";
 
 #[derive(Clone, Debug)]
 enum MinigameRequest {
@@ -2754,6 +2763,7 @@ enum MinigameRequest {
     Hangman(graphite_services::HangmanInput),
     DailyWordle(graphite_services::WordleInput),
     DailyHangman(graphite_services::HangmanInput),
+    Typing(graphite_services::TypingInput),
 }
 
 fn parse_minigame(args: &str) -> Option<MinigameRequest> {
@@ -2770,6 +2780,29 @@ fn parse_minigame(args: &str) -> Option<MinigameRequest> {
         return Some(MinigameRequest::Hangman(HangmanInput::Answer(
             answer.trim().to_owned(),
         )));
+    }
+    if let Some(rest) = text.strip_prefix("typing") {
+        use graphite_services::{TypingClass, TypingInput, TypingLanguage};
+        let mut language = TypingLanguage::English;
+        let mut class = TypingClass::Standard;
+        for token in rest.split_whitespace() {
+            match token {
+                "en" => language = TypingLanguage::English,
+                "vi" => language = TypingLanguage::Vietnamese,
+                "sprint" => class = TypingClass::Sprint,
+                "standard" => class = TypingClass::Standard,
+                "endurance" => class = TypingClass::Endurance,
+                _ => return None,
+            }
+        }
+        if rest.is_empty() || rest.starts_with(' ') {
+            return Some(MinigameRequest::Typing(TypingInput::Start(language, class)));
+        }
+    }
+    if let Some(copy) = args.trim().strip_prefix("type ") {
+        return Some(MinigameRequest::Typing(
+            graphite_services::TypingInput::Submit(copy.to_owned()),
+        ));
     }
     if text == "daily hangman" {
         return Some(MinigameRequest::DailyHangman(HangmanInput::Start(
@@ -2844,6 +2877,25 @@ fn render_wordle(receipt: &graphite_services::WordleReceiptV1, hint: &str) -> St
         WordleStatus::Expired => format!("That board expired; the word was `{secret}`."),
     });
     lines.join("\n")
+}
+
+fn render_typing(receipt: &graphite_services::TypingReceiptV1) -> String {
+    use graphite_services::TypingStatus;
+    match receipt.status {
+        TypingStatus::Active => format!(
+            "Type this exactly within {} s with `g mg type <text>` (copy-paste will not work):\n> {}",
+            receipt.seconds,
+            receipt.prompt.as_deref().unwrap_or_default()
+        ),
+        TypingStatus::Solved => receipt.reward.map_or_else(String::new, |reward| {
+            format!(
+                "Perfect! {} Money, {} Activity EXP, {} Account XP.",
+                reward.money, reward.activity_xp, reward.account_xp
+            )
+        }),
+        TypingStatus::Failed => "That did not match exactly; the run is over.".to_owned(),
+        TypingStatus::Expired => "Too slow; the run expired.".to_owned(),
+    }
 }
 
 fn render_hangman(receipt: &graphite_services::HangmanReceiptV1) -> String {
