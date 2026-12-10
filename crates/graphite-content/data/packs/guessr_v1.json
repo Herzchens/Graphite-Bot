@@ -1,0 +1,5085 @@
+{
+ "items": [
+  {
+   "aliases": [],
+   "answer": "Turkey",
+   "difficulty": "EASY",
+   "entities": [
+    "Q43"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q43",
+   "lang": "en",
+   "prompt": "🇹🇷",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "France",
+   "difficulty": "EASY",
+   "entities": [
+    "Q142"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q142",
+   "lang": "en",
+   "prompt": "🇫🇷",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "United States",
+   "difficulty": "EASY",
+   "entities": [
+    "Q30"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q30",
+   "lang": "en",
+   "prompt": "🇺🇸",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Russia",
+   "difficulty": "EASY",
+   "entities": [
+    "Q159"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q159",
+   "lang": "en",
+   "prompt": "🇷🇺",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Japan",
+   "difficulty": "EASY",
+   "entities": [
+    "Q17"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q17",
+   "lang": "en",
+   "prompt": "🇯🇵",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Italy",
+   "difficulty": "EASY",
+   "entities": [
+    "Q38"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q38",
+   "lang": "en",
+   "prompt": "🇮🇹",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Germany",
+   "difficulty": "EASY",
+   "entities": [
+    "Q183"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q183",
+   "lang": "en",
+   "prompt": "🇩🇪",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "India",
+   "difficulty": "EASY",
+   "entities": [
+    "Q668"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q668",
+   "lang": "en",
+   "prompt": "🇮🇳",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Finland",
+   "difficulty": "EASY",
+   "entities": [
+    "Q33"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q33",
+   "lang": "en",
+   "prompt": "🇫🇮",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "People's Republic of China",
+   "difficulty": "EASY",
+   "entities": [
+    "Q148"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q148",
+   "lang": "en",
+   "prompt": "🇨🇳",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Mexico",
+   "difficulty": "EASY",
+   "entities": [
+    "Q96"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q96",
+   "lang": "en",
+   "prompt": "🇲🇽",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Australia",
+   "difficulty": "EASY",
+   "entities": [
+    "Q408"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q408",
+   "lang": "en",
+   "prompt": "🇦🇺",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Canada",
+   "difficulty": "EASY",
+   "entities": [
+    "Q16"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q16",
+   "lang": "en",
+   "prompt": "🇨🇦",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "United Kingdom",
+   "difficulty": "EASY",
+   "entities": [
+    "Q145"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q145",
+   "lang": "en",
+   "prompt": "🇬🇧",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Spain",
+   "difficulty": "EASY",
+   "entities": [
+    "Q29"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q29",
+   "lang": "en",
+   "prompt": "🇪🇸",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Norway",
+   "difficulty": "EASY",
+   "entities": [
+    "Q20"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q20",
+   "lang": "en",
+   "prompt": "🇳🇴",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Egypt",
+   "difficulty": "EASY",
+   "entities": [
+    "Q79"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q79",
+   "lang": "en",
+   "prompt": "🇪🇬",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Poland",
+   "difficulty": "EASY",
+   "entities": [
+    "Q36"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q36",
+   "lang": "en",
+   "prompt": "🇵🇱",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Ukraine",
+   "difficulty": "EASY",
+   "entities": [
+    "Q212"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q212",
+   "lang": "en",
+   "prompt": "🇺🇦",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Brazil",
+   "difficulty": "EASY",
+   "entities": [
+    "Q155"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q155",
+   "lang": "en",
+   "prompt": "🇧🇷",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Albania",
+   "difficulty": "EASY",
+   "entities": [
+    "Q222"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q222",
+   "lang": "en",
+   "prompt": "🇦🇱",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Switzerland",
+   "difficulty": "EASY",
+   "entities": [
+    "Q39"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q39",
+   "lang": "en",
+   "prompt": "🇨🇭",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Belgium",
+   "difficulty": "EASY",
+   "entities": [
+    "Q31"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q31",
+   "lang": "en",
+   "prompt": "🇧🇪",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Chile",
+   "difficulty": "EASY",
+   "entities": [
+    "Q298"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q298",
+   "lang": "en",
+   "prompt": "🇨🇱",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Israel",
+   "difficulty": "EASY",
+   "entities": [
+    "Q801"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q801",
+   "lang": "en",
+   "prompt": "🇮🇱",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Greece",
+   "difficulty": "EASY",
+   "entities": [
+    "Q41"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q41",
+   "lang": "en",
+   "prompt": "🇬🇷",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Iran",
+   "difficulty": "EASY",
+   "entities": [
+    "Q794"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q794",
+   "lang": "en",
+   "prompt": "🇮🇷",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Algeria",
+   "difficulty": "EASY",
+   "entities": [
+    "Q262"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q262",
+   "lang": "en",
+   "prompt": "🇩🇿",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Portugal",
+   "difficulty": "EASY",
+   "entities": [
+    "Q45"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q45",
+   "lang": "en",
+   "prompt": "🇵🇹",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Austria",
+   "difficulty": "EASY",
+   "entities": [
+    "Q40"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q40",
+   "lang": "en",
+   "prompt": "🇦🇹",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Argentina",
+   "difficulty": "EASY",
+   "entities": [
+    "Q414"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q414",
+   "lang": "en",
+   "prompt": "🇦🇷",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Sweden",
+   "difficulty": "EASY",
+   "entities": [
+    "Q34"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q34",
+   "lang": "en",
+   "prompt": "🇸🇪",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Vietnam",
+   "difficulty": "EASY",
+   "entities": [
+    "Q881"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q881",
+   "lang": "en",
+   "prompt": "🇻🇳",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "South Africa",
+   "difficulty": "EASY",
+   "entities": [
+    "Q258"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q258",
+   "lang": "en",
+   "prompt": "🇿🇦",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Colombia",
+   "difficulty": "EASY",
+   "entities": [
+    "Q739"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q739",
+   "lang": "en",
+   "prompt": "🇨🇴",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Indonesia",
+   "difficulty": "EASY",
+   "entities": [
+    "Q252"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q252",
+   "lang": "en",
+   "prompt": "🇮🇩",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Azerbaijan",
+   "difficulty": "EASY",
+   "entities": [
+    "Q227"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q227",
+   "lang": "en",
+   "prompt": "🇦🇿",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Afghanistan",
+   "difficulty": "EASY",
+   "entities": [
+    "Q889"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q889",
+   "lang": "en",
+   "prompt": "🇦🇫",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Bulgaria",
+   "difficulty": "EASY",
+   "entities": [
+    "Q219"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q219",
+   "lang": "en",
+   "prompt": "🇧🇬",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Belarus",
+   "difficulty": "EASY",
+   "entities": [
+    "Q184"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q184",
+   "lang": "en",
+   "prompt": "🇧🇾",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Hungary",
+   "difficulty": "EASY",
+   "entities": [
+    "Q28"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q28",
+   "lang": "en",
+   "prompt": "🇭🇺",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Pakistan",
+   "difficulty": "EASY",
+   "entities": [
+    "Q843"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q843",
+   "lang": "en",
+   "prompt": "🇵🇰",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Croatia",
+   "difficulty": "EASY",
+   "entities": [
+    "Q224"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q224",
+   "lang": "en",
+   "prompt": "🇭🇷",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Armenia",
+   "difficulty": "EASY",
+   "entities": [
+    "Q399"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q399",
+   "lang": "en",
+   "prompt": "🇦🇲",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Iceland",
+   "difficulty": "EASY",
+   "entities": [
+    "Q189"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q189",
+   "lang": "en",
+   "prompt": "🇮🇸",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Thailand",
+   "difficulty": "EASY",
+   "entities": [
+    "Q869"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q869",
+   "lang": "en",
+   "prompt": "🇹🇭",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "South Korea",
+   "difficulty": "EASY",
+   "entities": [
+    "Q884"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q884",
+   "lang": "en",
+   "prompt": "🇰🇷",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Czech Republic",
+   "difficulty": "EASY",
+   "entities": [
+    "Q213"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q213",
+   "lang": "en",
+   "prompt": "🇨🇿",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Estonia",
+   "difficulty": "EASY",
+   "entities": [
+    "Q191"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q191",
+   "lang": "en",
+   "prompt": "🇪🇪",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "New Zealand",
+   "difficulty": "EASY",
+   "entities": [
+    "Q664"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q664",
+   "lang": "en",
+   "prompt": "🇳🇿",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Lithuania",
+   "difficulty": "EASY",
+   "entities": [
+    "Q37"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q37",
+   "lang": "en",
+   "prompt": "🇱🇹",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Serbia",
+   "difficulty": "EASY",
+   "entities": [
+    "Q403"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q403",
+   "lang": "en",
+   "prompt": "🇷🇸",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Georgia",
+   "difficulty": "EASY",
+   "entities": [
+    "Q230"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q230",
+   "lang": "en",
+   "prompt": "🇬🇪",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Saudi Arabia",
+   "difficulty": "EASY",
+   "entities": [
+    "Q851"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q851",
+   "lang": "en",
+   "prompt": "🇸🇦",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Nigeria",
+   "difficulty": "EASY",
+   "entities": [
+    "Q1033"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q1033",
+   "lang": "en",
+   "prompt": "🇳🇬",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Kazakhstan",
+   "difficulty": "EASY",
+   "entities": [
+    "Q232"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q232",
+   "lang": "en",
+   "prompt": "🇰🇿",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Iraq",
+   "difficulty": "EASY",
+   "entities": [
+    "Q796"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q796",
+   "lang": "en",
+   "prompt": "🇮🇶",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Romania",
+   "difficulty": "EASY",
+   "entities": [
+    "Q218"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q218",
+   "lang": "en",
+   "prompt": "🇷🇴",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Bangladesh",
+   "difficulty": "EASY",
+   "entities": [
+    "Q902"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q902",
+   "lang": "en",
+   "prompt": "🇧🇩",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Ethiopia",
+   "difficulty": "EASY",
+   "entities": [
+    "Q115"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q115",
+   "lang": "en",
+   "prompt": "🇪🇹",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Venezuela",
+   "difficulty": "EASY",
+   "entities": [
+    "Q717"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q717",
+   "lang": "en",
+   "prompt": "🇻🇪",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Vatican City",
+   "difficulty": "EASY",
+   "entities": [
+    "Q237"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q237",
+   "lang": "en",
+   "prompt": "🇻🇦",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Ireland",
+   "difficulty": "EASY",
+   "entities": [
+    "Q27"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q27",
+   "lang": "en",
+   "prompt": "🇮🇪",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Malaysia",
+   "difficulty": "EASY",
+   "entities": [
+    "Q833"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q833",
+   "lang": "en",
+   "prompt": "🇲🇾",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Bosnia and Herzegovina",
+   "difficulty": "EASY",
+   "entities": [
+    "Q225"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q225",
+   "lang": "en",
+   "prompt": "🇧🇦",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Slovakia",
+   "difficulty": "EASY",
+   "entities": [
+    "Q214"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q214",
+   "lang": "en",
+   "prompt": "🇸🇰",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Kenya",
+   "difficulty": "EASY",
+   "entities": [
+    "Q114"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q114",
+   "lang": "en",
+   "prompt": "🇰🇪",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Syria",
+   "difficulty": "EASY",
+   "entities": [
+    "Q858"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q858",
+   "lang": "en",
+   "prompt": "🇸🇾",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Latvia",
+   "difficulty": "EASY",
+   "entities": [
+    "Q211"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q211",
+   "lang": "en",
+   "prompt": "🇱🇻",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Morocco",
+   "difficulty": "EASY",
+   "entities": [
+    "Q1028"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q1028",
+   "lang": "en",
+   "prompt": "🇲🇦",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Sudan",
+   "difficulty": "EASY",
+   "entities": [
+    "Q1049"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q1049",
+   "lang": "en",
+   "prompt": "🇸🇩",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Luxembourg",
+   "difficulty": "EASY",
+   "entities": [
+    "Q32"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q32",
+   "lang": "en",
+   "prompt": "🇱🇺",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Philippines",
+   "difficulty": "EASY",
+   "entities": [
+    "Q928"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q928",
+   "lang": "en",
+   "prompt": "🇵🇭",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Democratic Republic of the Congo",
+   "difficulty": "EASY",
+   "entities": [
+    "Q974"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q974",
+   "lang": "en",
+   "prompt": "🇨🇩",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Libya",
+   "difficulty": "EASY",
+   "entities": [
+    "Q1016"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q1016",
+   "lang": "en",
+   "prompt": "🇱🇾",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Andorra",
+   "difficulty": "EASY",
+   "entities": [
+    "Q228"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q228",
+   "lang": "en",
+   "prompt": "🇦🇩",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Singapore",
+   "difficulty": "EASY",
+   "entities": [
+    "Q334"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q334",
+   "lang": "en",
+   "prompt": "🇸🇬",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Peru",
+   "difficulty": "EASY",
+   "entities": [
+    "Q419"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q419",
+   "lang": "en",
+   "prompt": "🇵🇪",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Cambodia",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q424"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q424",
+   "lang": "en",
+   "prompt": "🇰🇭",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Slovenia",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q215"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q215",
+   "lang": "en",
+   "prompt": "🇸🇮",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Moldova",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q217"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q217",
+   "lang": "en",
+   "prompt": "🇲🇩",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Lebanon",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q822"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q822",
+   "lang": "en",
+   "prompt": "🇱🇧",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Tunisia",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q948"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q948",
+   "lang": "en",
+   "prompt": "🇹🇳",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "North Macedonia",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q221"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q221",
+   "lang": "en",
+   "prompt": "🇲🇰",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Cyprus",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q229"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q229",
+   "lang": "en",
+   "prompt": "🇨🇾",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Malta",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q233"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q233",
+   "lang": "en",
+   "prompt": "🇲🇹",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Somalia",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1045"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q1045",
+   "lang": "en",
+   "prompt": "🇸🇴",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Ghana",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q117"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q117",
+   "lang": "en",
+   "prompt": "🇬🇭",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Uruguay",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q77"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q77",
+   "lang": "en",
+   "prompt": "🇺🇾",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Nepal",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q837"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q837",
+   "lang": "en",
+   "prompt": "🇳🇵",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Montenegro",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q236"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q236",
+   "lang": "en",
+   "prompt": "🇲🇪",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Mongolia",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q711"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q711",
+   "lang": "en",
+   "prompt": "🇲🇳",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Monaco",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q235"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q235",
+   "lang": "en",
+   "prompt": "🇲🇨",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Madagascar",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1019"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q1019",
+   "lang": "en",
+   "prompt": "🇲🇬",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Kyrgyzstan",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q813"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q813",
+   "lang": "en",
+   "prompt": "🇰🇬",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Tanzania",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q924"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q924",
+   "lang": "en",
+   "prompt": "🇹🇿",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "United Arab Emirates",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q878"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q878",
+   "lang": "en",
+   "prompt": "🇦🇪",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Zimbabwe",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q954"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q954",
+   "lang": "en",
+   "prompt": "🇿🇼",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Chad",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q657"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q657",
+   "lang": "en",
+   "prompt": "🇹🇩",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Yemen",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q805"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q805",
+   "lang": "en",
+   "prompt": "🇾🇪",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Laos",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q819"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q819",
+   "lang": "en",
+   "prompt": "🇱🇦",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Myanmar",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q836"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q836",
+   "lang": "en",
+   "prompt": "🇲🇲",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Namibia",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1030"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q1030",
+   "lang": "en",
+   "prompt": "🇳🇦",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Ecuador",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q736"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q736",
+   "lang": "en",
+   "prompt": "🇪🇨",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Taiwan",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q865"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q865",
+   "lang": "en",
+   "prompt": "🇹🇼",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Liechtenstein",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q347"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q347",
+   "lang": "en",
+   "prompt": "🇱🇮",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Jordan",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q810"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q810",
+   "lang": "en",
+   "prompt": "🇯🇴",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Botswana",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q963"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q963",
+   "lang": "en",
+   "prompt": "🇧🇼",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Ivory Coast",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1008"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q1008",
+   "lang": "en",
+   "prompt": "🇨🇮",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Cameroon",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1009"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q1009",
+   "lang": "en",
+   "prompt": "🇨🇲",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "San Marino",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q238"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q238",
+   "lang": "en",
+   "prompt": "🇸🇲",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "North Korea",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q423"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q423",
+   "lang": "en",
+   "prompt": "🇰🇵",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Bolivia",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q750"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q750",
+   "lang": "en",
+   "prompt": "🇧🇴",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Uganda",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1036"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q1036",
+   "lang": "en",
+   "prompt": "🇺🇬",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Cuba",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q241"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q241",
+   "lang": "en",
+   "prompt": "🇨🇺",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Paraguay",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q733"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q733",
+   "lang": "en",
+   "prompt": "🇵🇾",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Mali",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q912"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q912",
+   "lang": "en",
+   "prompt": "🇲🇱",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Sri Lanka",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q854"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q854",
+   "lang": "en",
+   "prompt": "🇱🇰",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Uzbekistan",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q265"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q265",
+   "lang": "en",
+   "prompt": "🇺🇿",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Senegal",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1041"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q1041",
+   "lang": "en",
+   "prompt": "🇸🇳",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Zambia",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q953"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q953",
+   "lang": "en",
+   "prompt": "🇿🇲",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Burkina Faso",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q965"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q965",
+   "lang": "en",
+   "prompt": "🇧🇫",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Eritrea",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q986"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q986",
+   "lang": "en",
+   "prompt": "🇪🇷",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Tajikistan",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q863"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q863",
+   "lang": "en",
+   "prompt": "🇹🇯",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Benin",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q962"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q962",
+   "lang": "en",
+   "prompt": "🇧🇯",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Mauritania",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1025"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q1025",
+   "lang": "en",
+   "prompt": "🇲🇷",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Bahrain",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q398"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q398",
+   "lang": "en",
+   "prompt": "🇧🇭",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Kuwait",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q817"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q817",
+   "lang": "en",
+   "prompt": "🇰🇼",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Bhutan",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q917"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q917",
+   "lang": "en",
+   "prompt": "🇧🇹",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Rwanda",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1037"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q1037",
+   "lang": "en",
+   "prompt": "🇷🇼",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Panama",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q804"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q804",
+   "lang": "en",
+   "prompt": "🇵🇦",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Burundi",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q967"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q967",
+   "lang": "en",
+   "prompt": "🇧🇮",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Mozambique",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1029"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q1029",
+   "lang": "en",
+   "prompt": "🇲🇿",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Costa Rica",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q800"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q800",
+   "lang": "en",
+   "prompt": "🇨🇷",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Niger",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1032"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q1032",
+   "lang": "en",
+   "prompt": "🇳🇪",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Central African Republic",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q929"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q929",
+   "lang": "en",
+   "prompt": "🇨🇫",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Togo",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q945"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q945",
+   "lang": "en",
+   "prompt": "🇹🇬",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "The Gambia",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1005"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q1005",
+   "lang": "en",
+   "prompt": "🇬🇲",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Guinea",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1006"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q1006",
+   "lang": "en",
+   "prompt": "🇬🇳",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Guinea-Bissau",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1007"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q1007",
+   "lang": "en",
+   "prompt": "🇬🇼",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Honduras",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q783"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q783",
+   "lang": "en",
+   "prompt": "🇭🇳",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Republic of the Congo",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q971"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q971",
+   "lang": "en",
+   "prompt": "🇨🇬",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Djibouti",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q977"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q977",
+   "lang": "en",
+   "prompt": "🇩🇯",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Turkmenistan",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q874"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q874",
+   "lang": "en",
+   "prompt": "🇹🇲",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Malawi",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1020"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q1020",
+   "lang": "en",
+   "prompt": "🇲🇼",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Oman",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q842"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q842",
+   "lang": "en",
+   "prompt": "🇴🇲",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Brunei",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q921"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q921",
+   "lang": "en",
+   "prompt": "🇧🇳",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Gabon",
+   "difficulty": "HARD",
+   "entities": [
+    "Q1000"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q1000",
+   "lang": "en",
+   "prompt": "🇬🇦",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Sierra Leone",
+   "difficulty": "HARD",
+   "entities": [
+    "Q1044"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q1044",
+   "lang": "en",
+   "prompt": "🇸🇱",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Haiti",
+   "difficulty": "HARD",
+   "entities": [
+    "Q790"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q790",
+   "lang": "en",
+   "prompt": "🇭🇹",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Cape Verde",
+   "difficulty": "HARD",
+   "entities": [
+    "Q1011"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q1011",
+   "lang": "en",
+   "prompt": "🇨🇻",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Timor-Leste",
+   "difficulty": "HARD",
+   "entities": [
+    "Q574"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q574",
+   "lang": "en",
+   "prompt": "🇹🇱",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Liberia",
+   "difficulty": "HARD",
+   "entities": [
+    "Q1014"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q1014",
+   "lang": "en",
+   "prompt": "🇱🇷",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Qatar",
+   "difficulty": "HARD",
+   "entities": [
+    "Q846"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q846",
+   "lang": "en",
+   "prompt": "🇶🇦",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Maldives",
+   "difficulty": "HARD",
+   "entities": [
+    "Q826"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q826",
+   "lang": "en",
+   "prompt": "🇲🇻",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Papua New Guinea",
+   "difficulty": "HARD",
+   "entities": [
+    "Q691"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q691",
+   "lang": "en",
+   "prompt": "🇵🇬",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "El Salvador",
+   "difficulty": "HARD",
+   "entities": [
+    "Q792"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q792",
+   "lang": "en",
+   "prompt": "🇸🇻",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Suriname",
+   "difficulty": "HARD",
+   "entities": [
+    "Q730"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q730",
+   "lang": "en",
+   "prompt": "🇸🇷",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Eswatini",
+   "difficulty": "HARD",
+   "entities": [
+    "Q1050"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q1050",
+   "lang": "en",
+   "prompt": "🇸🇿",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Guyana",
+   "difficulty": "HARD",
+   "entities": [
+    "Q734"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q734",
+   "lang": "en",
+   "prompt": "🇬🇾",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Mauritius",
+   "difficulty": "HARD",
+   "entities": [
+    "Q1027"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q1027",
+   "lang": "en",
+   "prompt": "🇲🇺",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Kosovo",
+   "difficulty": "HARD",
+   "entities": [
+    "Q1246"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q1246",
+   "lang": "en",
+   "prompt": "🇽🇰",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Equatorial Guinea",
+   "difficulty": "HARD",
+   "entities": [
+    "Q983"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q983",
+   "lang": "en",
+   "prompt": "🇬🇶",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Nicaragua",
+   "difficulty": "HARD",
+   "entities": [
+    "Q811"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q811",
+   "lang": "en",
+   "prompt": "🇳🇮",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Comoros",
+   "difficulty": "HARD",
+   "entities": [
+    "Q970"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q970",
+   "lang": "en",
+   "prompt": "🇰🇲",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Lesotho",
+   "difficulty": "HARD",
+   "entities": [
+    "Q1013"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q1013",
+   "lang": "en",
+   "prompt": "🇱🇸",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Jamaica",
+   "difficulty": "HARD",
+   "entities": [
+    "Q766"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q766",
+   "lang": "en",
+   "prompt": "🇯🇲",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Guatemala",
+   "difficulty": "HARD",
+   "entities": [
+    "Q774"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q774",
+   "lang": "en",
+   "prompt": "🇬🇹",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "South Sudan",
+   "difficulty": "HARD",
+   "entities": [
+    "Q958"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q958",
+   "lang": "en",
+   "prompt": "🇸🇸",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Belize",
+   "difficulty": "HARD",
+   "entities": [
+    "Q242"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q242",
+   "lang": "en",
+   "prompt": "🇧🇿",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Fiji",
+   "difficulty": "HARD",
+   "entities": [
+    "Q712"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q712",
+   "lang": "en",
+   "prompt": "🇫🇯",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Dominican Republic",
+   "difficulty": "HARD",
+   "entities": [
+    "Q786"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q786",
+   "lang": "en",
+   "prompt": "🇩🇴",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "The Bahamas",
+   "difficulty": "HARD",
+   "entities": [
+    "Q778"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q778",
+   "lang": "en",
+   "prompt": "🇧🇸",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Seychelles",
+   "difficulty": "HARD",
+   "entities": [
+    "Q1042"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q1042",
+   "lang": "en",
+   "prompt": "🇸🇨",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Barbados",
+   "difficulty": "HARD",
+   "entities": [
+    "Q244"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q244",
+   "lang": "en",
+   "prompt": "🇧🇧",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "São Tomé and Príncipe",
+   "difficulty": "HARD",
+   "entities": [
+    "Q1039"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q1039",
+   "lang": "en",
+   "prompt": "🇸🇹",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Dominica",
+   "difficulty": "HARD",
+   "entities": [
+    "Q784"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q784",
+   "lang": "en",
+   "prompt": "🇩🇲",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Vanuatu",
+   "difficulty": "HARD",
+   "entities": [
+    "Q686"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q686",
+   "lang": "en",
+   "prompt": "🇻🇺",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Nauru",
+   "difficulty": "HARD",
+   "entities": [
+    "Q697"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q697",
+   "lang": "en",
+   "prompt": "🇳🇷",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Antigua and Barbuda",
+   "difficulty": "HARD",
+   "entities": [
+    "Q781"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q781",
+   "lang": "en",
+   "prompt": "🇦🇬",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Samoa",
+   "difficulty": "HARD",
+   "entities": [
+    "Q683"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q683",
+   "lang": "en",
+   "prompt": "🇼🇸",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Tonga",
+   "difficulty": "HARD",
+   "entities": [
+    "Q678"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q678",
+   "lang": "en",
+   "prompt": "🇹🇴",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Palau",
+   "difficulty": "HARD",
+   "entities": [
+    "Q695"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q695",
+   "lang": "en",
+   "prompt": "🇵🇼",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Tuvalu",
+   "difficulty": "HARD",
+   "entities": [
+    "Q672"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q672",
+   "lang": "en",
+   "prompt": "🇹🇻",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Grenada",
+   "difficulty": "HARD",
+   "entities": [
+    "Q769"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q769",
+   "lang": "en",
+   "prompt": "🇬🇩",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Kiribati",
+   "difficulty": "HARD",
+   "entities": [
+    "Q710"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q710",
+   "lang": "en",
+   "prompt": "🇰🇮",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Trinidad and Tobago",
+   "difficulty": "EXPERT",
+   "entities": [
+    "Q754"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q754",
+   "lang": "en",
+   "prompt": "🇹🇹",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Solomon Islands",
+   "difficulty": "EXPERT",
+   "entities": [
+    "Q685"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q685",
+   "lang": "en",
+   "prompt": "🇸🇧",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Saint Kitts and Nevis",
+   "difficulty": "EXPERT",
+   "entities": [
+    "Q763"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q763",
+   "lang": "en",
+   "prompt": "🇰🇳",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Marshall Islands",
+   "difficulty": "EXPERT",
+   "entities": [
+    "Q709"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q709",
+   "lang": "en",
+   "prompt": "🇲🇭",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Saint Vincent and the Grenadines",
+   "difficulty": "EXPERT",
+   "entities": [
+    "Q757"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q757",
+   "lang": "en",
+   "prompt": "🇻🇨",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Saint Lucia",
+   "difficulty": "EXPERT",
+   "entities": [
+    "Q760"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q760",
+   "lang": "en",
+   "prompt": "🇱🇨",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Palestine",
+   "difficulty": "EXPERT",
+   "entities": [
+    "Q219060"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q219060",
+   "lang": "en",
+   "prompt": "🇵🇸",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Federated States of Micronesia",
+   "difficulty": "EXPERT",
+   "entities": [
+    "Q702"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q702",
+   "lang": "en",
+   "prompt": "🇫🇲",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Kingdom of the Netherlands",
+   "difficulty": "EXPERT",
+   "entities": [
+    "Q29999"
+   ],
+   "family": "FLAG",
+   "id": "flag-en-Q29999",
+   "lang": "en",
+   "prompt": "🇳🇱",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Thổ Nhĩ Kỳ",
+   "difficulty": "EASY",
+   "entities": [
+    "Q43"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q43",
+   "lang": "vi",
+   "prompt": "🇹🇷",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Pháp",
+   "difficulty": "EASY",
+   "entities": [
+    "Q142"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q142",
+   "lang": "vi",
+   "prompt": "🇫🇷",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Hoa Kỳ",
+   "difficulty": "EASY",
+   "entities": [
+    "Q30"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q30",
+   "lang": "vi",
+   "prompt": "🇺🇸",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Nga",
+   "difficulty": "EASY",
+   "entities": [
+    "Q159"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q159",
+   "lang": "vi",
+   "prompt": "🇷🇺",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Nhật Bản",
+   "difficulty": "EASY",
+   "entities": [
+    "Q17"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q17",
+   "lang": "vi",
+   "prompt": "🇯🇵",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Ý",
+   "difficulty": "EASY",
+   "entities": [
+    "Q38"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q38",
+   "lang": "vi",
+   "prompt": "🇮🇹",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Đức",
+   "difficulty": "EASY",
+   "entities": [
+    "Q183"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q183",
+   "lang": "vi",
+   "prompt": "🇩🇪",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Ấn Độ",
+   "difficulty": "EASY",
+   "entities": [
+    "Q668"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q668",
+   "lang": "vi",
+   "prompt": "🇮🇳",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Phần Lan",
+   "difficulty": "EASY",
+   "entities": [
+    "Q33"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q33",
+   "lang": "vi",
+   "prompt": "🇫🇮",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Trung Quốc",
+   "difficulty": "EASY",
+   "entities": [
+    "Q148"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q148",
+   "lang": "vi",
+   "prompt": "🇨🇳",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "México",
+   "difficulty": "EASY",
+   "entities": [
+    "Q96"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q96",
+   "lang": "vi",
+   "prompt": "🇲🇽",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Úc",
+   "difficulty": "EASY",
+   "entities": [
+    "Q408"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q408",
+   "lang": "vi",
+   "prompt": "🇦🇺",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Canada",
+   "difficulty": "EASY",
+   "entities": [
+    "Q16"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q16",
+   "lang": "vi",
+   "prompt": "🇨🇦",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Vương quốc Liên hiệp Anh và Bắc Ireland",
+   "difficulty": "EASY",
+   "entities": [
+    "Q145"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q145",
+   "lang": "vi",
+   "prompt": "🇬🇧",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Tây Ban Nha",
+   "difficulty": "EASY",
+   "entities": [
+    "Q29"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q29",
+   "lang": "vi",
+   "prompt": "🇪🇸",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Na Uy",
+   "difficulty": "EASY",
+   "entities": [
+    "Q20"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q20",
+   "lang": "vi",
+   "prompt": "🇳🇴",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Ai Cập",
+   "difficulty": "EASY",
+   "entities": [
+    "Q79"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q79",
+   "lang": "vi",
+   "prompt": "🇪🇬",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Ba Lan",
+   "difficulty": "EASY",
+   "entities": [
+    "Q36"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q36",
+   "lang": "vi",
+   "prompt": "🇵🇱",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Ukraina",
+   "difficulty": "EASY",
+   "entities": [
+    "Q212"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q212",
+   "lang": "vi",
+   "prompt": "🇺🇦",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Brasil",
+   "difficulty": "EASY",
+   "entities": [
+    "Q155"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q155",
+   "lang": "vi",
+   "prompt": "🇧🇷",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Albania",
+   "difficulty": "EASY",
+   "entities": [
+    "Q222"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q222",
+   "lang": "vi",
+   "prompt": "🇦🇱",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Thụy Sĩ",
+   "difficulty": "EASY",
+   "entities": [
+    "Q39"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q39",
+   "lang": "vi",
+   "prompt": "🇨🇭",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Bỉ",
+   "difficulty": "EASY",
+   "entities": [
+    "Q31"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q31",
+   "lang": "vi",
+   "prompt": "🇧🇪",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Chile",
+   "difficulty": "EASY",
+   "entities": [
+    "Q298"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q298",
+   "lang": "vi",
+   "prompt": "🇨🇱",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Israel",
+   "difficulty": "EASY",
+   "entities": [
+    "Q801"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q801",
+   "lang": "vi",
+   "prompt": "🇮🇱",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Hy Lạp",
+   "difficulty": "EASY",
+   "entities": [
+    "Q41"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q41",
+   "lang": "vi",
+   "prompt": "🇬🇷",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Iran",
+   "difficulty": "EASY",
+   "entities": [
+    "Q794"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q794",
+   "lang": "vi",
+   "prompt": "🇮🇷",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Algérie",
+   "difficulty": "EASY",
+   "entities": [
+    "Q262"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q262",
+   "lang": "vi",
+   "prompt": "🇩🇿",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Bồ Đào Nha",
+   "difficulty": "EASY",
+   "entities": [
+    "Q45"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q45",
+   "lang": "vi",
+   "prompt": "🇵🇹",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Áo",
+   "difficulty": "EASY",
+   "entities": [
+    "Q40"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q40",
+   "lang": "vi",
+   "prompt": "🇦🇹",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Argentina",
+   "difficulty": "EASY",
+   "entities": [
+    "Q414"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q414",
+   "lang": "vi",
+   "prompt": "🇦🇷",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Thụy Điển",
+   "difficulty": "EASY",
+   "entities": [
+    "Q34"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q34",
+   "lang": "vi",
+   "prompt": "🇸🇪",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Việt Nam",
+   "difficulty": "EASY",
+   "entities": [
+    "Q881"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q881",
+   "lang": "vi",
+   "prompt": "🇻🇳",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Nam Phi",
+   "difficulty": "EASY",
+   "entities": [
+    "Q258"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q258",
+   "lang": "vi",
+   "prompt": "🇿🇦",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Colombia",
+   "difficulty": "EASY",
+   "entities": [
+    "Q739"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q739",
+   "lang": "vi",
+   "prompt": "🇨🇴",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Indonesia",
+   "difficulty": "EASY",
+   "entities": [
+    "Q252"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q252",
+   "lang": "vi",
+   "prompt": "🇮🇩",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Azerbaijan",
+   "difficulty": "EASY",
+   "entities": [
+    "Q227"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q227",
+   "lang": "vi",
+   "prompt": "🇦🇿",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Afghanistan",
+   "difficulty": "EASY",
+   "entities": [
+    "Q889"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q889",
+   "lang": "vi",
+   "prompt": "🇦🇫",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Bulgaria",
+   "difficulty": "EASY",
+   "entities": [
+    "Q219"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q219",
+   "lang": "vi",
+   "prompt": "🇧🇬",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Belarus",
+   "difficulty": "EASY",
+   "entities": [
+    "Q184"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q184",
+   "lang": "vi",
+   "prompt": "🇧🇾",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Hungary",
+   "difficulty": "EASY",
+   "entities": [
+    "Q28"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q28",
+   "lang": "vi",
+   "prompt": "🇭🇺",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Pakistan",
+   "difficulty": "EASY",
+   "entities": [
+    "Q843"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q843",
+   "lang": "vi",
+   "prompt": "🇵🇰",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Croatia",
+   "difficulty": "EASY",
+   "entities": [
+    "Q224"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q224",
+   "lang": "vi",
+   "prompt": "🇭🇷",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Armenia",
+   "difficulty": "EASY",
+   "entities": [
+    "Q399"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q399",
+   "lang": "vi",
+   "prompt": "🇦🇲",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Ai-xơ-len",
+   "difficulty": "EASY",
+   "entities": [
+    "Q189"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q189",
+   "lang": "vi",
+   "prompt": "🇮🇸",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Thái Lan",
+   "difficulty": "EASY",
+   "entities": [
+    "Q869"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q869",
+   "lang": "vi",
+   "prompt": "🇹🇭",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Hàn Quốc",
+   "difficulty": "EASY",
+   "entities": [
+    "Q884"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q884",
+   "lang": "vi",
+   "prompt": "🇰🇷",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Séc",
+   "difficulty": "EASY",
+   "entities": [
+    "Q213"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q213",
+   "lang": "vi",
+   "prompt": "🇨🇿",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Estonia",
+   "difficulty": "EASY",
+   "entities": [
+    "Q191"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q191",
+   "lang": "vi",
+   "prompt": "🇪🇪",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "New Zealand",
+   "difficulty": "EASY",
+   "entities": [
+    "Q664"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q664",
+   "lang": "vi",
+   "prompt": "🇳🇿",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Litva",
+   "difficulty": "EASY",
+   "entities": [
+    "Q37"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q37",
+   "lang": "vi",
+   "prompt": "🇱🇹",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Serbia",
+   "difficulty": "EASY",
+   "entities": [
+    "Q403"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q403",
+   "lang": "vi",
+   "prompt": "🇷🇸",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Gruzia",
+   "difficulty": "EASY",
+   "entities": [
+    "Q230"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q230",
+   "lang": "vi",
+   "prompt": "🇬🇪",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Ả Rập Xê Út",
+   "difficulty": "EASY",
+   "entities": [
+    "Q851"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q851",
+   "lang": "vi",
+   "prompt": "🇸🇦",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Nigeria",
+   "difficulty": "EASY",
+   "entities": [
+    "Q1033"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q1033",
+   "lang": "vi",
+   "prompt": "🇳🇬",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Kazakhstan",
+   "difficulty": "EASY",
+   "entities": [
+    "Q232"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q232",
+   "lang": "vi",
+   "prompt": "🇰🇿",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Iraq",
+   "difficulty": "EASY",
+   "entities": [
+    "Q796"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q796",
+   "lang": "vi",
+   "prompt": "🇮🇶",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "România",
+   "difficulty": "EASY",
+   "entities": [
+    "Q218"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q218",
+   "lang": "vi",
+   "prompt": "🇷🇴",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Bangladesh",
+   "difficulty": "EASY",
+   "entities": [
+    "Q902"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q902",
+   "lang": "vi",
+   "prompt": "🇧🇩",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Ethiopia",
+   "difficulty": "EASY",
+   "entities": [
+    "Q115"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q115",
+   "lang": "vi",
+   "prompt": "🇪🇹",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Venezuela",
+   "difficulty": "EASY",
+   "entities": [
+    "Q717"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q717",
+   "lang": "vi",
+   "prompt": "🇻🇪",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Thành Vatican",
+   "difficulty": "EASY",
+   "entities": [
+    "Q237"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q237",
+   "lang": "vi",
+   "prompt": "🇻🇦",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Ireland",
+   "difficulty": "EASY",
+   "entities": [
+    "Q27"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q27",
+   "lang": "vi",
+   "prompt": "🇮🇪",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Malaysia",
+   "difficulty": "EASY",
+   "entities": [
+    "Q833"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q833",
+   "lang": "vi",
+   "prompt": "🇲🇾",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Bosna và Hercegovina",
+   "difficulty": "EASY",
+   "entities": [
+    "Q225"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q225",
+   "lang": "vi",
+   "prompt": "🇧🇦",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Slovakia",
+   "difficulty": "EASY",
+   "entities": [
+    "Q214"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q214",
+   "lang": "vi",
+   "prompt": "🇸🇰",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Kenya",
+   "difficulty": "EASY",
+   "entities": [
+    "Q114"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q114",
+   "lang": "vi",
+   "prompt": "🇰🇪",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Syria",
+   "difficulty": "EASY",
+   "entities": [
+    "Q858"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q858",
+   "lang": "vi",
+   "prompt": "🇸🇾",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Latvia",
+   "difficulty": "EASY",
+   "entities": [
+    "Q211"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q211",
+   "lang": "vi",
+   "prompt": "🇱🇻",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Maroc",
+   "difficulty": "EASY",
+   "entities": [
+    "Q1028"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q1028",
+   "lang": "vi",
+   "prompt": "🇲🇦",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Sudan",
+   "difficulty": "EASY",
+   "entities": [
+    "Q1049"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q1049",
+   "lang": "vi",
+   "prompt": "🇸🇩",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Luxembourg",
+   "difficulty": "EASY",
+   "entities": [
+    "Q32"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q32",
+   "lang": "vi",
+   "prompt": "🇱🇺",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Philippines",
+   "difficulty": "EASY",
+   "entities": [
+    "Q928"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q928",
+   "lang": "vi",
+   "prompt": "🇵🇭",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Cộng hòa Dân chủ Congo",
+   "difficulty": "EASY",
+   "entities": [
+    "Q974"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q974",
+   "lang": "vi",
+   "prompt": "🇨🇩",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Libya",
+   "difficulty": "EASY",
+   "entities": [
+    "Q1016"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q1016",
+   "lang": "vi",
+   "prompt": "🇱🇾",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Andorra",
+   "difficulty": "EASY",
+   "entities": [
+    "Q228"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q228",
+   "lang": "vi",
+   "prompt": "🇦🇩",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Singapore",
+   "difficulty": "EASY",
+   "entities": [
+    "Q334"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q334",
+   "lang": "vi",
+   "prompt": "🇸🇬",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Perú",
+   "difficulty": "EASY",
+   "entities": [
+    "Q419"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q419",
+   "lang": "vi",
+   "prompt": "🇵🇪",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Campuchia",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q424"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q424",
+   "lang": "vi",
+   "prompt": "🇰🇭",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Slovenia",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q215"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q215",
+   "lang": "vi",
+   "prompt": "🇸🇮",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Moldova",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q217"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q217",
+   "lang": "vi",
+   "prompt": "🇲🇩",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Liban",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q822"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q822",
+   "lang": "vi",
+   "prompt": "🇱🇧",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Tunisia",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q948"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q948",
+   "lang": "vi",
+   "prompt": "🇹🇳",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Bắc Macedonia",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q221"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q221",
+   "lang": "vi",
+   "prompt": "🇲🇰",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Síp",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q229"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q229",
+   "lang": "vi",
+   "prompt": "🇨🇾",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Malta",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q233"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q233",
+   "lang": "vi",
+   "prompt": "🇲🇹",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Somalia",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1045"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q1045",
+   "lang": "vi",
+   "prompt": "🇸🇴",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Ghana",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q117"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q117",
+   "lang": "vi",
+   "prompt": "🇬🇭",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Uruguay",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q77"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q77",
+   "lang": "vi",
+   "prompt": "🇺🇾",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Nepal",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q837"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q837",
+   "lang": "vi",
+   "prompt": "🇳🇵",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Montenegro",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q236"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q236",
+   "lang": "vi",
+   "prompt": "🇲🇪",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Mông Cổ",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q711"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q711",
+   "lang": "vi",
+   "prompt": "🇲🇳",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Monaco",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q235"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q235",
+   "lang": "vi",
+   "prompt": "🇲🇨",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Madagascar",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1019"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q1019",
+   "lang": "vi",
+   "prompt": "🇲🇬",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Kyrgyzstan",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q813"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q813",
+   "lang": "vi",
+   "prompt": "🇰🇬",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Tanzania",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q924"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q924",
+   "lang": "vi",
+   "prompt": "🇹🇿",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "các Tiểu vương quốc Ả Rập Thống nhất",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q878"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q878",
+   "lang": "vi",
+   "prompt": "🇦🇪",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Zimbabwe",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q954"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q954",
+   "lang": "vi",
+   "prompt": "🇿🇼",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Tchad",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q657"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q657",
+   "lang": "vi",
+   "prompt": "🇹🇩",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Yemen",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q805"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q805",
+   "lang": "vi",
+   "prompt": "🇾🇪",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Lào",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q819"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q819",
+   "lang": "vi",
+   "prompt": "🇱🇦",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Myanma",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q836"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q836",
+   "lang": "vi",
+   "prompt": "🇲🇲",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Namibia",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1030"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q1030",
+   "lang": "vi",
+   "prompt": "🇳🇦",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Ecuador",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q736"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q736",
+   "lang": "vi",
+   "prompt": "🇪🇨",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Đài Loan",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q865"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q865",
+   "lang": "vi",
+   "prompt": "🇹🇼",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Liechtenstein",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q347"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q347",
+   "lang": "vi",
+   "prompt": "🇱🇮",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Jordan",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q810"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q810",
+   "lang": "vi",
+   "prompt": "🇯🇴",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Botswana",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q963"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q963",
+   "lang": "vi",
+   "prompt": "🇧🇼",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Bờ Biển Ngà",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1008"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q1008",
+   "lang": "vi",
+   "prompt": "🇨🇮",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Cameroon",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1009"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q1009",
+   "lang": "vi",
+   "prompt": "🇨🇲",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "San Marino",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q238"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q238",
+   "lang": "vi",
+   "prompt": "🇸🇲",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Cộng hòa Dân chủ Nhân dân Triều Tiên",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q423"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q423",
+   "lang": "vi",
+   "prompt": "🇰🇵",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Bolivia",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q750"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q750",
+   "lang": "vi",
+   "prompt": "🇧🇴",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Uganda",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1036"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q1036",
+   "lang": "vi",
+   "prompt": "🇺🇬",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Cuba",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q241"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q241",
+   "lang": "vi",
+   "prompt": "🇨🇺",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Paraguay",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q733"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q733",
+   "lang": "vi",
+   "prompt": "🇵🇾",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Mali",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q912"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q912",
+   "lang": "vi",
+   "prompt": "🇲🇱",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Sri Lanka",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q854"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q854",
+   "lang": "vi",
+   "prompt": "🇱🇰",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Uzbekistan",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q265"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q265",
+   "lang": "vi",
+   "prompt": "🇺🇿",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Sénégal",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1041"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q1041",
+   "lang": "vi",
+   "prompt": "🇸🇳",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Zambia",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q953"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q953",
+   "lang": "vi",
+   "prompt": "🇿🇲",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Burkina Faso",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q965"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q965",
+   "lang": "vi",
+   "prompt": "🇧🇫",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Eritrea",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q986"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q986",
+   "lang": "vi",
+   "prompt": "🇪🇷",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Tajikistan",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q863"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q863",
+   "lang": "vi",
+   "prompt": "🇹🇯",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Bénin",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q962"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q962",
+   "lang": "vi",
+   "prompt": "🇧🇯",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Mauritanie",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1025"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q1025",
+   "lang": "vi",
+   "prompt": "🇲🇷",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Bahrain",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q398"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q398",
+   "lang": "vi",
+   "prompt": "🇧🇭",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Kuwait",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q817"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q817",
+   "lang": "vi",
+   "prompt": "🇰🇼",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Bhutan",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q917"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q917",
+   "lang": "vi",
+   "prompt": "🇧🇹",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Rwanda",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1037"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q1037",
+   "lang": "vi",
+   "prompt": "🇷🇼",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Panama",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q804"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q804",
+   "lang": "vi",
+   "prompt": "🇵🇦",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Burundi",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q967"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q967",
+   "lang": "vi",
+   "prompt": "🇧🇮",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Mozambique",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1029"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q1029",
+   "lang": "vi",
+   "prompt": "🇲🇿",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Costa Rica",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q800"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q800",
+   "lang": "vi",
+   "prompt": "🇨🇷",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Niger",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1032"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q1032",
+   "lang": "vi",
+   "prompt": "🇳🇪",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Cộng hòa Trung Phi",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q929"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q929",
+   "lang": "vi",
+   "prompt": "🇨🇫",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Togo",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q945"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q945",
+   "lang": "vi",
+   "prompt": "🇹🇬",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Gambia",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1005"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q1005",
+   "lang": "vi",
+   "prompt": "🇬🇲",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Guinée",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1006"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q1006",
+   "lang": "vi",
+   "prompt": "🇬🇳",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Guiné-Bissau",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1007"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q1007",
+   "lang": "vi",
+   "prompt": "🇬🇼",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Honduras",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q783"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q783",
+   "lang": "vi",
+   "prompt": "🇭🇳",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Cộng hòa Congo",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q971"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q971",
+   "lang": "vi",
+   "prompt": "🇨🇬",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Djibouti",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q977"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q977",
+   "lang": "vi",
+   "prompt": "🇩🇯",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Turkmenistan",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q874"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q874",
+   "lang": "vi",
+   "prompt": "🇹🇲",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Malawi",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q1020"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q1020",
+   "lang": "vi",
+   "prompt": "🇲🇼",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Oman",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q842"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q842",
+   "lang": "vi",
+   "prompt": "🇴🇲",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Brunei",
+   "difficulty": "NORMAL",
+   "entities": [
+    "Q921"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q921",
+   "lang": "vi",
+   "prompt": "🇧🇳",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Gabon",
+   "difficulty": "HARD",
+   "entities": [
+    "Q1000"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q1000",
+   "lang": "vi",
+   "prompt": "🇬🇦",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Sierra Leone",
+   "difficulty": "HARD",
+   "entities": [
+    "Q1044"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q1044",
+   "lang": "vi",
+   "prompt": "🇸🇱",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Haiti",
+   "difficulty": "HARD",
+   "entities": [
+    "Q790"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q790",
+   "lang": "vi",
+   "prompt": "🇭🇹",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Cabo Verde",
+   "difficulty": "HARD",
+   "entities": [
+    "Q1011"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q1011",
+   "lang": "vi",
+   "prompt": "🇨🇻",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Đông Timor",
+   "difficulty": "HARD",
+   "entities": [
+    "Q574"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q574",
+   "lang": "vi",
+   "prompt": "🇹🇱",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Liberia",
+   "difficulty": "HARD",
+   "entities": [
+    "Q1014"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q1014",
+   "lang": "vi",
+   "prompt": "🇱🇷",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Qatar",
+   "difficulty": "HARD",
+   "entities": [
+    "Q846"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q846",
+   "lang": "vi",
+   "prompt": "🇶🇦",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Maldives",
+   "difficulty": "HARD",
+   "entities": [
+    "Q826"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q826",
+   "lang": "vi",
+   "prompt": "🇲🇻",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Papua New Guinea",
+   "difficulty": "HARD",
+   "entities": [
+    "Q691"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q691",
+   "lang": "vi",
+   "prompt": "🇵🇬",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "El Salvador",
+   "difficulty": "HARD",
+   "entities": [
+    "Q792"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q792",
+   "lang": "vi",
+   "prompt": "🇸🇻",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Suriname",
+   "difficulty": "HARD",
+   "entities": [
+    "Q730"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q730",
+   "lang": "vi",
+   "prompt": "🇸🇷",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Eswatini",
+   "difficulty": "HARD",
+   "entities": [
+    "Q1050"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q1050",
+   "lang": "vi",
+   "prompt": "🇸🇿",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Guyana",
+   "difficulty": "HARD",
+   "entities": [
+    "Q734"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q734",
+   "lang": "vi",
+   "prompt": "🇬🇾",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Mauritius",
+   "difficulty": "HARD",
+   "entities": [
+    "Q1027"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q1027",
+   "lang": "vi",
+   "prompt": "🇲🇺",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Kosovo",
+   "difficulty": "HARD",
+   "entities": [
+    "Q1246"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q1246",
+   "lang": "vi",
+   "prompt": "🇽🇰",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Guinea Xích Đạo",
+   "difficulty": "HARD",
+   "entities": [
+    "Q983"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q983",
+   "lang": "vi",
+   "prompt": "🇬🇶",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Nicaragua",
+   "difficulty": "HARD",
+   "entities": [
+    "Q811"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q811",
+   "lang": "vi",
+   "prompt": "🇳🇮",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Comoros",
+   "difficulty": "HARD",
+   "entities": [
+    "Q970"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q970",
+   "lang": "vi",
+   "prompt": "🇰🇲",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Lesotho",
+   "difficulty": "HARD",
+   "entities": [
+    "Q1013"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q1013",
+   "lang": "vi",
+   "prompt": "🇱🇸",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Jamaica",
+   "difficulty": "HARD",
+   "entities": [
+    "Q766"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q766",
+   "lang": "vi",
+   "prompt": "🇯🇲",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Guatemala",
+   "difficulty": "HARD",
+   "entities": [
+    "Q774"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q774",
+   "lang": "vi",
+   "prompt": "🇬🇹",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Nam Sudan",
+   "difficulty": "HARD",
+   "entities": [
+    "Q958"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q958",
+   "lang": "vi",
+   "prompt": "🇸🇸",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Belize",
+   "difficulty": "HARD",
+   "entities": [
+    "Q242"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q242",
+   "lang": "vi",
+   "prompt": "🇧🇿",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Fiji",
+   "difficulty": "HARD",
+   "entities": [
+    "Q712"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q712",
+   "lang": "vi",
+   "prompt": "🇫🇯",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Cộng hòa Dominica",
+   "difficulty": "HARD",
+   "entities": [
+    "Q786"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q786",
+   "lang": "vi",
+   "prompt": "🇩🇴",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Bahamas",
+   "difficulty": "HARD",
+   "entities": [
+    "Q778"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q778",
+   "lang": "vi",
+   "prompt": "🇧🇸",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Seychelles",
+   "difficulty": "HARD",
+   "entities": [
+    "Q1042"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q1042",
+   "lang": "vi",
+   "prompt": "🇸🇨",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Barbados",
+   "difficulty": "HARD",
+   "entities": [
+    "Q244"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q244",
+   "lang": "vi",
+   "prompt": "🇧🇧",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "São Tomé và Príncipe",
+   "difficulty": "HARD",
+   "entities": [
+    "Q1039"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q1039",
+   "lang": "vi",
+   "prompt": "🇸🇹",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Dominica",
+   "difficulty": "HARD",
+   "entities": [
+    "Q784"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q784",
+   "lang": "vi",
+   "prompt": "🇩🇲",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Vanuatu",
+   "difficulty": "HARD",
+   "entities": [
+    "Q686"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q686",
+   "lang": "vi",
+   "prompt": "🇻🇺",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Nauru",
+   "difficulty": "HARD",
+   "entities": [
+    "Q697"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q697",
+   "lang": "vi",
+   "prompt": "🇳🇷",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Antigua và Barbuda",
+   "difficulty": "HARD",
+   "entities": [
+    "Q781"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q781",
+   "lang": "vi",
+   "prompt": "🇦🇬",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Samoa",
+   "difficulty": "HARD",
+   "entities": [
+    "Q683"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q683",
+   "lang": "vi",
+   "prompt": "🇼🇸",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Tonga",
+   "difficulty": "HARD",
+   "entities": [
+    "Q678"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q678",
+   "lang": "vi",
+   "prompt": "🇹🇴",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Palau",
+   "difficulty": "HARD",
+   "entities": [
+    "Q695"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q695",
+   "lang": "vi",
+   "prompt": "🇵🇼",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Tuvalu",
+   "difficulty": "HARD",
+   "entities": [
+    "Q672"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q672",
+   "lang": "vi",
+   "prompt": "🇹🇻",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Grenada",
+   "difficulty": "HARD",
+   "entities": [
+    "Q769"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q769",
+   "lang": "vi",
+   "prompt": "🇬🇩",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Kiribati",
+   "difficulty": "HARD",
+   "entities": [
+    "Q710"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q710",
+   "lang": "vi",
+   "prompt": "🇰🇮",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Trinidad và Tobago",
+   "difficulty": "EXPERT",
+   "entities": [
+    "Q754"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q754",
+   "lang": "vi",
+   "prompt": "🇹🇹",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Quần đảo Solomon",
+   "difficulty": "EXPERT",
+   "entities": [
+    "Q685"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q685",
+   "lang": "vi",
+   "prompt": "🇸🇧",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Saint Kitts và Nevis",
+   "difficulty": "EXPERT",
+   "entities": [
+    "Q763"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q763",
+   "lang": "vi",
+   "prompt": "🇰🇳",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Quần đảo Marshall",
+   "difficulty": "EXPERT",
+   "entities": [
+    "Q709"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q709",
+   "lang": "vi",
+   "prompt": "🇲🇭",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Saint Vincent và Grenadines",
+   "difficulty": "EXPERT",
+   "entities": [
+    "Q757"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q757",
+   "lang": "vi",
+   "prompt": "🇻🇨",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Saint Lucia",
+   "difficulty": "EXPERT",
+   "entities": [
+    "Q760"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q760",
+   "lang": "vi",
+   "prompt": "🇱🇨",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Nhà nước Palestine",
+   "difficulty": "EXPERT",
+   "entities": [
+    "Q219060"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q219060",
+   "lang": "vi",
+   "prompt": "🇵🇸",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Liên bang Micronesia",
+   "difficulty": "EXPERT",
+   "entities": [
+    "Q702"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q702",
+   "lang": "vi",
+   "prompt": "🇫🇲",
+   "source": "wikidata"
+  },
+  {
+   "aliases": [],
+   "answer": "Vương quốc Hà Lan",
+   "difficulty": "EXPERT",
+   "entities": [
+    "Q29999"
+   ],
+   "family": "FLAG",
+   "id": "flag-vi-Q29999",
+   "lang": "vi",
+   "prompt": "🇳🇱",
+   "source": "wikidata"
+  }
+ ],
+ "sources": [
+  {
+   "id": "wikidata",
+   "license": "CC0-1.0",
+   "name": "Wikidata",
+   "note": "Facts and labels via the public SPARQL endpoint; entity ids are kept per item.",
+   "retrieved": "2026-12-10",
+   "url": "https://www.wikidata.org/"
+  }
+ ],
+ "version": 1
+}

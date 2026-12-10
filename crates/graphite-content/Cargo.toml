@@ -10,6 +10,7 @@ repository.workspace = true
 graphite-store = { path = "../graphite-store" }
 serde.workspace = true
 serde_json.workspace = true
+unicode-normalization.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
 

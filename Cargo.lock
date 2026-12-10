@@ -627,6 +627,7 @@ dependencies = [
  "sqlx",
  "thiserror",
  "tokio",
+ "unicode-normalization",
 ]
 
 [[package]]
