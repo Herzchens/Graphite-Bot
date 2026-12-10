@@ -21,6 +21,7 @@ mod combat_rewards;
 mod content_report;
 mod daily_hangman;
 mod daily_wordle;
+mod detectors;
 mod enchant_apply;
 mod enchant_apply_resolver;
 mod enchant_appraisal;
@@ -137,6 +138,7 @@ mod two_truths;
 mod typing_race;
 mod typing_race_room;
 mod typing_relay;
+mod verification;
 mod wordchain;
 mod wordle_room;
 mod wordle_solo;
@@ -233,6 +235,10 @@ pub use content_report::{
 };
 pub use daily_hangman::commit_daily_hangman_request_v1;
 pub use daily_wordle::commit_daily_wordle_request_v1;
+pub use detectors::{
+    DetectorError, Signal, analyze_intervals, detector_findings_v1, detector_set_stage_v1,
+    detectors_list_v1, detectors_run_v1, parse_stage,
+};
 pub use enchant_apply::{
     EnchantApplyAction, EnchantApplyError, EnchantApplyPreview, EnchantSlotCapacity,
     EnchantSlotOccupancy, ExistingAppliedEnchant, preview_standard_finished_book_application,
@@ -871,6 +877,11 @@ pub use upgrade_outcome::{
 pub use upgrade_state_writer::{
     AppliedUpgradeLevelTransition, ResolvedUpgradeLevelTransition, UpgradeLevelStateWriterError,
     write_resolved_upgrade_level_transition_to_owned_ordinary_equipment,
+};
+pub use verification::{
+    AnswerOutcome, VerificationError, WebChallenge, verification_answer_v1,
+    verification_complete_web_v1, verification_issue_web_v1, verification_needed_v1,
+    verification_start_v1,
 };
 pub use wordchain::{
     ChainLanguage, WordChainAccepted, WordChainError, WordChainOutcome, WordChainRejection,

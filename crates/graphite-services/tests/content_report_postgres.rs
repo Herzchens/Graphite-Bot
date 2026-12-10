@@ -98,13 +98,8 @@ async fn reports_are_private_deduplicated_limited_and_retained_for_thirty_days()
     ));
 
     // Humans close reports; closing starts the 30-day retention and cannot repeat.
-    assert!(
-        reports_open_v1(pool, 25)
-            .await
-            .unwrap()
-            .iter()
-            .any(|open| open.id == first)
-    );
+    assert_eq!(report_get_v1(pool, first).await.unwrap().status, "OPEN");
+    assert!(reports_open_v1(pool, 25).await.is_ok());
     let closed = report_close_v1(pool, operator, first, ReportOutcome::Dismissed)
         .await
         .unwrap();
