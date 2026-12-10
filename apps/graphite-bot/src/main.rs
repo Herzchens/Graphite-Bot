@@ -23,8 +23,9 @@ use graphite_services::{
 };
 use graphite_services::{
     BombError, BombEvent, ChainLanguage, ManualMiningReceiptV1, MiningDepth, RaceEvent,
-    TruthsEvent, WordChainOutcome, WordChainRejection, commit_manual_mining_request_v1,
-    commit_pay_request_v1, commit_supported_manual_fishing_cast_request_v1,
+    TruthsEvent, WordChainOutcome, WordChainRejection, WordleRoomEvent,
+    commit_manual_mining_request_v1, commit_pay_request_v1,
+    commit_supported_manual_fishing_cast_request_v1,
 };
 use graphite_store::{PgStore, StoreError, TosDocument};
 use serenity::{
@@ -2754,7 +2755,7 @@ fn quest_objective(template: &str) -> &str {
     }
 }
 
-const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`. No AI, solver or macro in rewarded games.";
+const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race). No AI, solver or macro in rewarded games.";
 
 #[derive(Clone, Debug)]
 enum MinigameRequest {
@@ -3319,6 +3320,11 @@ impl EventHandler for Handler {
             {
                 warn!(%error, "failed to load active Bomb Party channels");
             }
+            if let Err(error) =
+                graphite_services::wordle_room_load_active_v1(self.app.store.pool()).await
+            {
+                warn!(%error, "failed to load active Wordle Co-op channels");
+            }
             if let Err(error) = graphite_services::race_load_active_v1(self.app.store.pool()).await
             {
                 warn!(%error, "failed to load active Typing Race channels");
@@ -3376,7 +3382,9 @@ impl EventHandler for Handler {
             return;
         }
         let Some(parsed) = parse_text_command(&message.content, bot_user_id, None) else {
-            if !self.bomb_message(&ctx, &message).await && !self.race_message(&ctx, &message).await
+            if !self.bomb_message(&ctx, &message).await
+                && !self.race_message(&ctx, &message).await
+                && !self.wordle_coop_message(&ctx, &message).await
             {
                 self.wordchain_message(&ctx, &message).await;
             }
@@ -3409,6 +3417,14 @@ async fn bomb_party_sweeper(app: Arc<App>, http: Arc<serenity::http::Http>) {
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     loop {
         ticker.tick().await;
+        match graphite_services::wordle_room_sweep_v1(app.store.pool()).await {
+            Ok(posts) => {
+                for (channel, event) in posts {
+                    post_text(&http, channel, render_wordle_room(&event)).await;
+                }
+            }
+            Err(error) => warn!(%error, "Wordle room sweep failed"),
+        }
         match graphite_services::race_sweep_v1(app.store.pool()).await {
             Ok(posts) => {
                 for (channel, event) in posts {
@@ -3607,6 +3623,94 @@ fn render_race(event: &RaceEvent) -> Option<String> {
     })
 }
 
+fn render_wordle_room(event: &WordleRoomEvent) -> Option<String> {
+    let tiles = |marks: &str| -> String {
+        marks
+            .chars()
+            .map(|mark| match mark {
+                'G' => '🟩',
+                'Y' => '🟨',
+                _ => '⬛',
+            })
+            .collect()
+    };
+    Some(match event {
+        WordleRoomEvent::Created { mode } => format!(
+            "Wordle {} lobby open (2-8 players)! `g mg wroom join`, then the owner runs `g mg wroom start`.",
+            if *mode == graphite_services::WordleRoomMode::Race {
+                "Race"
+            } else {
+                "Co-op"
+            }
+        ),
+        WordleRoomEvent::Joined { players } => format!("Joined ({players} players)."),
+        WordleRoomEvent::Left => "Left the lobby.".to_owned(),
+        WordleRoomEvent::Cancelled => "The owner left; the lobby is cancelled.".to_owned(),
+        WordleRoomEvent::LobbyExpired => "The Wordle lobby expired.".to_owned(),
+        WordleRoomEvent::Started { mode } => {
+            if *mode == graphite_services::WordleRoomMode::Race {
+                "Wordle Race starts (5 min, six guesses each)! Guess privately with `/minigame input:wroom guess <word>`.".to_owned()
+            } else {
+                "Wordle Co-op starts (six shared guesses)! Post five-letter words in this channel."
+                    .to_owned()
+            }
+        }
+        WordleRoomEvent::CoopGuess {
+            player,
+            guess,
+            marks,
+            used,
+        } => format!(
+            "{} `{}` by <@{player}> ({used}/6)",
+            tiles(marks),
+            guess.to_ascii_uppercase()
+        ),
+        WordleRoomEvent::RaceFinished {
+            player,
+            solved,
+            guesses,
+        } => {
+            if *solved {
+                format!("<@{player}> solved it in {guesses} guesses!")
+            } else {
+                format!("<@{player}> ran out of guesses.")
+            }
+        }
+        WordleRoomEvent::CoopSettled {
+            solved,
+            secret,
+            used,
+        } => {
+            if *solved {
+                format!("🎉 Solved together in {used} guesses! The word was `{secret}`.")
+            } else {
+                format!("Out of guesses. The word was `{secret}`.")
+            }
+        }
+        WordleRoomEvent::RaceSettled {
+            ranking,
+            unsolved,
+            secret,
+        } => {
+            let mut lines: Vec<String> = ranking
+                .iter()
+                .enumerate()
+                .map(|(index, (user, guesses))| {
+                    format!("{}. <@{user}> — {guesses} guesses", index + 1)
+                })
+                .collect();
+            for user in unsolved {
+                lines.push(format!("— <@{user}> did not solve it"));
+            }
+            format!(
+                "🏁 Wordle Race over! The word was `{secret}`.\n{}",
+                lines.join("\n")
+            )
+        }
+        WordleRoomEvent::Forfeit { player } => format!("<@{player}> left the game."),
+    })
+}
+
 fn truths_error_text(error: &BombError) -> String {
     match error {
         BombError::Database(_) | BombError::InvalidStoredState | BombError::NoPrompt => {
@@ -3661,7 +3765,8 @@ impl Handler {
             let lower = input.trim().to_ascii_lowercase();
             return (lower.starts_with("bomb")
                 || lower.starts_with("truths")
-                || lower.starts_with("race"))
+                || lower.starts_with("race")
+                || lower.starts_with("wroom"))
             .then(|| Reply::private("Multiplayer games are played inside a server channel."));
         };
         self.bomb_command(
@@ -3673,6 +3778,112 @@ impl Handler {
             input,
         )
         .await
+    }
+
+    async fn wordle_room_command(
+        &self,
+        http: &serenity::http::Http,
+        slash: bool,
+        (guild, channel, user): (u64, u64, u64),
+        input: &str,
+    ) -> Option<Reply> {
+        let trimmed = input.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        let rest = lower.strip_prefix("wroom")?;
+        if !rest.is_empty() && !rest.starts_with(' ') {
+            return None;
+        }
+        let mut parts = rest.split_whitespace();
+        let pool = self.app.store.pool();
+        let result = match parts.next() {
+            Some("create") => {
+                let mode = match parts.next() {
+                    Some("coop") | None => graphite_services::WordleRoomMode::CoOp,
+                    Some("race") => graphite_services::WordleRoomMode::Race,
+                    Some(_) => {
+                        return Some(Reply::private("Usage: `g mg wroom create [coop|race]`."));
+                    }
+                };
+                graphite_services::wordle_room_create_v1(pool, guild, channel, user, mode).await
+            }
+            Some("join") => graphite_services::wordle_room_join_v1(pool, channel, user).await,
+            Some("start") => graphite_services::wordle_room_start_v1(pool, channel, user).await,
+            Some("leave") => graphite_services::wordle_room_leave_v1(pool, channel, user).await,
+            Some("guess") if !slash => {
+                return Some(Reply::private(
+                    "Race guesses are private: use the slash command `/minigame input:wroom guess <word>`. In Co-op just post the word in the channel.",
+                ));
+            }
+            Some("guess") => {
+                let word = parts.next().unwrap_or_default();
+                return Some(
+                    match graphite_services::wordle_race_guess_v1(pool, user, word).await {
+                        Ok(guess) => {
+                            for event in &guess.events {
+                                post_text(http, guess.channel, render_wordle_room(event)).await;
+                            }
+                            let rows: Vec<String> = guess
+                                .board
+                                .iter()
+                                .map(|(word, marks)| {
+                                    let tiles: String = marks
+                                        .chars()
+                                        .map(|mark| match mark {
+                                            'G' => '🟩',
+                                            'Y' => '🟨',
+                                            _ => '⬛',
+                                        })
+                                        .collect();
+                                    format!("{tiles} `{}`", word.to_ascii_uppercase())
+                                })
+                                .collect();
+                            Reply::private(rows.join("\n"))
+                        }
+                        Err(error) => Reply::private(format!("Wordle Race: {error}")),
+                    },
+                );
+            }
+            _ => {
+                return Some(Reply::private(
+                    "Wordle multiplayer (2-8 players, no rewards): `g mg wroom create [coop|race]`, `join`, `start` (owner), `leave`. Co-op: post five-letter words in the channel. Race: private guesses with `/minigame input:wroom guess <word>`.",
+                ));
+            }
+        };
+        Some(match result {
+            Ok(events) => {
+                let text: Vec<String> = events.iter().filter_map(render_wordle_room).collect();
+                Reply::public(text.join("\n"))
+            }
+            Err(error) => Reply::private(format!("Wordle: {error}")),
+        })
+    }
+
+    /// Whether the message was handled as a Wordle Co-op guess in its channel.
+    async fn wordle_coop_message(&self, ctx: &Context, message: &Message) -> bool {
+        let channel = message.channel_id.get();
+        if message.guild_id.is_none() || !graphite_services::wordle_coop_channel_active(channel) {
+            return false;
+        }
+        if !self.chains.allow(message.author.id.get()) {
+            return true;
+        }
+        match graphite_services::wordle_coop_guess_v1(
+            self.app.store.pool(),
+            channel,
+            message.author.id.get(),
+            message.id.get(),
+            &message.content,
+        )
+        .await
+        {
+            Ok(events) => {
+                for event in &events {
+                    post_text(&ctx.http, channel, render_wordle_room(event)).await;
+                }
+            }
+            Err(error) => warn!(%error, "wordle co-op guess failed"),
+        }
+        true
     }
 
     async fn race_command(
@@ -3840,6 +4051,11 @@ impl Handler {
         user: u64,
         input: &str,
     ) -> Option<Reply> {
+        if input.trim().to_ascii_lowercase().starts_with("wroom") {
+            return self
+                .wordle_room_command(http, slash, (guild, channel, user), input)
+                .await;
+        }
         if input.trim().to_ascii_lowercase().starts_with("race") {
             return self.race_command((guild, channel, user), input).await;
         }

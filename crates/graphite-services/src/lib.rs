@@ -132,6 +132,7 @@ mod two_truths;
 mod typing_race;
 mod typing_race_room;
 mod wordchain;
+mod wordle_room;
 mod wordle_solo;
 pub use slot_orb_attempt::{
     SlotOrbAttemptError, SlotOrbAttemptReceiptV1, commit_slot_orb_attempt_request_v1,
@@ -834,6 +835,11 @@ pub use upgrade_state_writer::{
 pub use wordchain::{
     ChainLanguage, WordChainAccepted, WordChainError, WordChainOutcome, WordChainRejection,
     commit_wordchain_move_v1, configure_wordchain_channel_v1, wordchain_channel_language_v1,
+};
+pub use wordle_room::{
+    RaceGuess, WordleRoomEvent, WordleRoomMode, wordle_coop_channel_active, wordle_coop_guess_v1,
+    wordle_race_guess_v1, wordle_room_create_v1, wordle_room_join_v1, wordle_room_leave_v1,
+    wordle_room_load_active_v1, wordle_room_start_v1, wordle_room_sweep_v1,
 };
 pub use wordle_solo::{
     WordleError, WordleInput, WordleReceiptV1, WordleStatus, commit_wordle_request_v1,
