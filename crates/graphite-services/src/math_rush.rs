@@ -80,7 +80,11 @@ pub enum MathRushError {
 }
 
 /// `(statement, answer)` of problem `index`. The answer is chosen before the statement is built.
-fn problem(seed: RootSeed, player_id: Uuid, index: i32) -> Result<(String, i64), MathRushError> {
+pub(crate) fn problem(
+    seed: RootSeed,
+    player_id: Uuid,
+    index: i32,
+) -> Result<(String, i64), MathRushError> {
     let domain = format!("minigame.math.v1.{index}");
     let mut rng = DomainRng::derive(seed, OperationId::from_uuid(player_id), &domain);
     let mut below = |bound: u64| {
