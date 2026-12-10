@@ -301,6 +301,17 @@ impl App {
         gate: graphite_services::EnforcementGate,
     ) -> Option<Reply> {
         match graphite_services::enforcement_blocking_case_v1(self.store.pool(), user, gate).await {
+            Ok(None) if gate == graphite_services::EnforcementGate::Automation => {
+                match graphite_services::verification_needed_v1(self.store.pool(), user).await {
+                    Ok(false) => None,
+                    Ok(true) => Some(Reply::private(
+                        "Verification needed before Automation can start. Send `g verify` for a short text question (no image, no time pressure beyond 5 minutes).",
+                    )),
+                    Err(_) => Some(Reply::private(
+                        "Account checks are unavailable right now. Try again shortly.",
+                    )),
+                }
+            }
             Ok(None) => None,
             Ok(Some(case)) => Some(Reply::private(format!(
                 "{}\nSome actions are unavailable on this account while the case is open.",
@@ -311,6 +322,83 @@ impl App {
                 "Account checks are unavailable right now. Try again shortly.",
             )),
         }
+    }
+
+    /// `g verify` starts a challenge; `g verify <answer>` answers it. Never an accusation.
+    async fn verify_command(&self, user: u64, args: &str) -> String {
+        use graphite_services::{AnswerOutcome, VerificationError};
+        let pool = self.store.pool();
+        let answer = args.trim();
+        if answer.is_empty() {
+            return match graphite_services::verification_start_v1(pool, user).await {
+                Ok(prompt) => prompt,
+                Err(VerificationError::Database(_)) => {
+                    "Verification is unavailable right now.".to_owned()
+                }
+                Err(error) => format!("Verification: {error}"),
+            };
+        }
+        match graphite_services::verification_answer_v1(pool, user, answer).await {
+            Ok(AnswerOutcome::Passed) => "Verified for 24 hours. Thank you.".to_owned(),
+            Ok(AnswerOutcome::Wrong { attempts_left }) => {
+                format!("That is not it. {attempts_left} attempt(s) left.")
+            }
+            Ok(AnswerOutcome::Failed) => "No attempts left. This is not a finding about you; send `g verify` for a new question.".to_owned(),
+            Ok(AnswerOutcome::Expired) => "That question expired. Send `g verify` for a new one.".to_owned(),
+            Err(VerificationError::Database(_)) => "Verification is unavailable right now.".to_owned(),
+            Err(error) => format!("Verification: {error}"),
+        }
+    }
+
+    /// `g op detector list|stage <code> <stage>|findings <user>` (operators only).
+    async fn operator_detector(&self, args: Vec<&str>) -> String {
+        const USAGE: &str = "`g op detector list`, `detector stage <code> draft|shadow|measure|limited_enforcement|active` (one step forward, or back), `detector findings <user>`.";
+        let pool = self.store.pool();
+        let result: Result<String, graphite_services::DetectorError> = match args.first().copied() {
+            Some("list") => graphite_services::detectors_list_v1(pool)
+                .await
+                .map(|rules| {
+                    rules
+                        .iter()
+                        .map(|(code, stage, version)| format!("{code} v{version}: {stage:?}"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                }),
+            Some("stage") => {
+                let (Some(code), Some(stage)) = (
+                    args.get(1).copied(),
+                    args.get(2)
+                        .copied()
+                        .and_then(graphite_services::parse_stage),
+                ) else {
+                    return format!("Usage: {USAGE}");
+                };
+                graphite_services::detector_set_stage_v1(pool, &code.to_ascii_uppercase(), stage)
+                    .await
+                    .map(|stage| format!("Now {stage:?}."))
+            }
+            Some("findings") => {
+                let Some(user) = args.get(1).copied().and_then(parse_user_id) else {
+                    return format!("Usage: {USAGE}");
+                };
+                graphite_services::detector_findings_v1(pool, user)
+                    .await
+                    .map(|rows| {
+                        if rows.is_empty() {
+                            "No findings.".to_owned()
+                        } else {
+                            rows.iter()
+                                .map(|(signal, explanation, stage)| {
+                                    format!("[{stage}] {signal}: {explanation}")
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        }
+                    })
+            }
+            _ => return format!("Usage: {USAGE}"),
+        };
+        result.unwrap_or_else(|error| format!("Detectors: {error}"))
     }
 
     /// `g appeal <case> <statement>` (DM only; works while frozen).
@@ -343,6 +431,9 @@ impl App {
         let pool = self.store.pool();
         let mut parts = args.split_whitespace();
         let first = parts.next();
+        if first == Some("detector") {
+            return self.operator_detector(parts.collect()).await;
+        }
         if first == Some("appeal") || first == Some("compensation") {
             return self
                 .operator_appeal(operator, first == Some("appeal"), parts.collect())
@@ -3898,6 +3989,13 @@ impl EventHandler for Handler {
             }
             return;
         }
+        if let Some(args) = prefixed_args(&message.content, "verify") {
+            let text = self.app.verify_command(message.author.id.get(), args).await;
+            if let Err(error) = message.reply(&ctx.http, text).await {
+                warn!(%error, "failed to respond to a verification message");
+            }
+            return;
+        }
         let Some(parsed) = parse_text_command(&message.content, bot_user_id, None) else {
             if !self.bomb_message(&ctx, &message).await
                 && !self.race_message(&ctx, &message).await
@@ -3955,6 +4053,13 @@ async fn bomb_party_sweeper(app: Arc<App>, http: Arc<serenity::http::Http>) {
                 }
             }
             Err(error) => warn!(%error, "event tick failed"),
+        }
+        if ticks % 300 == 7 {
+            match graphite_services::detectors_run_v1(app.store.pool()).await {
+                Ok(0) => {}
+                Ok(found) => info!(found, "detector findings recorded"),
+                Err(error) => warn!(%error, "detector run failed"),
+            }
         }
         if ticks % 3_600 == 1 {
             match graphite_services::reports_purge_v1(app.store.pool()).await {
