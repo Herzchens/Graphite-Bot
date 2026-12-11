@@ -3363,7 +3363,7 @@ fn quest_objective(template: &str) -> &str {
     }
 }
 
-const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Daily Guessr (once a day, up to 4,000 Money): `g mg daily guessr [en|vi]`, then `g mg daily guess <country>` x5. Guessr Streak: `g mg streak [en|vi]`, then `g mg sguess <country>` until the first miss (10 min cooldown). Guessr flags: `g mg guessr [en|vi] [easy|normal|hard|expert]`, then `g mg guess <country>` (one guess) or `g mg guessr reveal`. Trivia practice (no rewards): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20]`, then `g mg answer <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room), `g mg werewolf` (Voice Werewolf, text mode), `g mg troom` (Trivia Co-op/Room). No AI, solver or macro in rewarded games.";
+const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Daily Guessr (once a day, up to 4,000 Money): `g mg daily guessr [en|vi]`, then `g mg daily guess <country>` x5. Guessr Streak: `g mg streak [en|vi]`, then `g mg sguess <country>` until the first miss (10 min cooldown). Guessr flags: `g mg guessr [en|vi] [easy|normal|hard|expert]`, then `g mg guess <country>` (one guess) or `g mg guessr reveal`. Trivia practice (no rewards): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20]`, then `g mg answer <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room), `g mg werewolf` (Voice Werewolf, text mode), `g mg troom` (Trivia Co-op/Room), `g mg groom` (Guessr Co-op/Room). No AI, solver or macro in rewarded games.";
 
 #[derive(Clone, Debug)]
 enum MinigameRequest {
@@ -4173,6 +4173,11 @@ impl EventHandler for Handler {
                 warn!(%error, "failed to load active Math Rush Co-op channels");
             }
             if let Err(error) =
+                graphite_services::guessr_room_load_active_v1(self.app.store.pool()).await
+            {
+                warn!(%error, "failed to load active Guessr room channels");
+            }
+            if let Err(error) =
                 graphite_services::trivia_room_load_active_v1(self.app.store.pool()).await
             {
                 warn!(%error, "failed to load active Trivia room channels");
@@ -4371,6 +4376,14 @@ async fn bomb_party_sweeper(app: Arc<App>, http: Arc<serenity::http::Http>) {
                 }
             }
             Err(error) => warn!(%error, "Math Rush room sweep failed"),
+        }
+        match graphite_services::guessr_room_sweep_v1(app.store.pool()).await {
+            Ok(posts) => {
+                for (channel, event) in posts {
+                    post_text(&http, channel, Some(render_guessr_room(&event))).await;
+                }
+            }
+            Err(error) => warn!(%error, "Guessr room sweep failed"),
         }
         match graphite_services::trivia_room_sweep_v1(app.store.pool()).await {
             Ok(posts) => {
@@ -4795,6 +4808,82 @@ First problem: **{problem}**",
     })
 }
 
+fn render_guessr_room(event: &graphite_services::GuessrRoomEvent) -> String {
+    use graphite_services::{GuessrRoomEvent, GuessrRoomMode};
+    match event {
+        GuessrRoomEvent::Created { mode } => format!(
+            "Guessr {} lobby open (2-8 players)! `g mg groom join`, then the owner runs `g mg groom start`.",
+            if *mode == GuessrRoomMode::Room {
+                "Room"
+            } else {
+                "Co-op"
+            }
+        ),
+        GuessrRoomEvent::Joined { players } => format!("Joined ({players} players)."),
+        GuessrRoomEvent::Left => "Left the lobby.".to_owned(),
+        GuessrRoomEvent::Cancelled => "The owner left; the lobby is cancelled.".to_owned(),
+        GuessrRoomEvent::LobbyExpired => "The Guessr lobby expired.".to_owned(),
+        GuessrRoomEvent::Question {
+            round,
+            rounds,
+            prompt,
+            seconds,
+        } => format!(
+            "**Round {round}/{rounds}** ({seconds} s): which country's flag is this? {prompt}"
+        ),
+        GuessrRoomEvent::Locked { player } => format!("🔒 <@{player}> locked in a guess."),
+        GuessrRoomEvent::CoopGuess {
+            player,
+            guess,
+            correct,
+            answer,
+        } => {
+            if *correct {
+                format!("✅ <@{player}> guessed **{guess}** for the team: correct, **{answer}**!")
+            } else {
+                format!("❌ <@{player}> guessed **{guess}** for the team. It was **{answer}**.")
+            }
+        }
+        GuessrRoomEvent::Reveal { answer, guesses } => {
+            let lines: Vec<String> = guesses
+                .iter()
+                .map(|(player, guess, correct)| {
+                    format!(
+                        "{} <@{player}>: {guess}",
+                        if *correct { "✅" } else { "❌" }
+                    )
+                })
+                .collect();
+            format!("Reveal: **{answer}**\n{}", lines.join("\n"))
+        }
+        GuessrRoomEvent::TimedOut { answer } => {
+            format!("Time is up. The answer was **{answer}**.")
+        }
+        GuessrRoomEvent::Settled {
+            mode,
+            rounds,
+            scores,
+            tied,
+        } => {
+            if *mode == GuessrRoomMode::CoOp {
+                let team: i32 = scores.iter().map(|(_, points)| points).sum();
+                return format!("🏁 Guessr Co-op over: the team scored {team}/{rounds}.");
+            }
+            let lines: Vec<String> = scores
+                .iter()
+                .enumerate()
+                .map(|(index, (user, points))| format!("{}. <@{user}> — {points}", index + 1))
+                .collect();
+            if *tied {
+                format!("🏁 Guessr Room over: a shared tie.\n{}", lines.join("\n"))
+            } else {
+                format!("🏁 Guessr Room over!\n{}", lines.join("\n"))
+            }
+        }
+        GuessrRoomEvent::Forfeit { player } => format!("<@{player}> left the game."),
+    }
+}
+
 fn render_trivia_room(event: &graphite_services::TriviaRoomEvent) -> String {
     use graphite_services::{TriviaRoomEvent, TriviaRoomMode};
     match event {
@@ -5141,6 +5230,7 @@ impl Handler {
                 || lower.starts_with("race")
                 || lower.starts_with("wroom")
                 || lower.starts_with("troom")
+                || lower.starts_with("groom")
                 || lower.starts_with("hroom")
                 || lower.starts_with("relay")
                 || lower.starts_with("mrush"))
@@ -5533,6 +5623,91 @@ impl Handler {
                 Reply::public(text.join("\n"))
             }
             Err(error) => Reply::private(format!("Wordle: {error}")),
+        })
+    }
+
+    /// `g mg groom create [coop|room] [en|vi] [easy|normal|hard|expert]`, `join`, `start`, `leave`,
+    /// `guess <country>` (Room guesses are private: slash only).
+    async fn guessr_room_command(
+        &self,
+        http: &serenity::http::Http,
+        slash: bool,
+        (guild, channel, user): (u64, u64, u64),
+        input: &str,
+    ) -> Option<Reply> {
+        let trimmed = input.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        let rest = lower.strip_prefix("groom")?;
+        if !rest.is_empty() && !rest.starts_with(' ') {
+            return None;
+        }
+        let mut parts = rest.split_whitespace();
+        let pool = self.app.store.pool();
+        let result = match parts.next() {
+            Some("create") => {
+                let mut mode = graphite_services::GuessrRoomMode::CoOp;
+                let mut language = graphite_services::GuessrLanguage::English;
+                let mut difficulty = graphite_services::GuessrDifficulty::Normal;
+                for word in parts {
+                    match word {
+                        "coop" => mode = graphite_services::GuessrRoomMode::CoOp,
+                        "room" => mode = graphite_services::GuessrRoomMode::Room,
+                        "en" => language = graphite_services::GuessrLanguage::English,
+                        "vi" => language = graphite_services::GuessrLanguage::Vietnamese,
+                        "easy" => difficulty = graphite_services::GuessrDifficulty::Easy,
+                        "normal" => difficulty = graphite_services::GuessrDifficulty::Normal,
+                        "hard" => difficulty = graphite_services::GuessrDifficulty::Hard,
+                        "expert" => difficulty = graphite_services::GuessrDifficulty::Expert,
+                        _ => {
+                            return Some(Reply::private(
+                                "Usage: `g mg groom create [coop|room] [en|vi] [easy|normal|hard|expert]`.",
+                            ));
+                        }
+                    }
+                }
+                graphite_services::guessr_room_create_v1(
+                    pool,
+                    guild,
+                    channel,
+                    user,
+                    (mode, language, difficulty),
+                )
+                .await
+            }
+            Some("join") => graphite_services::guessr_room_join_v1(pool, channel, user).await,
+            Some("start") => graphite_services::guessr_room_start_v1(pool, channel, user).await,
+            Some("leave") => graphite_services::guessr_room_leave_v1(pool, channel, user).await,
+            Some("guess") => {
+                // The original-case text after `guess` is the country name.
+                let name = trimmed
+                    .split_once(char::is_whitespace)
+                    .and_then(|(_, tail)| tail.trim().split_once(char::is_whitespace))
+                    .map_or("", |(_, name)| name.trim());
+                return Some(
+                    match graphite_services::guessr_room_guess_v1(pool, user, name, slash).await {
+                        Ok(guess) => {
+                            for event in &guess.events {
+                                post_text(http, guess.channel, Some(render_guessr_room(event)))
+                                    .await;
+                            }
+                            Reply::private("Guess recorded.")
+                        }
+                        Err(error) => Reply::private(format!("Guessr: {error}")),
+                    },
+                );
+            }
+            _ => {
+                return Some(Reply::private(
+                    "Guessr multiplayer (2-8 players, no rewards, 5 rounds of flags): `g mg groom create [coop|room] [en|vi] [easy|normal|hard|expert]`, `join`, `start` (owner), `leave`. Co-op: one shared `g mg groom guess <country>` after 10 s of discussion. Room: private guesses with `/minigame input:groom guess <country>`.",
+                ));
+            }
+        };
+        Some(match result {
+            Ok(events) => {
+                let text: Vec<String> = events.iter().map(render_guessr_room).collect();
+                Reply::public(text.join("\n"))
+            }
+            Err(error) => Reply::private(format!("Guessr: {error}")),
         })
     }
 
@@ -5961,6 +6136,11 @@ impl Handler {
         if input.trim().to_ascii_lowercase().starts_with("mrush") {
             return self
                 .math_room_command(http, slash, (guild, channel, user), input)
+                .await;
+        }
+        if input.trim().to_ascii_lowercase().starts_with("groom") {
+            return self
+                .guessr_room_command(http, slash, (guild, channel, user), input)
                 .await;
         }
         if input.trim().to_ascii_lowercase().starts_with("troom") {

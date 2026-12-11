@@ -32,7 +32,7 @@ pub enum GuessrLanguage {
 }
 
 impl GuessrLanguage {
-    const fn code(self) -> &'static str {
+    pub(crate) const fn code(self) -> &'static str {
         match self {
             Self::English => "en",
             Self::Vietnamese => "vi",
@@ -49,7 +49,7 @@ pub enum GuessrDifficulty {
 }
 
 impl GuessrDifficulty {
-    const fn code(self) -> &'static str {
+    pub(crate) const fn code(self) -> &'static str {
         match self {
             Self::Easy => "EASY",
             Self::Normal => "NORMAL",
