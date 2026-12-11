@@ -63,6 +63,8 @@ pub enum StreakError {
     PlayerNotFound,
     #[error("you have no Streak run; start one first")]
     NoRun,
+    #[error("today's Daily Guessr is finished; come back tomorrow")]
+    DailyDone,
     #[error("a Streak run is already open")]
     RunOpen,
     #[error("finish your other game first")]

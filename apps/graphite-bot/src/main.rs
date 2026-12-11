@@ -2162,6 +2162,17 @@ impl App {
                 .map(|receipt| render_hangman(&receipt))
                 .map_err(|error| format!("Daily Hangman: {error}"))
             }
+            MinigameRequest::DailyGuessr(input) => {
+                graphite_services::commit_daily_guessr_request_v1(
+                    tx,
+                    discord_user_id,
+                    &external_request_key,
+                    input,
+                )
+                .await
+                .map(|receipt| render_daily_guessr(&receipt))
+                .map_err(|error| format!("Daily Guessr: {error}"))
+            }
             MinigameRequest::DailyWordle(input) => {
                 graphite_services::commit_daily_wordle_request_v1(
                     tx,
@@ -3352,7 +3363,7 @@ fn quest_objective(template: &str) -> &str {
     }
 }
 
-const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Guessr Streak: `g mg streak [en|vi]`, then `g mg sguess <country>` until the first miss (10 min cooldown). Guessr flags: `g mg guessr [en|vi] [easy|normal|hard|expert]`, then `g mg guess <country>` (one guess) or `g mg guessr reveal`. Trivia practice (no rewards): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20]`, then `g mg answer <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room), `g mg werewolf` (Voice Werewolf, text mode). No AI, solver or macro in rewarded games.";
+const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Daily Guessr (once a day, up to 4,000 Money): `g mg daily guessr [en|vi]`, then `g mg daily guess <country>` x5. Guessr Streak: `g mg streak [en|vi]`, then `g mg sguess <country>` until the first miss (10 min cooldown). Guessr flags: `g mg guessr [en|vi] [easy|normal|hard|expert]`, then `g mg guess <country>` (one guess) or `g mg guessr reveal`. Trivia practice (no rewards): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20]`, then `g mg answer <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room), `g mg werewolf` (Voice Werewolf, text mode). No AI, solver or macro in rewarded games.";
 
 #[derive(Clone, Debug)]
 enum MinigameRequest {
@@ -3361,6 +3372,7 @@ enum MinigameRequest {
     Hangman(graphite_services::HangmanInput),
     DailyWordle(graphite_services::WordleInput),
     DailyHangman(graphite_services::HangmanInput),
+    DailyGuessr(graphite_services::GuessrStreakInput),
     Typing(graphite_services::TypingInput),
     Trivia(graphite_services::TriviaInput),
     Guessr(graphite_services::GuessrInput),
@@ -3481,6 +3493,22 @@ fn parse_minigame(args: &str) -> Option<MinigameRequest> {
             graphite_services::TypingInput::Submit(copy.to_owned()),
         ));
     }
+    if let Some(rest) = text.strip_prefix("daily guessr") {
+        use graphite_services::{GuessrLanguage, GuessrStreakInput};
+        let language = match rest.trim() {
+            "" | "en" => GuessrLanguage::English,
+            "vi" => GuessrLanguage::Vietnamese,
+            _ => return None,
+        };
+        return Some(MinigameRequest::DailyGuessr(GuessrStreakInput::Start(
+            language,
+        )));
+    }
+    if let Some(guess) = args.trim().strip_prefix("daily guess ") {
+        return Some(MinigameRequest::DailyGuessr(
+            graphite_services::GuessrStreakInput::Answer(guess.to_owned()),
+        ));
+    }
     if text == "daily hangman" {
         return Some(MinigameRequest::DailyHangman(HangmanInput::Start(
             HangmanDifficulty::Normal,
@@ -3573,6 +3601,32 @@ fn render_typing(receipt: &graphite_services::TypingReceiptV1) -> String {
         TypingStatus::Failed => "That did not match exactly; the run is over.".to_owned(),
         TypingStatus::Expired => "Too slow; the run expired.".to_owned(),
     }
+}
+
+fn render_daily_guessr(receipt: &graphite_services::DailyGuessrReceiptV1) -> String {
+    use graphite_services::GuessrStreakStatus;
+    let mut lines = Vec::new();
+    if let Some(previous) = &receipt.previous {
+        lines.push(if previous.correct {
+            format!("Correct: {}.", previous.answer)
+        } else {
+            format!("Wrong. It was {}.", previous.answer)
+        });
+    }
+    match receipt.status {
+        GuessrStreakStatus::Active => lines.push(format!(
+            "Daily Guessr {}/5 ({} correct): which country's flag is this? {}\n{} s, one guess: `g mg daily guess <name>`.",
+            receipt.round, receipt.correct, receipt.prompt, receipt.seconds
+        )),
+        GuessrStreakStatus::Over => lines.push(format!(
+            "Daily Guessr done: {}/5 correct. {}",
+            receipt.correct,
+            receipt
+                .reward
+                .map_or_else(String::new, |reward| format!("+{} Money", reward.money))
+        )),
+    }
+    lines.join("\n")
 }
 
 fn render_streak(receipt: &graphite_services::GuessrStreakReceiptV1) -> String {
