@@ -221,6 +221,8 @@ pub(crate) async fn solo_game_live(
          WHERE player_id = $1 AND expires_at > clock_timestamp()) \
          OR EXISTS(SELECT 1 FROM minigame_typing_runs \
          WHERE player_id = $1 AND deadline > clock_timestamp()) \
+         OR EXISTS(SELECT 1 FROM minigame_guessr_streaks \
+         WHERE player_id = $1 AND expires_at > clock_timestamp()) \
          OR EXISTS(SELECT 1 FROM minigame_guessr_runs \
          WHERE player_id = $1 AND expires_at > clock_timestamp()) \
          OR EXISTS(SELECT 1 FROM minigame_trivia_runs \
@@ -238,6 +240,7 @@ pub(crate) enum SoloGame {
     Hangman,
     Typing,
     Guessr,
+    GuessrStreak,
 }
 
 /// Seconds until `game` may start: its own start-to-start cooldown and the 30 s cross-game guard.
@@ -246,12 +249,13 @@ pub(crate) async fn solo_start_wait(
     player_id: Uuid,
     game: SoloGame,
 ) -> Result<i64, sqlx::Error> {
-    let (math, wordle, hangman, typing, guessr) = match game {
-        SoloGame::Math => (90, 30, 30, 30, 30),
-        SoloGame::Wordle => (30, 90, 30, 30, 30),
-        SoloGame::Hangman => (30, 30, 75, 30, 30),
-        SoloGame::Typing => (30, 30, 30, 90, 30),
-        SoloGame::Guessr => (30, 30, 30, 30, 90),
+    let (math, wordle, hangman, typing, guessr, streak) = match game {
+        SoloGame::Math => (90, 30, 30, 30, 30, 30),
+        SoloGame::Wordle => (30, 90, 30, 30, 30, 30),
+        SoloGame::Hangman => (30, 30, 75, 30, 30, 30),
+        SoloGame::Typing => (30, 30, 30, 90, 30, 30),
+        SoloGame::Guessr => (30, 30, 30, 30, 90, 30),
+        SoloGame::GuessrStreak => (30, 30, 30, 30, 30, 600),
     };
     sqlx::query_scalar(
         "SELECT GREATEST(0, \
@@ -259,7 +263,8 @@ pub(crate) async fn solo_start_wait(
          COALESCE(CEIL($3 - EXTRACT(EPOCH FROM (clock_timestamp() - wordle_start_at))), 0), \
          COALESCE(CEIL($4 - EXTRACT(EPOCH FROM (clock_timestamp() - hangman_start_at))), 0), \
          COALESCE(CEIL($5 - EXTRACT(EPOCH FROM (clock_timestamp() - typing_start_at))), 0), \
-         COALESCE(CEIL($6 - EXTRACT(EPOCH FROM (clock_timestamp() - guessr_start_at))), 0) \
+         COALESCE(CEIL($6 - EXTRACT(EPOCH FROM (clock_timestamp() - guessr_start_at))), 0), \
+         COALESCE(CEIL($7 - EXTRACT(EPOCH FROM (clock_timestamp() - guessr_streak_start_at))), 0) \
          )::BIGINT FROM minigame_budgets WHERE player_id = $1",
     )
     .bind(player_id)
@@ -268,6 +273,7 @@ pub(crate) async fn solo_start_wait(
     .bind(i64::from(hangman))
     .bind(i64::from(typing))
     .bind(i64::from(guessr))
+    .bind(i64::from(streak))
     .fetch_one(&mut **tx)
     .await
 }

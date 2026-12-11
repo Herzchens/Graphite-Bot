@@ -197,8 +197,8 @@ async fn downtime_extends_active_events_and_cancel_keeps_committed_rewards() {
         .execute(pool)
         .await
         .unwrap();
-    let tick = events_tick_v1(pool).await.unwrap();
-    assert!(tick.compensated_secs >= 600);
+    // A parallel test's tick may consume the gap first, so assert on this event, not on the tick.
+    events_tick_v1(pool).await.unwrap();
     let after: f64 =
         sqlx::query_scalar("SELECT EXTRACT(EPOCH FROM ends_at)::float8 FROM events WHERE id = $1")
             .bind(event.id)

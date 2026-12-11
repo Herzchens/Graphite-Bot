@@ -3,6 +3,7 @@ mod advanced_forge_jobs;
 mod automation;
 mod automation_fisher;
 mod guessr_solo;
+mod guessr_streak;
 mod trivia_solo;
 pub mod werewolf;
 mod werewolf_room;
@@ -611,6 +612,11 @@ pub use grinding::{
 pub use guessr_solo::{
     GuessrDifficulty, GuessrError, GuessrInput, GuessrLanguage, GuessrReceiptV1, GuessrStatus,
     commit_guessr_request_v1,
+};
+pub use guessr_streak::{
+    StreakError as GuessrStreakError, StreakInput as GuessrStreakInput,
+    StreakReceiptV1 as GuessrStreakReceiptV1, StreakStatus as GuessrStreakStatus,
+    commit_guessr_streak_request_v1,
 };
 pub use hangman_room::{
     HangmanRaceGuess, HangmanRoomEvent, HangmanRoomMode, hangman_coop_channel_active,
