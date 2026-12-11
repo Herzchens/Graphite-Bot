@@ -222,6 +222,103 @@ async fn a_coop_team_shares_the_score_timeouts_advance_and_leaving_the_last_play
     assert_eq!(scores.iter().map(|(_, points)| points).sum::<i32>(), 1);
 }
 
+#[tokio::test]
+async fn team_v_team_needs_equal_teams_limits_submissions_and_scores_for_the_team() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let pool = store.pool();
+    let (channel, users) = lobby(&store, TriviaRoomMode::Team, &[0, 0, 0]).await;
+    // Three players cannot make two equal teams.
+    assert!(matches!(
+        trivia_room_start_v1(pool, channel, users[0]).await,
+        Err(BombError::TooFewPlayers)
+    ));
+    let base = users[0] + 20;
+    let fourth = base;
+    trivia_room_join_v1(pool, channel, fourth).await.unwrap();
+    let fifth = base + 1;
+    trivia_room_join_v1(pool, channel, fifth).await.unwrap();
+    assert!(
+        matches!(
+            trivia_room_start_v1(pool, channel, users[0]).await,
+            Err(BombError::BadStatement(_))
+        ),
+        "five players are not two equal teams"
+    );
+    trivia_room_leave_v1(pool, channel, fifth).await.unwrap();
+    let started = trivia_room_start_v1(pool, channel, users[0]).await.unwrap();
+    assert!(matches!(
+        started.as_slice(),
+        [TriviaRoomEvent::Question {
+            round: 1,
+            seconds: 25,
+            ..
+        }]
+    ));
+    let all = [users[0], users[1], users[2], fourth];
+    // Seat order alternates the teams: players 0 and 2 are team A, 1 and 3 are team B.
+    let (a1, b1, a2) = (all[0], all[1], all[2]);
+    let right = answer(&store, channel).await;
+    let mut message = 0;
+    // Three wrong submissions use up b1's allowance, so the fourth message (the right answer) is ignored.
+    for wrong in ["nope", "still no", "never"] {
+        message += 1;
+        assert!(
+            trivia_room_answer_v1(pool, channel, b1, message, wrong)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+    message += 1;
+    assert!(
+        trivia_room_answer_v1(pool, channel, b1, message, &right)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // Long chat is not a submission and never counts against a player.
+    message += 1;
+    assert!(
+        trivia_room_answer_v1(
+            pool,
+            channel,
+            a1,
+            message,
+            "this is a long chat line, not an answer at all"
+        )
+        .await
+        .unwrap()
+        .is_empty()
+    );
+    // a2 answers for team A.
+    message += 1;
+    let solved = trivia_room_answer_v1(pool, channel, a2, message, &right)
+        .await
+        .unwrap();
+    assert!(matches!(
+        solved.as_slice(),
+        [
+            TriviaRoomEvent::RoundSolved { .. },
+            TriviaRoomEvent::Question { round: 2, .. }
+        ]
+    ));
+    // Team B takes the other four rounds: it wins 4-1.
+    let mut last = Vec::new();
+    for _ in 0..4 {
+        let right = answer(&store, channel).await;
+        message += 1;
+        last = trivia_room_answer_v1(pool, channel, b1, message, &right)
+            .await
+            .unwrap();
+    }
+    let Some(TriviaRoomEvent::Settled { scores, tied, .. }) = last.last() else {
+        panic!("the fifth round settles the match: {last:?}");
+    };
+    assert_eq!((scores[0], scores[1], *tied), ((1, 4), (0, 1), false));
+}
+
 async fn test_store() -> Option<PgStore> {
     let Ok(database_url) = std::env::var("DATABASE_URL") else {
         eprintln!("DATABASE_URL is not set; skipping PostgreSQL integration test");

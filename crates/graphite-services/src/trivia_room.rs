@@ -8,7 +8,12 @@
 //! between the tied players only, where the first correct answer wins the match, for at most three
 //! extra rounds before it is declared a shared tie. Wrong answers and answers from outside the room
 //! are ignored (the spec's invalidation of a question by outsider interference is not implemented).
-//! Team-v-Team is not built. 2-8 players; the lobby lives in the channel, not a Thread.
+//! Team-v-Team splits 4-8 players (an even number) into two equal teams when the match starts,
+//! alternating by seat order; it uses the Room deadlines, the first correct answer scores the round
+//! for the answerer's team, and each player has at most three valid answer submissions per question
+//! (a valid submission is a short single-line message of at most 60 characters and five words, so
+//! ordinary chat does not burn the allowance). A tie after the last round plays sudden death among
+//! everyone. Otherwise 2-8 players; the lobby lives in the channel, not a Thread.
 
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex};
@@ -29,11 +34,22 @@ const MIN_PLAYERS: usize = 2;
 const ROUNDS: i16 = 5;
 const SUDDEN_ROUNDS: i16 = 3;
 const SUDDEN_SECONDS: i64 = 30;
+const MAX_SUBMISSIONS: i16 = 3;
+
+/// A short single-line message that could be an answer: at most 60 characters and five words.
+fn answer_shaped(text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty()
+        && !text.contains('\n')
+        && text.chars().count() <= 60
+        && text.split_whitespace().count() <= 5
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TriviaRoomMode {
     CoOp,
     Room,
+    Team,
 }
 
 impl TriviaRoomMode {
@@ -41,14 +57,15 @@ impl TriviaRoomMode {
         match self {
             Self::CoOp => "CO_OP",
             Self::Room => "ROOM",
+            Self::Team => "TEAM",
         }
     }
 
     fn from_code(code: &str) -> Self {
-        if code == "ROOM" {
-            Self::Room
-        } else {
-            Self::CoOp
+        match code {
+            "ROOM" => Self::Room,
+            "TEAM" => Self::Team,
+            _ => Self::CoOp,
         }
     }
 }
@@ -143,8 +160,8 @@ const fn window(mode: TriviaRoomMode, difficulty: &str, sudden: bool) -> i64 {
     match (mode, hard) {
         (TriviaRoomMode::CoOp, false) => 45,
         (TriviaRoomMode::CoOp, true) => 60,
-        (TriviaRoomMode::Room, false) => 25,
-        (TriviaRoomMode::Room, true) => 35,
+        (TriviaRoomMode::Room | TriviaRoomMode::Team, false) => 25,
+        (TriviaRoomMode::Room | TriviaRoomMode::Team, true) => 35,
     }
 }
 
@@ -345,12 +362,40 @@ async fn scores(
     .await?)
 }
 
+/// Team scores, highest first; teams 0 and 1 are stored as players 0 and 1.
+async fn team_scores(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+) -> Result<Vec<(i64, i32)>, BombError> {
+    Ok(sqlx::query_as(
+        "SELECT v.t, COALESCE(s.points, 0) FROM (VALUES (0::BIGINT), (1::BIGINT)) AS v(t) \
+           LEFT JOIN minigame_trivia_room_scores s ON s.match_id = $1 AND s.player = v.t \
+          ORDER BY COALESCE(s.points, 0) DESC, v.t",
+    )
+    .bind(id)
+    .fetch_all(&mut **tx)
+    .await?)
+}
+
+/// The standings that decide the match: players, or the two teams in Team-v-Team.
+async fn standings(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    mode: TriviaRoomMode,
+) -> Result<Vec<(i64, i32)>, BombError> {
+    if mode == TriviaRoomMode::Team {
+        team_scores(tx, id).await
+    } else {
+        scores(tx, id).await
+    }
+}
+
 async fn settle_room(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
     current: &Room,
 ) -> Result<TriviaRoomEvent, BombError> {
-    let ranked = scores(tx, id).await?;
+    let ranked = standings(tx, id, current.mode).await?;
     let top = ranked.first().map_or(0, |(_, points)| *points);
     let leaders: Vec<i64> = ranked
         .iter()
@@ -367,9 +412,17 @@ async fn settle_room(
         rounds: current.rounds,
         scores: ranked
             .into_iter()
-            .map(|(player, points)| Ok((unsnowflake(player)?, points)))
+            .map(|(player, points)| {
+                // In Team-v-Team the ids 0 and 1 name the teams, not Discord users.
+                let id = if current.mode == TriviaRoomMode::Team {
+                    u64::try_from(player).map_err(|_| BombError::InvalidStoredState)?
+                } else {
+                    unsnowflake(player)?
+                };
+                Ok((id, points))
+            })
             .collect::<Result<_, BombError>>()?,
-        tied: current.mode == TriviaRoomMode::Room && leaders.len() > 1,
+        tied: current.mode != TriviaRoomMode::CoOp && leaders.len() > 1,
     })
 }
 
@@ -390,8 +443,8 @@ async fn after_round(
     if current.round < current.rounds {
         return ask(tx, id, current, current.round + 1, false).await;
     }
-    if current.mode == TriviaRoomMode::Room {
-        let ranked = scores(tx, id).await?;
+    if current.mode != TriviaRoomMode::CoOp {
+        let ranked = standings(tx, id, current.mode).await?;
         let top = ranked.first().map_or(0, |(_, points)| *points);
         if ranked.iter().filter(|(_, points)| *points == top).count() > 1 {
             return ask(tx, id, current, current.round + 1, true).await;
@@ -418,10 +471,27 @@ pub async fn trivia_room_start_v1(
             .bind(open.id)
             .fetch_one(&mut *tx)
             .await?;
-    if usize::try_from(players).map_err(|_| BombError::InvalidStoredState)? < MIN_PLAYERS {
+    let players = usize::try_from(players).map_err(|_| BombError::InvalidStoredState)?;
+    let current = room(&mut tx, open.id).await?;
+    if players < MIN_PLAYERS || (current.mode == TriviaRoomMode::Team && players < 4) {
         return Err(BombError::TooFewPlayers);
     }
-    let current = room(&mut tx, open.id).await?;
+    if current.mode == TriviaRoomMode::Team {
+        if players % 2 != 0 {
+            return Err(BombError::BadStatement(
+                "teams must be equal: an even number of players is needed",
+            ));
+        }
+        sqlx::query(
+            "INSERT INTO minigame_trivia_room_teams (match_id, player, team) \
+             SELECT match_id, discord_user_id, \
+                    ((row_number() OVER (ORDER BY seat, discord_user_id)) - 1) % 2 \
+               FROM minigame_match_players WHERE match_id = $1",
+        )
+        .bind(open.id)
+        .execute(&mut *tx)
+        .await?;
+    }
     let question = ask(&mut tx, open.id, &current, 1, false).await?;
     sqlx::query("UPDATE minigame_matches SET state = 'ACTIVE' WHERE id = $1")
         .bind(open.id)
@@ -495,12 +565,23 @@ pub async fn trivia_room_leave_v1(
         .bind(open.id)
         .fetch_one(&mut *tx)
         .await?;
-        let needed = if current.mode == TriviaRoomMode::Room {
-            2
-        } else {
+        let needed = if current.mode == TriviaRoomMode::CoOp {
             1
+        } else {
+            2
         };
-        if alive < needed {
+        let empty_team: bool = current.mode == TriviaRoomMode::Team
+            && sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM (VALUES (0), (1)) AS v(t) WHERE NOT EXISTS ( \
+                    SELECT 1 FROM minigame_trivia_room_teams r \
+                      JOIN minigame_match_players p \
+                        ON p.match_id = r.match_id AND p.discord_user_id = r.player \
+                     WHERE r.match_id = $1 AND r.team = v.t AND p.alive))",
+            )
+            .bind(open.id)
+            .fetch_one(&mut *tx)
+            .await?;
+        if alive < needed || empty_team {
             events.push(settle_room(&mut tx, open.id, &current).await?);
         }
         events
@@ -534,7 +615,10 @@ pub async fn trivia_room_answer_v1(
     let Some(item) = current.item_id.as_deref().and_then(find_item) else {
         return Ok(Vec::new());
     };
-    if !current.open || !item.accepts(text) {
+    if !current.open {
+        return Ok(Vec::new());
+    }
+    if current.mode != TriviaRoomMode::Team && !item.accepts(text) {
         return Ok(Vec::new());
     }
     let member: Option<i32> = sqlx::query_scalar(
@@ -548,7 +632,45 @@ pub async fn trivia_room_answer_v1(
     if member.is_none() {
         return Ok(Vec::new());
     }
-    if current.sudden {
+    let mut scorer = user;
+    if current.mode == TriviaRoomMode::Team {
+        let Some(team) = sqlx::query_scalar::<_, i16>(
+            "SELECT team FROM minigame_trivia_room_teams WHERE match_id = $1 AND player = $2",
+        )
+        .bind(open.id)
+        .bind(user)
+        .fetch_optional(&mut *tx)
+        .await?
+        else {
+            return Ok(Vec::new());
+        };
+        scorer = i64::from(team);
+        // Only answer-shaped messages use up one of the three submissions for this question.
+        if !answer_shaped(text) {
+            return Ok(Vec::new());
+        }
+        let used: i16 = sqlx::query_scalar(
+            "INSERT INTO minigame_trivia_room_attempts (match_id, round, player, submissions) \
+             VALUES ($1, $2, $3, 1) \
+             ON CONFLICT (match_id, round, player) DO UPDATE \
+                SET submissions = minigame_trivia_room_attempts.submissions + 1 \
+             RETURNING submissions",
+        )
+        .bind(open.id)
+        .bind(current.round)
+        .bind(user)
+        .fetch_one(&mut *tx)
+        .await?;
+        if used > MAX_SUBMISSIONS {
+            return Ok(Vec::new());
+        }
+        if !item.accepts(text) {
+            // The attempt counts even though it was wrong.
+            tx.commit().await?;
+            return Ok(Vec::new());
+        }
+    }
+    if current.sudden && current.mode != TriviaRoomMode::Team {
         // Sudden death is between the players tied at the top only.
         let ranked = scores(&mut tx, open.id).await?;
         let top = ranked.first().map_or(0, |(_, points)| *points);
@@ -570,7 +692,7 @@ pub async fn trivia_room_answer_v1(
          ON CONFLICT (match_id, player) DO UPDATE SET points = minigame_trivia_room_scores.points + 1",
     )
     .bind(open.id)
-    .bind(user)
+    .bind(scorer)
     .execute(&mut *tx)
     .await?;
     let mut events = vec![TriviaRoomEvent::RoundSolved {
@@ -641,7 +763,17 @@ pub async fn trivia_room_sweep_v1(pool: &PgPool) -> Result<Vec<(u64, TriviaRoomE
 
 #[cfg(test)]
 mod tests {
-    use super::{TriviaRoomMode, pick, window};
+    use super::{TriviaRoomMode, answer_shaped, pick, window};
+
+    #[test]
+    fn only_short_single_line_messages_count_as_answer_submissions() {
+        assert!(answer_shaped("Ankara"));
+        assert!(answer_shaped("  New Delhi "));
+        assert!(!answer_shaped(""));
+        assert!(!answer_shaped("one two three four five six"));
+        assert!(!answer_shaped("line one\nline two"));
+        assert!(!answer_shaped(&"x".repeat(61)));
+    }
 
     #[test]
     fn windows_follow_the_frozen_deadlines() {

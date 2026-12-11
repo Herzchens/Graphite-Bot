@@ -4889,10 +4889,10 @@ fn render_trivia_room(event: &graphite_services::TriviaRoomEvent) -> String {
     match event {
         TriviaRoomEvent::Created { mode } => format!(
             "Trivia {} lobby open (2-8 players)! `g mg troom join`, then the owner runs `g mg troom start`.",
-            if *mode == TriviaRoomMode::Room {
-                "Room"
-            } else {
-                "Co-op"
+            match mode {
+                TriviaRoomMode::Room => "Room",
+                TriviaRoomMode::Team => "Team",
+                TriviaRoomMode::CoOp => "Co-op",
             }
         ),
         TriviaRoomEvent::Joined { players } => format!("Joined ({players} players)."),
@@ -4907,7 +4907,9 @@ fn render_trivia_room(event: &graphite_services::TriviaRoomEvent) -> String {
             seconds,
         } => {
             if *sudden {
-                format!("**Sudden death {round}** ({seconds} s, tied players only): {prompt}")
+                format!(
+                    "**Sudden death {round}** ({seconds} s, first correct answer wins): {prompt}"
+                )
             } else {
                 format!("**Round {round}/{rounds}** ({seconds} s): {prompt}")
             }
@@ -4929,7 +4931,22 @@ fn render_trivia_room(event: &graphite_services::TriviaRoomEvent) -> String {
                 .enumerate()
                 .map(|(index, (user, points))| format!("{}. <@{user}> — {points}", index + 1))
                 .collect();
-            if *mode == TriviaRoomMode::CoOp {
+            if *mode == TriviaRoomMode::Team {
+                let teams: Vec<String> = scores
+                    .iter()
+                    .map(|(team, points)| {
+                        format!("Team {} — {points}", if *team == 0 { "A" } else { "B" })
+                    })
+                    .collect();
+                if *tied {
+                    format!(
+                        "🏁 Trivia Team-v-Team over: a shared tie.\n{}",
+                        teams.join("\n")
+                    )
+                } else {
+                    format!("🏁 Trivia Team-v-Team over!\n{}", teams.join("\n"))
+                }
+            } else if *mode == TriviaRoomMode::CoOp {
                 let team: i32 = scores.iter().map(|(_, points)| points).sum();
                 format!(
                     "🏁 Trivia Co-op over: the team scored {team}/{rounds}.\n{}",
@@ -5733,6 +5750,7 @@ impl Handler {
                     match word {
                         "coop" => mode = graphite_services::TriviaRoomMode::CoOp,
                         "room" => mode = graphite_services::TriviaRoomMode::Room,
+                        "team" => mode = graphite_services::TriviaRoomMode::Team,
                         "en" => language = graphite_services::TriviaLanguage::English,
                         "vi" => language = graphite_services::TriviaLanguage::Vietnamese,
                         "easy" => difficulty = graphite_services::TriviaDifficulty::Easy,
@@ -5741,7 +5759,7 @@ impl Handler {
                         "expert" => difficulty = graphite_services::TriviaDifficulty::Expert,
                         _ => {
                             return Some(Reply::private(
-                                "Usage: `g mg troom create [coop|room] [en|vi] [easy|normal|hard|expert]`.",
+                                "Usage: `g mg troom create [coop|room|team] [en|vi] [easy|normal|hard|expert]`.",
                             ));
                         }
                     }
@@ -5760,7 +5778,7 @@ impl Handler {
             Some("leave") => graphite_services::trivia_room_leave_v1(pool, channel, user).await,
             _ => {
                 return Some(Reply::private(
-                    "Trivia multiplayer (2-8 players, no rewards, 5 rounds): `g mg troom create [coop|room] [en|vi] [easy|normal|hard|expert]`, `join`, `start` (owner), `leave`. Post the exact answer as your whole message.",
+                    "Trivia multiplayer (2-8 players, no rewards, 5 rounds): `g mg troom create [coop|room|team] [en|vi] [easy|normal|hard|expert]`, `join`, `start` (owner), `leave`. Team needs an even 4-8 players. Post the exact answer as your whole message.",
                 ));
             }
         };
