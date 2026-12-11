@@ -4097,6 +4097,24 @@ impl ChainCache {
         }
     }
 
+    /// True at most once per `seconds` for `key` (used to bound activity writes).
+    fn throttle(&self, key: u64, seconds: u64) -> bool {
+        let Ok(mut inputs) = self.last_input.lock() else {
+            return false;
+        };
+        if inputs.len() > 50_000 {
+            inputs.clear();
+        }
+        let now = std::time::Instant::now();
+        match inputs.get(&key) {
+            Some(at) if now.duration_since(*at) < std::time::Duration::from_secs(seconds) => false,
+            _ => {
+                inputs.insert(key, now);
+                true
+            }
+        }
+    }
+
     /// The 0.75 s per-actor input floor.
     fn allow(&self, actor: u64) -> bool {
         let Ok(mut inputs) = self.last_input.lock() else {
@@ -4120,6 +4138,7 @@ struct Handler {
     app: Arc<App>,
     sweeper_started: std::sync::atomic::AtomicBool,
     chains: ChainCache,
+    ambient: ChainCache,
     dev_guild_id: Option<u64>,
     bot_user_id: AtomicU64,
 }
@@ -4179,7 +4198,10 @@ impl EventHandler for Handler {
         };
         let special = match self.wordchain_config(&command).await {
             Some(reply) => Some(reply),
-            None => self.bomb_slash(&ctx.http, &command).await,
+            None => match self.ambient_config(&command).await {
+                Some(reply) => Some(reply),
+                None => self.bomb_slash(&ctx.http, &command).await,
+            },
         };
         let reply = if let Some(reply) = special {
             reply
@@ -4263,6 +4285,7 @@ impl EventHandler for Handler {
                     .is_none()
                 {
                     self.wordchain_message(&ctx, &message).await;
+                    self.ambient_message(&ctx, &message).await;
                 }
             }
             return;
@@ -4359,6 +4382,14 @@ async fn bomb_party_sweeper(app: Arc<App>, http: Arc<serenity::http::Http>) {
             }
             Err(error) => warn!(%error, "Typing Race sweep failed"),
         }
+        match graphite_services::trivia_ambient_sweep_v1(app.store.pool()).await {
+            Ok(posts) => {
+                for (channel, event) in posts {
+                    post_text(&http, channel, Some(render_ambient(&event))).await;
+                }
+            }
+            Err(error) => warn!(%error, "Ambient Trivia sweep failed"),
+        }
         match graphite_services::werewolf_sweep_v1(app.store.pool()).await {
             Ok(posts) => {
                 for (channel, event) in posts {
@@ -4382,6 +4413,22 @@ async fn bomb_party_sweeper(app: Arc<App>, http: Arc<serenity::http::Http>) {
                 }
             }
             Err(error) => warn!(%error, "Bomb Party sweep failed"),
+        }
+    }
+}
+
+fn render_ambient(event: &graphite_services::AmbientEvent) -> String {
+    match event {
+        graphite_services::AmbientEvent::Asked {
+            prompt,
+            seconds,
+            difficulty,
+            money,
+        } => format!(
+            "**Trivia** ({difficulty}, {money} Money, {seconds} s): {prompt}\nType the exact answer as your whole message."
+        ),
+        graphite_services::AmbientEvent::TimedOut { answer } => {
+            format!("Time is up. The answer was **{answer}**.")
         }
     }
 }
@@ -5900,6 +5947,125 @@ impl Handler {
         }
     }
 
+    /// Records human activity in an Ambient Trivia channel and settles a correct answer.
+    async fn ambient_message(&self, ctx: &Context, message: &Message) {
+        if message.guild_id.is_none() {
+            return;
+        }
+        let pool = self.app.store.pool();
+        let channel = message.channel_id.get();
+        let enabled = match self.ambient.channel(channel) {
+            Some(enabled) => enabled.is_some(),
+            None => {
+                let enabled = graphite_services::trivia_ambient_enabled_v1(pool, channel)
+                    .await
+                    .unwrap_or_else(|error| {
+                        warn!(%error, "ambient trivia channel lookup failed");
+                        false
+                    });
+                self.ambient
+                    .remember(channel, enabled.then_some(ChainLanguage::English));
+                enabled
+            }
+        };
+        if !enabled {
+            return;
+        }
+        if self.ambient.throttle(channel, 30)
+            && let Err(error) = graphite_services::trivia_ambient_activity_v1(pool, channel).await
+        {
+            warn!(%error, "ambient trivia activity write failed");
+        }
+        if !self.chains.allow(message.author.id.get()) {
+            return;
+        }
+        let outcome = graphite_services::commit_trivia_ambient_answer_v1(
+            pool,
+            channel,
+            message.author.id.get(),
+            message.id.get(),
+            &message.content,
+        )
+        .await;
+        match outcome {
+            Ok(graphite_services::AmbientOutcome::Ignored) => {}
+            Ok(graphite_services::AmbientOutcome::Cooldown(_)) => {
+                if let Err(error) = message.react(&ctx.http, '⏳').await {
+                    warn!(%error, "failed to react to an Ambient Trivia cooldown");
+                }
+            }
+            Ok(graphite_services::AmbientOutcome::Solved {
+                answer,
+                difficulty,
+                reward,
+            }) => {
+                let text = format!(
+                    "Correct: **{answer}** ({difficulty}). +{} Money, +{} AEXP, +{} Account XP",
+                    reward.money, reward.activity_xp, reward.account_xp
+                );
+                if let Err(error) = message.reply(&ctx.http, text).await {
+                    warn!(%error, "failed to announce an Ambient Trivia answer");
+                }
+            }
+            Err(error) => warn!(%error, "ambient trivia answer failed"),
+        }
+    }
+
+    /// `/minigame input:ambient <en|vi|off>`: needs Manage Channels in the channel's guild.
+    async fn ambient_config(&self, command: &serenity::all::CommandInteraction) -> Option<Reply> {
+        let input = command.data.options.iter().find_map(|option| {
+            match (option.name.as_str(), &option.value) {
+                ("input", CommandDataOptionValue::String(value)) => Some(value.to_lowercase()),
+                _ => None,
+            }
+        })?;
+        let setting = input.strip_prefix("ambient")?.trim().to_owned();
+        let (Some(guild), Some(member)) = (command.guild_id, command.member.as_ref()) else {
+            return Some(Reply::private(
+                "Ambient Trivia is set up inside a server channel.",
+            ));
+        };
+        if !member
+            .permissions
+            .is_some_and(|permissions| permissions.manage_channels())
+        {
+            return Some(Reply::private(
+                "Setting up Ambient Trivia needs the Manage Channels permission.",
+            ));
+        }
+        let language = match setting.as_str() {
+            "en" => Some(graphite_services::AmbientLanguage::English),
+            "vi" => Some(graphite_services::AmbientLanguage::Vietnamese),
+            "off" => None,
+            _ => {
+                return Some(Reply::private(
+                    "Usage: `/minigame input:ambient en|vi|off`.",
+                ));
+            }
+        };
+        let channel = command.channel_id.get();
+        let result = graphite_services::configure_trivia_ambient_channel_v1(
+            self.app.store.pool(),
+            guild.get(),
+            channel,
+            command.user.id.get(),
+            language,
+        )
+        .await;
+        self.ambient
+            .remember(channel, language.map(|_| ChainLanguage::English));
+        Some(match result {
+            Ok(()) if language.is_some() => Reply::public(
+                "Ambient Trivia is on in this channel. A question can appear while people are talking, at most 10 per hour per server.",
+            ),
+            Ok(()) => Reply::public("Ambient Trivia is off in this channel."),
+            Err(error) => {
+                warn!(%error, "ambient trivia setup failed");
+                Reply::private("Unable to change Ambient Trivia right now.")
+            }
+        })
+    }
+
     /// `/minigame input:wordchain <en|vi|off>`: needs Manage Channels in the channel's guild.
     async fn wordchain_config(&self, command: &serenity::all::CommandInteraction) -> Option<Reply> {
         let input = command.data.options.iter().find_map(|option| {
@@ -6645,7 +6811,7 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
             .add_option(CreateCommandOption::new(
                 CommandOptionType::String,
                 "input",
-                "math, wordle, hangman, a guess, skip or wordchain en|vi|off",
+                "math, wordle, hangman, a guess, skip, wordchain en|vi|off or ambient en|vi|off",
             )),
         CreateCommand::new("quests")
             .description("View, claim or reroll your Daily and Weekly quests")
@@ -6859,6 +7025,7 @@ async fn main() -> Result<()> {
     let handler = Handler {
         app,
         chains: ChainCache::default(),
+        ambient: ChainCache::default(),
         sweeper_started: std::sync::atomic::AtomicBool::new(false),
         dev_guild_id: settings.dev_guild_id,
         bot_user_id: AtomicU64::new(0),

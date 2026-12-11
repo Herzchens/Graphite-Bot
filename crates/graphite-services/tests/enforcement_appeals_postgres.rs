@@ -98,6 +98,17 @@ async fn durations_expire_and_appeals_overturn_with_compensation() {
         Err(CaseError::AlreadyAppealed)
     ));
 
+    // The open list is a 20-row batch; clear rows other tests left so this case is inside it.
+    while let Some((case_no, _, _)) = enforcement_compensations_open_v1(pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .next()
+    {
+        enforcement_compensation_applied_v1(pool, case_no)
+            .await
+            .unwrap();
+    }
     // A human overturns it: released, verdict cleared, compensation recorded once.
     enforcement_appeal_resolve_v1(pool, operator, appeal.id, true)
         .await

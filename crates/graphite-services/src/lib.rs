@@ -4,6 +4,7 @@ mod automation;
 mod automation_fisher;
 mod guessr_solo;
 mod guessr_streak;
+mod trivia_ambient;
 mod trivia_solo;
 pub mod werewolf;
 pub mod werewolf_narration;
@@ -853,6 +854,11 @@ pub use trade::{
     TRADE_FEE_BP, TRADE_MAX_ITEM_KINDS, TRADE_TIMEOUT_SECONDS, TradeAction, TradeError,
     TradeReceiptV1, TradeSideView, TradeView, commit_trade_request_v1, expire_trades, load_trade,
     trade_fee_split,
+};
+pub use trivia_ambient::{
+    AmbientError, AmbientEvent, AmbientLanguage, AmbientOutcome, commit_trivia_ambient_answer_v1,
+    configure_trivia_ambient_channel_v1, trivia_ambient_activity_v1, trivia_ambient_enabled_v1,
+    trivia_ambient_sweep_v1,
 };
 pub use trivia_solo::{
     TriviaDifficulty, TriviaError, TriviaInput, TriviaLanguage, TriviaReceiptV1, TriviaStatus,
