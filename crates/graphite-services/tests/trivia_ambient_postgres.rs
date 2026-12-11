@@ -41,14 +41,32 @@ async fn due(store: &PgStore, channel: u64) {
 }
 
 async fn ask(store: &PgStore, channel: u64) -> Vec<AmbientEvent> {
-    due(store, channel).await;
-    trivia_ambient_sweep_v1(store.pool())
+    // A concurrent sweep in another test may hold this channel's row and make ours skip it, so
+    // retry until the channel has an open question (or a few attempts pass).
+    let mut events = Vec::new();
+    for _ in 0..20 {
+        due(store, channel).await;
+        events.extend(
+            trivia_ambient_sweep_v1(store.pool())
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|(posted, _)| *posted == channel)
+                .map(|(_, event)| event),
+        );
+        let open: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM trivia_ambient_questions WHERE channel_id = $1",
+        )
+        .bind(i64::try_from(channel).unwrap())
+        .fetch_one(store.pool())
         .await
-        .unwrap()
-        .into_iter()
-        .filter(|(posted, _)| *posted == channel)
-        .map(|(_, event)| event)
-        .collect()
+        .unwrap();
+        if open > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    events
 }
 
 async fn open_answer(store: &PgStore, channel: u64) -> String {
@@ -67,7 +85,10 @@ async fn open_answer(store: &PgStore, channel: u64) -> String {
 }
 
 async fn claim(store: &PgStore, channel: u64, user: u64, text: &str) -> AmbientOutcome {
-    let message = u64::try_from(Uuid::now_v7().as_u128() >> 70).unwrap() + 1;
+    // Discord message ids are unique, so tests running in parallel must not share one.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let message = (u64::try_from(Uuid::now_v7().as_u128() >> 70).unwrap() << 8)
+        + NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     commit_trivia_ambient_answer_v1(store.pool(), channel, user, message, text)
         .await
         .unwrap()

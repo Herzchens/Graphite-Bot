@@ -3363,7 +3363,7 @@ fn quest_objective(template: &str) -> &str {
     }
 }
 
-const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Daily Guessr (once a day, up to 4,000 Money): `g mg daily guessr [en|vi]`, then `g mg daily guess <country>` x5. Guessr Streak: `g mg streak [en|vi]`, then `g mg sguess <country>` until the first miss (10 min cooldown). Guessr flags: `g mg guessr [en|vi] [easy|normal|hard|expert]`, then `g mg guess <country>` (one guess) or `g mg guessr reveal`. Trivia practice (no rewards): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20]`, then `g mg answer <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room), `g mg werewolf` (Voice Werewolf, text mode). No AI, solver or macro in rewarded games.";
+const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Daily Guessr (once a day, up to 4,000 Money): `g mg daily guessr [en|vi]`, then `g mg daily guess <country>` x5. Guessr Streak: `g mg streak [en|vi]`, then `g mg sguess <country>` until the first miss (10 min cooldown). Guessr flags: `g mg guessr [en|vi] [easy|normal|hard|expert]`, then `g mg guess <country>` (one guess) or `g mg guessr reveal`. Trivia practice (no rewards): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20]`, then `g mg answer <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room), `g mg werewolf` (Voice Werewolf, text mode), `g mg troom` (Trivia Co-op/Room). No AI, solver or macro in rewarded games.";
 
 #[derive(Clone, Debug)]
 enum MinigameRequest {
@@ -4173,6 +4173,11 @@ impl EventHandler for Handler {
                 warn!(%error, "failed to load active Math Rush Co-op channels");
             }
             if let Err(error) =
+                graphite_services::trivia_room_load_active_v1(self.app.store.pool()).await
+            {
+                warn!(%error, "failed to load active Trivia room channels");
+            }
+            if let Err(error) =
                 graphite_services::wordle_room_load_active_v1(self.app.store.pool()).await
             {
                 warn!(%error, "failed to load active Wordle Co-op channels");
@@ -4273,6 +4278,7 @@ impl EventHandler for Handler {
             if !self.bomb_message(&ctx, &message).await
                 && !self.race_message(&ctx, &message).await
                 && !self.wordle_coop_message(&ctx, &message).await
+                && !self.trivia_room_message(&ctx, &message).await
                 && !self.hangman_coop_message(&ctx, &message).await
                 && !self.relay_message(&ctx, &message).await
                 && !self.math_coop_message(&ctx, &message).await
@@ -4365,6 +4371,14 @@ async fn bomb_party_sweeper(app: Arc<App>, http: Arc<serenity::http::Http>) {
                 }
             }
             Err(error) => warn!(%error, "Math Rush room sweep failed"),
+        }
+        match graphite_services::trivia_room_sweep_v1(app.store.pool()).await {
+            Ok(posts) => {
+                for (channel, event) in posts {
+                    post_text(&http, channel, Some(render_trivia_room(&event))).await;
+                }
+            }
+            Err(error) => warn!(%error, "Trivia room sweep failed"),
         }
         match graphite_services::wordle_room_sweep_v1(app.store.pool()).await {
             Ok(posts) => {
@@ -4781,6 +4795,67 @@ First problem: **{problem}**",
     })
 }
 
+fn render_trivia_room(event: &graphite_services::TriviaRoomEvent) -> String {
+    use graphite_services::{TriviaRoomEvent, TriviaRoomMode};
+    match event {
+        TriviaRoomEvent::Created { mode } => format!(
+            "Trivia {} lobby open (2-8 players)! `g mg troom join`, then the owner runs `g mg troom start`.",
+            if *mode == TriviaRoomMode::Room {
+                "Room"
+            } else {
+                "Co-op"
+            }
+        ),
+        TriviaRoomEvent::Joined { players } => format!("Joined ({players} players)."),
+        TriviaRoomEvent::Left => "Left the lobby.".to_owned(),
+        TriviaRoomEvent::Cancelled => "The owner left; the lobby is cancelled.".to_owned(),
+        TriviaRoomEvent::LobbyExpired => "The Trivia lobby expired.".to_owned(),
+        TriviaRoomEvent::Question {
+            round,
+            rounds,
+            sudden,
+            prompt,
+            seconds,
+        } => {
+            if *sudden {
+                format!("**Sudden death {round}** ({seconds} s, tied players only): {prompt}")
+            } else {
+                format!("**Round {round}/{rounds}** ({seconds} s): {prompt}")
+            }
+        }
+        TriviaRoomEvent::RoundSolved { player, answer } => {
+            format!("✅ <@{player}> got it: **{answer}**.")
+        }
+        TriviaRoomEvent::RoundTimedOut { answer } => {
+            format!("Time is up. The answer was **{answer}**.")
+        }
+        TriviaRoomEvent::Settled {
+            mode,
+            rounds,
+            scores,
+            tied,
+        } => {
+            let lines: Vec<String> = scores
+                .iter()
+                .enumerate()
+                .map(|(index, (user, points))| format!("{}. <@{user}> — {points}", index + 1))
+                .collect();
+            if *mode == TriviaRoomMode::CoOp {
+                let team: i32 = scores.iter().map(|(_, points)| points).sum();
+                format!(
+                    "🏁 Trivia Co-op over: the team scored {team}/{rounds}.\n{}",
+                    lines.join("\n")
+                )
+            } else if *tied {
+                format!("🏁 Trivia Room over: a shared tie.\n{}", lines.join("\n"))
+            } else {
+                format!("🏁 Trivia Room over!\n{}", lines.join("\n"))
+            }
+        }
+        TriviaRoomEvent::Forfeit { player } => format!("<@{player}> left the game."),
+    }
+}
+
 fn render_wordle_room(event: &WordleRoomEvent) -> Option<String> {
     let tiles = |marks: &str| -> String {
         marks
@@ -5065,6 +5140,7 @@ impl Handler {
                 || lower.starts_with("truths")
                 || lower.starts_with("race")
                 || lower.starts_with("wroom")
+                || lower.starts_with("troom")
                 || lower.starts_with("hroom")
                 || lower.starts_with("relay")
                 || lower.starts_with("mrush"))
@@ -5460,6 +5536,96 @@ impl Handler {
         })
     }
 
+    /// `g mg troom create [coop|room] [en|vi] [easy|normal|hard|expert]`, `join`, `start`, `leave`.
+    async fn trivia_room_command(
+        &self,
+        (guild, channel, user): (u64, u64, u64),
+        input: &str,
+    ) -> Option<Reply> {
+        let lower = input.trim().to_ascii_lowercase();
+        let rest = lower.strip_prefix("troom")?;
+        if !rest.is_empty() && !rest.starts_with(' ') {
+            return None;
+        }
+        let mut parts = rest.split_whitespace();
+        let pool = self.app.store.pool();
+        let result = match parts.next() {
+            Some("create") => {
+                let mut mode = graphite_services::TriviaRoomMode::CoOp;
+                let mut language = graphite_services::TriviaLanguage::English;
+                let mut difficulty = graphite_services::TriviaDifficulty::Normal;
+                for word in parts {
+                    match word {
+                        "coop" => mode = graphite_services::TriviaRoomMode::CoOp,
+                        "room" => mode = graphite_services::TriviaRoomMode::Room,
+                        "en" => language = graphite_services::TriviaLanguage::English,
+                        "vi" => language = graphite_services::TriviaLanguage::Vietnamese,
+                        "easy" => difficulty = graphite_services::TriviaDifficulty::Easy,
+                        "normal" => difficulty = graphite_services::TriviaDifficulty::Normal,
+                        "hard" => difficulty = graphite_services::TriviaDifficulty::Hard,
+                        "expert" => difficulty = graphite_services::TriviaDifficulty::Expert,
+                        _ => {
+                            return Some(Reply::private(
+                                "Usage: `g mg troom create [coop|room] [en|vi] [easy|normal|hard|expert]`.",
+                            ));
+                        }
+                    }
+                }
+                graphite_services::trivia_room_create_v1(
+                    pool,
+                    guild,
+                    channel,
+                    user,
+                    (mode, language, difficulty),
+                )
+                .await
+            }
+            Some("join") => graphite_services::trivia_room_join_v1(pool, channel, user).await,
+            Some("start") => graphite_services::trivia_room_start_v1(pool, channel, user).await,
+            Some("leave") => graphite_services::trivia_room_leave_v1(pool, channel, user).await,
+            _ => {
+                return Some(Reply::private(
+                    "Trivia multiplayer (2-8 players, no rewards, 5 rounds): `g mg troom create [coop|room] [en|vi] [easy|normal|hard|expert]`, `join`, `start` (owner), `leave`. Post the exact answer as your whole message.",
+                ));
+            }
+        };
+        Some(match result {
+            Ok(events) => {
+                let text: Vec<String> = events.iter().map(render_trivia_room).collect();
+                Reply::public(text.join("\n"))
+            }
+            Err(error) => Reply::private(format!("Trivia: {error}")),
+        })
+    }
+
+    /// Whether the message was handled as an answer in an active Trivia room.
+    async fn trivia_room_message(&self, ctx: &Context, message: &Message) -> bool {
+        let channel = message.channel_id.get();
+        if message.guild_id.is_none() || !graphite_services::trivia_room_channel_active(channel) {
+            return false;
+        }
+        if !self.chains.allow(message.author.id.get()) {
+            return true;
+        }
+        match graphite_services::trivia_room_answer_v1(
+            self.app.store.pool(),
+            channel,
+            message.author.id.get(),
+            message.id.get(),
+            &message.content,
+        )
+        .await
+        {
+            Ok(events) => {
+                for event in &events {
+                    post_text(&ctx.http, channel, Some(render_trivia_room(event))).await;
+                }
+            }
+            Err(error) => warn!(%error, "trivia room answer failed"),
+        }
+        true
+    }
+
     /// Whether the message was handled as a Wordle Co-op guess in its channel.
     async fn wordle_coop_message(&self, ctx: &Context, message: &Message) -> bool {
         let channel = message.channel_id.get();
@@ -5795,6 +5961,11 @@ impl Handler {
         if input.trim().to_ascii_lowercase().starts_with("mrush") {
             return self
                 .math_room_command(http, slash, (guild, channel, user), input)
+                .await;
+        }
+        if input.trim().to_ascii_lowercase().starts_with("troom") {
+            return self
+                .trivia_room_command((guild, channel, user), input)
                 .await;
         }
         if input.trim().to_ascii_lowercase().starts_with("wroom") {
