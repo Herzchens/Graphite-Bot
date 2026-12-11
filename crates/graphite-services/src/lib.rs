@@ -6,6 +6,7 @@ mod guessr_solo;
 mod guessr_streak;
 mod trivia_solo;
 pub mod werewolf;
+pub mod werewolf_narration;
 mod werewolf_room;
 pub use automation_fisher::{FisherCollectReceiptV1, commit_fisher_collect_v1};
 mod automation_trip;
