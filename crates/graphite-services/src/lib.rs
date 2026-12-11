@@ -25,6 +25,7 @@ mod combat_encounter;
 mod combat_monsters;
 mod combat_rewards;
 mod content_report;
+mod daily_guessr;
 mod daily_hangman;
 mod daily_wordle;
 mod detectors;
@@ -239,6 +240,7 @@ pub use content_report::{
     ContentReport, ReportCategory, ReportError, ReportOutcome, report_close_v1, report_get_v1,
     report_hold_v1, report_truths_v1, reports_open_v1, reports_purge_v1,
 };
+pub use daily_guessr::{DailyGuessrReceiptV1, commit_daily_guessr_request_v1};
 pub use daily_hangman::commit_daily_hangman_request_v1;
 pub use daily_wordle::commit_daily_wordle_request_v1;
 pub use detectors::{
