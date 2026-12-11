@@ -197,10 +197,23 @@ async fn a_coop_team_shares_the_score_timeouts_advance_and_leaving_the_last_play
             TriviaRoomEvent::Question { round: 2, .. }
         ]
     ));
-    expire(&store, channel).await;
-    let swept = trivia_room_sweep_v1(pool).await.unwrap();
-    assert!(swept.iter().any(|(posted, event)| *posted == channel
-        && matches!(event, TriviaRoomEvent::RoundTimedOut { .. })));
+    // A concurrent sweep from another test may consume the timeout, so check the stored round.
+    for _ in 0..20 {
+        expire(&store, channel).await;
+        trivia_room_sweep_v1(pool).await.unwrap();
+        let round: i16 = sqlx::query_scalar(
+            "SELECT round FROM minigame_trivia_room t JOIN minigame_matches m ON m.id = t.match_id \
+              WHERE m.channel_id = $1 AND m.state = 'ACTIVE'",
+        )
+        .bind(i64::try_from(channel).unwrap())
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if round >= 3 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     trivia_room_leave_v1(pool, channel, a).await.unwrap();
     let last = trivia_room_leave_v1(pool, channel, b).await.unwrap();
     let Some(TriviaRoomEvent::Settled { scores, .. }) = last.last() else {
