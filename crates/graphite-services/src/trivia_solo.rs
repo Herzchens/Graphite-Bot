@@ -24,7 +24,7 @@ pub enum TriviaLanguage {
 }
 
 impl TriviaLanguage {
-    const fn code(self) -> &'static str {
+    pub(crate) const fn code(self) -> &'static str {
         match self {
             Self::English => "en",
             Self::Vietnamese => "vi",
@@ -41,7 +41,7 @@ pub enum TriviaDifficulty {
 }
 
 impl TriviaDifficulty {
-    const fn code(self) -> &'static str {
+    pub(crate) const fn code(self) -> &'static str {
         match self {
             Self::Easy => "EASY",
             Self::Normal => "NORMAL",

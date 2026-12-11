@@ -5,6 +5,7 @@ mod automation_fisher;
 mod guessr_solo;
 mod guessr_streak;
 mod trivia_ambient;
+mod trivia_room;
 mod trivia_solo;
 pub mod werewolf;
 pub mod werewolf_narration;
@@ -859,6 +860,11 @@ pub use trivia_ambient::{
     AmbientError, AmbientEvent, AmbientLanguage, AmbientOutcome, commit_trivia_ambient_answer_v1,
     configure_trivia_ambient_channel_v1, trivia_ambient_activity_v1, trivia_ambient_enabled_v1,
     trivia_ambient_sweep_v1,
+};
+pub use trivia_room::{
+    TriviaRoomEvent, TriviaRoomMode, trivia_room_answer_v1, trivia_room_channel_active,
+    trivia_room_create_v1, trivia_room_join_v1, trivia_room_leave_v1, trivia_room_load_active_v1,
+    trivia_room_start_v1, trivia_room_sweep_v1,
 };
 pub use trivia_solo::{
     TriviaDifficulty, TriviaError, TriviaInput, TriviaLanguage, TriviaReceiptV1, TriviaStatus,
