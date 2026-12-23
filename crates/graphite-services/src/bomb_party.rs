@@ -354,6 +354,17 @@ pub(crate) async fn claim_lease(
     user: i64,
     id: Uuid,
 ) -> Result<(), BombError> {
+    crate::minigame_envelope::lock_minigame_seat(tx, user).await?;
+    let player: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM players WHERE discord_user_id = $1")
+            .bind(user)
+            .fetch_optional(&mut **tx)
+            .await?;
+    if let Some(player) = player
+        && crate::minigame_envelope::solo_run_live(tx, player).await?
+    {
+        return Err(BombError::AlreadyPlaying);
+    }
     sqlx::query("INSERT INTO minigame_player_leases (discord_user_id, match_id) VALUES ($1, $2)")
         .bind(user)
         .bind(id)

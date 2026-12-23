@@ -44,6 +44,21 @@ async fn a_werewolf_room_runs_from_lobby_through_the_night_script_and_survives_r
     let (guild, channel) = (base + 1, base + 2);
     let players: Vec<u64> = (0..6).map(|offset| base + 10 + offset).collect();
 
+    assert!(
+        matches!(
+            werewolf_create_v1(pool, guild, channel, players[0]).await,
+            Err(BombError::BadStatement(_))
+        ),
+        "a player needs a Graphite account"
+    );
+    for player in &players {
+        sqlx::query("INSERT INTO players (id, discord_user_id) VALUES ($1, $2)")
+            .bind(Uuid::now_v7())
+            .bind(i64::try_from(*player).unwrap())
+            .execute(pool)
+            .await
+            .unwrap();
+    }
     werewolf_create_v1(pool, guild, channel, players[0])
         .await
         .unwrap();

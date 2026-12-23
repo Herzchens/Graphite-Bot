@@ -596,6 +596,23 @@ async fn save(
     Ok(())
 }
 
+/// Active players need a Graphite account (§93.19); other multiplayer games do not.
+async fn require_account(tx: &mut Transaction<'_, Postgres>, user: i64) -> Result<(), BombError> {
+    let registered: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM players WHERE discord_user_id = $1 AND status = 'ACTIVE')",
+    )
+    .bind(user)
+    .fetch_one(&mut **tx)
+    .await?;
+    if registered {
+        Ok(())
+    } else {
+        Err(BombError::BadStatement(
+            "players need a Graphite account; use /register first",
+        ))
+    }
+}
+
 pub async fn werewolf_create_v1(
     pool: &PgPool,
     guild_id: u64,
@@ -609,6 +626,7 @@ pub async fn werewolf_create_v1(
     );
     let id = graphite_core::OperationId::new().as_uuid();
     let mut tx = pool.begin().await?;
+    require_account(&mut tx, owner).await?;
     sqlx::query(
         "INSERT INTO minigame_matches (id, game, guild_id, channel_id, language, owner_discord, \
                 state, lobby_expires_at) \
@@ -647,6 +665,7 @@ pub async fn werewolf_join_v1(
 ) -> Result<Vec<WerewolfEvent>, BombError> {
     let (channel, user) = (snowflake(channel_id)?, snowflake(user)?);
     let mut tx = pool.begin().await?;
+    require_account(&mut tx, user).await?;
     let (open, _) = lock_match(&mut tx, channel, "LOBBY", GAME)
         .await?
         .ok_or(BombError::NoLobby)?;

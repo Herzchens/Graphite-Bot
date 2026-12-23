@@ -3399,6 +3399,22 @@ fn quest_objective(template: &str) -> &str {
     }
 }
 
+/// First words of the multiplayer `/minigame` inputs.
+const ROOM_GAMES: [&str; 10] = [
+    "bomb", "relay", "hroom", "mrush", "groom", "troom", "wroom", "race", "truths", "werewolf",
+];
+
+/// Whether plain messages in this channel are moves of a running multiplayer game.
+fn room_game_active(channel: u64) -> bool {
+    graphite_services::bomb_party_channel_active(channel)
+        || graphite_services::race_channel_active(channel)
+        || graphite_services::wordle_coop_channel_active(channel)
+        || graphite_services::trivia_room_channel_active(channel)
+        || graphite_services::hangman_coop_channel_active(channel)
+        || graphite_services::relay_channel_active(channel)
+        || graphite_services::math_coop_channel_active(channel)
+}
+
 const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Daily Guessr (once a day, up to 4,000 Money): `g mg daily guessr [en|vi]`, then `g mg daily guess <country>` x5. Guessr Streak: `g mg streak [en|vi]`, then `g mg sguess <country>` until the first miss (10 min cooldown). Guessr flags: `g mg guessr [en|vi] [easy|normal|hard|expert]`, then `g mg guess <country>` (one guess) or `g mg guessr reveal`. Trivia practice (no rewards): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20]`, then `g mg answer <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room), `g mg werewolf` (Voice Werewolf, text mode), `g mg troom` (Trivia Co-op/Room), `g mg groom` (Guessr Co-op/Room). No AI, solver or macro in rewarded games.";
 
 #[derive(Clone, Debug)]
@@ -4314,6 +4330,19 @@ impl EventHandler for Handler {
             return;
         }
         let Some(parsed) = parse_text_command(&message.content, bot_user_id, None) else {
+            if message.guild_id.is_some()
+                && room_game_active(message.channel_id.get())
+                && self
+                    .app
+                    .gate_reply(
+                        message.author.id.get(),
+                        graphite_services::EnforcementGate::Commands,
+                    )
+                    .await
+                    .is_some()
+            {
+                return;
+            }
             if !self.bomb_message(&ctx, &message).await
                 && !self.race_message(&ctx, &message).await
                 && !self.wordle_coop_message(&ctx, &message).await
@@ -6177,6 +6206,17 @@ impl Handler {
         user: u64,
         input: &str,
     ) -> Option<Reply> {
+        let first = input.split_whitespace().next()?.to_ascii_lowercase();
+        // A frozen account cannot play, but it may always give up its seat.
+        if ROOM_GAMES.contains(&first.as_str())
+            && !input.trim().to_ascii_lowercase().ends_with(" leave")
+            && let Some(blocked) = self
+                .app
+                .gate_reply(user, graphite_services::EnforcementGate::Commands)
+                .await
+        {
+            return Some(blocked);
+        }
         if input.trim().to_ascii_lowercase().starts_with("relay") {
             return self.relay_command((guild, channel, user), input).await;
         }
