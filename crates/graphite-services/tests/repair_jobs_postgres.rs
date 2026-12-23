@@ -65,7 +65,20 @@ async fn damaged_forged_gear_can_be_cancelled_with_refund_or_repaired_once() {
         confirmed_money_cost: money,
     };
     let before = (wallet(&store, player).await, wood(&store, player).await);
+    // The running job's length in seconds.
+    let length = async || -> f64 {
+        sqlx::query_scalar(
+            "SELECT EXTRACT(EPOCH FROM r.ready_at - j.created_at)::float8 FROM repair_jobs r \
+               JOIN service_jobs j ON j.id = r.job_id \
+              WHERE r.item_instance_id = $1 AND j.state = 'RUNNING'",
+        )
+        .bind(item)
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+    };
     act(start).await.unwrap();
+    let ordinary = length().await;
     assert!(matches!(
         act(start).await,
         Err(RepairError::ItemUnavailable)
@@ -76,7 +89,20 @@ async fn damaged_forged_gear_can_be_cancelled_with_refund_or_repaired_once() {
     assert_eq!(wood(&store, player).await, before.1 - units + units * 4 / 5);
     assert_eq!(state(&store, item).await, ("TOOL_LOCKER".to_owned(), 0));
 
+    // Enough Rebirths reach the 10% cap; the price is unchanged.
+    sqlx::query("UPDATE players SET rebirth_count = 1000 WHERE id = $1")
+        .bind(player)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let paid = wallet(&store, player).await;
     act(start).await.unwrap();
+    assert_eq!(wallet(&store, player).await, paid - money);
+    let reborn = length().await;
+    assert!(
+        (reborn - ordinary * 0.9).abs() <= 1.0,
+        "{ordinary} s became {reborn} s"
+    );
     assert!(matches!(
         act(RepairAction::Claim).await,
         Err(RepairError::NothingReady)

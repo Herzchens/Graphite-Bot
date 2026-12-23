@@ -74,6 +74,8 @@ pub enum AmbientOutcome {
 
 #[derive(Debug, Error)]
 pub enum AmbientError {
+    #[error("this channel is used for WordChain")]
+    WordChainChannel,
     #[error("invalid stored Ambient Trivia state")]
     InvalidStoredState,
     #[error(transparent)]
@@ -193,9 +195,10 @@ pub async fn configure_trivia_ambient_channel_v1(
             .await?;
         return Ok(());
     };
-    sqlx::query(
+    let enabled = sqlx::query(
         "INSERT INTO trivia_ambient_channels (channel_id, guild_id, lang, configured_by) \
-         VALUES ($1, $2, $3, $4) \
+         SELECT $1, $2, $3, $4 \
+          WHERE NOT EXISTS (SELECT 1 FROM wordchain_channels WHERE channel_id = $1) \
          ON CONFLICT (channel_id) DO UPDATE SET lang = EXCLUDED.lang, \
              configured_by = EXCLUDED.configured_by, configured_at = now()",
     )
@@ -205,6 +208,9 @@ pub async fn configure_trivia_ambient_channel_v1(
     .bind(snowflake(configured_by)?)
     .execute(pool)
     .await?;
+    if enabled.rows_affected() == 0 {
+        return Err(AmbientError::WordChainChannel);
+    }
     Ok(())
 }
 
@@ -276,6 +282,7 @@ pub async fn trivia_ambient_sweep_v1(
           WHERE c.next_due_at <= clock_timestamp() \
             AND c.activity_at > clock_timestamp() - interval '10 minutes' \
             AND NOT EXISTS (SELECT 1 FROM trivia_ambient_questions q WHERE q.channel_id = c.channel_id) \
+            AND NOT EXISTS (SELECT 1 FROM wordchain_channels w WHERE w.channel_id = c.channel_id) \
           ORDER BY c.next_due_at FOR UPDATE OF c SKIP LOCKED LIMIT $1",
     )
     .bind(SWEEP_BATCH)

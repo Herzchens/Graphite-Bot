@@ -74,6 +74,53 @@ pub fn is_english_word(word: &str) -> bool {
     ENGLISH.contains(word)
 }
 
+/// Whether `word` (lowercase) is an ordinary dictionary word or a regular form of one. The dictionary
+/// is the common-word list, which has no names or acronyms.
+#[must_use]
+pub fn is_plain_english_word(word: &str) -> bool {
+    const FORMS: [(&str, &[&str]); 13] = [
+        ("s", &[""]),
+        ("ies", &["y"]),
+        ("ed", &["", "e"]),
+        ("ied", &["y"]),
+        ("ing", &["", "e"]),
+        ("er", &["", "e"]),
+        ("est", &["", "e"]),
+        ("ly", &[""]),
+        ("ness", &[""]),
+        ("ier", &["y"]),
+        ("iest", &["y"]),
+        ("ily", &["y"]),
+        ("iness", &["y"]),
+    ];
+    let common = |base: &str| ENGLISH_COMMON.binary_search(&base).is_ok();
+    if !is_english_word(word) {
+        return false;
+    }
+    if common(word) {
+        return true;
+    }
+    if let Some(stem) = word.strip_suffix("es")
+        && ["s", "x", "z", "ch", "sh", "o"]
+            .iter()
+            .any(|end| stem.ends_with(end))
+        && common(stem)
+    {
+        return true;
+    }
+    FORMS.iter().any(|(suffix, endings)| {
+        word.strip_suffix(suffix).is_some_and(|stem| {
+            let bytes = stem.as_bytes();
+            // "running" comes from "run".
+            let doubled = bytes.len() > 3
+                && bytes[bytes.len() - 1] == bytes[bytes.len() - 2]
+                && matches!(*suffix, "ed" | "ing" | "er" | "est")
+                && common(&stem[..stem.len() - 1]);
+            doubled || endings.iter().any(|end| common(&format!("{stem}{end}")))
+        })
+    })
+}
+
 /// Common English words in sorted order, for choosing secrets.
 #[must_use]
 pub fn common_english_words() -> &'static [&'static str] {
@@ -88,7 +135,19 @@ pub fn is_vietnamese_pair(phrase: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{common_english_words, is_english_word, is_vietnamese_pair};
+    #[test]
+    fn names_and_acronyms_are_not_plain_words() {
+        for word in [
+            "crane", "cranes", "running", "boxes", "happier", "happily", "tried", "kindness",
+        ] {
+            assert!(is_plain_english_word(word), "{word}");
+        }
+        for word in ["london", "nasa", "fbi", "aaa", "james", "zzqxj"] {
+            assert!(!is_plain_english_word(word), "{word}");
+        }
+    }
+
+    use super::{common_english_words, is_english_word, is_plain_english_word, is_vietnamese_pair};
 
     #[test]
     fn lexicons_accept_words_and_reject_names_and_noise() {

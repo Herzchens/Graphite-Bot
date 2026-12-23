@@ -19,7 +19,17 @@ async fn stats_derive_from_operations_and_leaderboard_respects_ties_and_opt_out(
         (0, 0, 0)
     );
 
-    // Put both at the level cap so they tie for first among all test accounts.
+    // Put both at the level cap and far past any other test's Rebirths, so they tie for first.
+    let rebirths = async |player: Uuid, count: i64| {
+        sqlx::query("UPDATE players SET rebirth_count = $1 WHERE id = $2")
+            .bind(count)
+            .bind(player)
+            .execute(store.pool())
+            .await
+            .unwrap();
+    };
+    rebirths(first_id, 1_000_000).await;
+    rebirths(second_id, 1_000_000).await;
     sqlx::query("UPDATE player_progression SET account_xp = $1 WHERE player_id = ANY($2)")
         .bind(graphite_progression::ACCOUNT_XP_CAP)
         .bind(vec![first_id, second_id])
@@ -33,7 +43,7 @@ async fn stats_derive_from_operations_and_leaderboard_respects_ties_and_opt_out(
         board
             .entries
             .iter()
-            .all(|e| e.rank == 1 || e.account_xp < graphite_progression::ACCOUNT_XP_CAP)
+            .all(|e| (e.rank == 1) == (e.rebirth_count == 1_000_000))
     );
 
     set_leaderboard_hidden(store.pool(), second, true)
@@ -46,7 +56,23 @@ async fn stats_derive_from_operations_and_leaderboard_respects_ties_and_opt_out(
     assert_eq!(hidden.viewer_rank, 1);
     assert!(hidden.entries.iter().all(|e| e.discord_user_id != second));
 
-    // Leave no capped accounts behind for later runs.
+    // A Rebirth resets Account XP to zero and still ranks above every earlier Level.
+    rebirths(first_id, 1_000_001).await;
+    sqlx::query("UPDATE player_progression SET account_xp = 0 WHERE player_id = $1")
+        .bind(first_id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    for (user, rank) in [(first, 1), (second, 2)] {
+        let board = load_account_leaderboard(store.pool(), user).await.unwrap();
+        assert_eq!(board.viewer_rank, rank);
+    }
+    let reborn = load_player_stats(store.pool(), first).await.unwrap();
+    assert_eq!((reborn.rebirth_count, reborn.account_level), (1_000_001, 1));
+
+    // Leave no top accounts behind for later runs.
+    rebirths(first_id, 0).await;
+    rebirths(second_id, 0).await;
     sqlx::query("UPDATE player_progression SET account_xp = 0 WHERE player_id = ANY($1)")
         .bind(vec![first_id, second_id])
         .execute(store.pool())

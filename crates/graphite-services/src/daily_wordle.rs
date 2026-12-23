@@ -10,24 +10,25 @@ use graphite_content::words::{common_english_words, is_english_word};
 use graphite_progression::lock_account_xp_settlement_context;
 use serde_json::json;
 use sqlx::{Postgres, Row, Transaction};
-use uuid::Uuid;
 
 use crate::minigame_envelope::pay_daily_reward;
 use crate::request_operation::{
-    RequestResolution, finalize_request_operation, lock_request_operation,
+    RequestResolution, finalize_request_operation, lock_request_operation, operation_seed,
 };
 use crate::wordle_solo::{WordleError, WordleInput, WordleReceiptV1, WordleStatus, marks};
 
 const DAILY_MONEY: i64 = 2_500;
 const MAX_GUESSES: usize = 6;
 
-fn daily_secret(player_id: Uuid, day: &str) -> Option<&'static str> {
+/// The word of a new board. It is stored with the board, so a day's answer never changes, and it
+/// comes from the opening request's private random root, so nobody can work it out beforehand.
+fn daily_secret(seed: &[u8; 32]) -> Option<&'static str> {
     let words: Vec<&str> = common_english_words()
         .iter()
         .copied()
         .filter(|word| word.len() == 5)
         .collect();
-    let hash = blake3::hash(format!("graphite.daily-wordle.v1:{player_id}:{day}").as_bytes());
+    let hash = blake3::keyed_hash(seed, b"graphite.daily-wordle.v2");
     let bytes: [u8; 8] = hash.as_bytes()[..8].try_into().ok()?;
     let count = u64::try_from(words.len()).ok().filter(|count| *count > 0)?;
     words
@@ -95,7 +96,8 @@ pub async fn commit_daily_wordle_request_v1(
     .fetch_optional(&mut *tx)
     .await?;
     if row.is_none() && matches!(input, WordleInput::Start) {
-        let secret = daily_secret(player_id, &day).ok_or(WordleError::InvalidStoredState)?;
+        let secret = daily_secret(&operation_seed(&mut tx, operation_id).await?)
+            .ok_or(WordleError::InvalidStoredState)?;
         sqlx::query(
             "INSERT INTO minigame_daily_wordle (player_id, day, secret, last_input_at) \n             VALUES ($1, $2::date, $3, clock_timestamp() - interval '1 second')",
         )
@@ -196,17 +198,12 @@ pub async fn commit_daily_wordle_request_v1(
 #[cfg(test)]
 mod tests {
     use super::daily_secret;
-    use uuid::Uuid;
 
     #[test]
-    fn the_secret_is_fixed_per_account_and_day() {
-        let player = Uuid::from_u128(7);
-        let first = daily_secret(player, "2026-12-10");
+    fn the_secret_follows_the_private_seed() {
+        let first = daily_secret(&[7; 32]);
         assert!(first.is_some_and(|word| word.len() == 5));
-        assert_eq!(first, daily_secret(player, "2026-12-10"));
-        let other_days = (11..=28)
-            .filter(|day| daily_secret(player, &format!("2026-12-{day}")) != first)
-            .count();
-        assert!(other_days > 0);
+        assert_eq!(first, daily_secret(&[7; 32]));
+        assert!((8..30).any(|seed| daily_secret(&[seed; 32]) != first));
     }
 }

@@ -468,8 +468,7 @@ pub async fn commit_manual_mining_request_v1(
         } else {
             apply_account_xp_settlement(&mut tx, &request).await?;
         }
-        let aexp_event =
-            crate::event_bonus_v1(&mut tx, crate::ModifierFamily::ActivityExp, false).await?;
+        let aexp_event = crate::events::activity_xp_gain_bonus(&mut tx, player_id).await?;
         apply_activity_xp_mutation(
             &mut tx,
             &ActivityXpMutationRequest {

@@ -1141,12 +1141,10 @@ impl App {
                         }
                     };
                 Reply::public(format!(
-                    "Graphite profile `{}`\nCreated: {}\nStarter loadout: {}/7\nWallet: {} | Bank: {}\n{}",
+                    "Graphite profile `{}`\nCreated: {}\nStarter loadout: {}/7\n{}",
                     profile.player_id,
                     profile.created_at,
                     profile.starter_item_count,
-                    profile.wallet.get(),
-                    profile.bank.get(),
                     render_stats(&stats) + &render_achievements(&stats)
                 ))
             }
@@ -2595,8 +2593,12 @@ impl App {
                 let mut content = String::from("**Account level leaderboard**");
                 for entry in &board.entries {
                     content.push_str(&format!(
-                        "\n#{} <@{}> — Lv {} ({} XP)",
-                        entry.rank, entry.discord_user_id, entry.account_level, entry.account_xp
+                        "\n#{} <@{}> — Rebirth {}, Lv {} ({} XP)",
+                        entry.rank,
+                        entry.discord_user_id,
+                        entry.rebirth_count,
+                        entry.account_level,
+                        entry.account_xp
                     ));
                 }
                 content.push_str(&format!(
@@ -2967,10 +2969,10 @@ fn render_stats(stats: &graphite_services::PlayerStats) -> String {
         |next| format!("{}/{next} XP", stats.xp_into_level),
     );
     format!(
-        "Level {} ({next}) | Activity EXP level {} ({} points)\nExpeditions: {} | Blocks: {} | Monsters: {} | Casts: {} | Quests claimed: {}",
+        "Rebirth {} | Level {} ({next}) | Activity EXP level {}\nExpeditions: {} | Blocks: {} | Monsters: {} | Casts: {} | Quests claimed: {}",
+        stats.rebirth_count,
         stats.account_level,
         stats.activity_level,
-        stats.activity_xp_points,
         stats.successful_expeditions,
         stats.blocks_mined,
         stats.monsters_killed,
@@ -4262,6 +4264,34 @@ fn soulbind_unbind_error_reply(error: SoulBindUnbindLifecycleError) -> Reply {
 }
 
 /// WordChain lookups are cached briefly so ordinary chat does not hit the database.
+/// Per-user command limiter (GCRA): one command a second on average, bursts of ten (PROPOSED).
+#[derive(Default)]
+struct Ingress(std::sync::Mutex<std::collections::HashMap<u64, std::time::Instant>>);
+
+impl Ingress {
+    const EVERY: Duration = Duration::from_secs(1);
+    const BURST: u32 = 10;
+    const USERS: usize = 50_000;
+
+    fn allow(&self, user: u64, now: std::time::Instant) -> bool {
+        let Ok(mut free_at) = self.0.lock() else {
+            return false;
+        };
+        if free_at.len() >= Self::USERS {
+            // Entries in the past carry no information.
+            free_at.retain(|_, at| *at > now);
+        }
+        let at = free_at.get(&user).copied().unwrap_or(now).max(now);
+        if at.duration_since(now) > Self::EVERY * (Self::BURST - 1) {
+            return false;
+        }
+        free_at.insert(user, at + Self::EVERY);
+        true
+    }
+}
+
+const TOO_FAST: &str = "Slow down a little: that was too many commands at once.";
+
 #[derive(Default)]
 struct ChainCache {
     channels: std::sync::Mutex<
@@ -4325,6 +4355,7 @@ impl ChainCache {
 
 struct Handler {
     app: Arc<App>,
+    ingress: Ingress,
     sweeper_started: std::sync::atomic::AtomicBool,
     chains: ChainCache,
     ambient: ChainCache,
@@ -4395,12 +4426,17 @@ impl EventHandler for Handler {
         let Some(id) = CommandId::from_token(&command.data.name) else {
             return;
         };
-        let special = match self.wordchain_config(&command).await {
-            Some(reply) => Some(reply),
-            None => match self.ambient_config(&command).await {
-                Some(reply) => Some(reply),
-                None => self.bomb_slash(&ctx.http, &command).await,
-            },
+        let allowed = self
+            .ingress
+            .allow(command.user.id.get(), std::time::Instant::now());
+        let special = if !allowed {
+            Some(Reply::private(TOO_FAST))
+        } else if let Some(reply) = self.wordchain_config(&command).await {
+            Some(reply)
+        } else if let Some(reply) = self.ambient_config(&command).await {
+            Some(reply)
+        } else {
+            self.bomb_slash(&ctx.http, &command).await
         };
         let reply = if let Some(reply) = special {
             reply
@@ -4436,6 +4472,19 @@ impl EventHandler for Handler {
         if bot_user_id == 0 {
             return;
         }
+        let parsed = parse_text_command(&message.content, bot_user_id, None);
+        let is_command = parsed.is_some()
+            || ["op", "appeal", "verify"]
+                .iter()
+                .any(|name| prefixed_args(&message.content, name).is_some());
+        // Dropped without an answer: replying to a flood would only add to it.
+        if is_command
+            && !self
+                .ingress
+                .allow(message.author.id.get(), std::time::Instant::now())
+        {
+            return;
+        }
         if let Some(args) = operator_args(&message.content)
             && operator_ids().contains(&message.author.id.get())
         {
@@ -4468,7 +4517,7 @@ impl EventHandler for Handler {
             }
             return;
         }
-        let Some(parsed) = parse_text_command(&message.content, bot_user_id, None) else {
+        let Some(parsed) = parsed else {
             if message.guild_id.is_some()
                 && room_game_active(message.channel_id.get())
                 && self
@@ -6634,9 +6683,14 @@ impl Handler {
             language,
         )
         .await;
-        self.ambient
-            .remember(channel, language.map(|_| ChainLanguage::English));
+        if result.is_ok() {
+            self.ambient
+                .remember(channel, language.map(|_| ChainLanguage::English));
+        }
         Some(match result {
+            Err(graphite_services::AmbientError::WordChainChannel) => Reply::private(
+                "This channel is used for WordChain, so Ambient Trivia cannot run here.",
+            ),
             Ok(()) if language.is_some() => Reply::public(
                 "Ambient Trivia is on in this channel. A question can appear while people are talking, at most 10 per hour per server.",
             ),
@@ -6690,6 +6744,9 @@ impl Handler {
         )
         .await;
         self.chains.remember(channel, language);
+        if language.is_some() {
+            self.ambient.remember(channel, None);
+        }
         Some(match result {
             Ok(Some(word)) => Reply::public(format!(
                 "WordChain is on in this channel. First word: **{word}**"
@@ -7639,6 +7696,7 @@ async fn main() -> Result<()> {
     });
     let handler = Handler {
         app,
+        ingress: Ingress::default(),
         chains: ChainCache::default(),
         ambient: ChainCache::default(),
         sweeper_started: std::sync::atomic::AtomicBool::new(false),
@@ -7664,6 +7722,23 @@ async fn main() -> Result<()> {
     }
     client.start().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod ingress_tests {
+    use super::{Duration, Ingress};
+
+    #[test]
+    fn a_burst_is_allowed_then_one_command_a_second_per_user() {
+        let limiter = Ingress::default();
+        let start = std::time::Instant::now();
+        assert!((0..10).all(|_| limiter.allow(1, start)));
+        assert!(!limiter.allow(1, start));
+        assert!(limiter.allow(2, start), "other users are unaffected");
+        assert!(limiter.allow(1, start + Duration::from_secs(1)));
+        assert!(!limiter.allow(1, start + Duration::from_secs(1)));
+        assert!((0..10).all(|_| limiter.allow(1, start + Duration::from_secs(60))));
+    }
 }
 
 #[cfg(test)]

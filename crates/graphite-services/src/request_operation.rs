@@ -118,6 +118,19 @@ pub(crate) async fn lock_request_operation<T: DeserializeOwned>(
     })
 }
 
+/// The operation's random root: unpredictable to players and kept for audits.
+pub(crate) async fn operation_seed(
+    tx: &mut Transaction<'_, Postgres>,
+    operation_id: Uuid,
+) -> Result<[u8; 32], RequestOperationError> {
+    let root: Vec<u8> = sqlx::query_scalar("SELECT rng_root FROM operations WHERE id = $1")
+        .bind(operation_id)
+        .fetch_one(&mut **tx)
+        .await?;
+    root.try_into()
+        .map_err(|_| RequestOperationError::StoredIntegrityMismatch)
+}
+
 /// Marks the operation COMMITTED with its receipt and enqueues the outbox event.
 pub(crate) async fn finalize_request_operation(
     tx: &mut Transaction<'_, Postgres>,

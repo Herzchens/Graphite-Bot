@@ -8,8 +8,8 @@
 use std::collections::HashSet;
 
 use graphite_content::words::{
-    common_english_words, english_words_starting, is_english_word, is_vietnamese_pair,
-    vietnamese_words_starting,
+    common_english_words, english_words_starting, is_english_word, is_plain_english_word,
+    is_vietnamese_pair, vietnamese_words_starting,
 };
 use graphite_core::{DomainRng, OperationId, RootSeed};
 use graphite_progression::lock_account_xp_settlement_context;
@@ -75,6 +75,15 @@ impl ChainLanguage {
         match self {
             Self::English => is_english_word(word),
             Self::Vietnamese => is_vietnamese_pair(word),
+        }
+    }
+
+    /// Whether a move with `word` earns Money. The broad English list also holds names and
+    /// acronyms, which the profitable lexicon excludes.
+    fn pays(self, word: &str) -> bool {
+        match self {
+            Self::English => is_plain_english_word(word),
+            Self::Vietnamese => true,
         }
     }
 
@@ -197,6 +206,11 @@ pub async fn configure_wordchain_channel_v1(
     };
     let seed = language.seed_word()?;
     let mut tx = pool.begin().await?;
+    // WordChain takes the channel over: Ambient Trivia never shares it.
+    sqlx::query("DELETE FROM trivia_ambient_channels WHERE channel_id = $1")
+        .bind(channel)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(
         "INSERT INTO wordchain_channels (channel_id, guild_id, language, configured_by) \
          VALUES ($1, $2, $3, $4) \
@@ -397,8 +411,9 @@ async fn pay_move(
     .bind(player_id)
     .fetch_one(&mut **tx)
     .await?;
-    let move_money = if move_open { MOVE_MONEY } else { 0 };
-    let finisher_money = if finisher_eligible && finisher_open {
+    let payable = language.pays(word);
+    let move_money = if move_open && payable { MOVE_MONEY } else { 0 };
+    let finisher_money = if finisher_eligible && finisher_open && payable {
         FINISHER_MONEY
     } else {
         0

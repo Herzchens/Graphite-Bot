@@ -30,8 +30,9 @@ async fn every_slash_command_answers_before_and_after_registration() {
         .map(|command| command["name"].as_str().unwrap().to_owned())
         .collect();
     assert!(names.len() > 20, "{names:?}");
-    let newcomer = player(1);
-    for name in &names {
+    // A person gets ten commands in a burst, so several people share the list.
+    for (index, name) in names.iter().enumerate() {
+        let newcomer = player(10 + index as u64 / 9);
         let reply = world.slash(newcomer, name, json!([])).await;
         assert!(
             !reply.content.is_empty() || !reply.embeds.is_null(),
@@ -43,9 +44,10 @@ async fn every_slash_command_answers_before_and_after_registration() {
             reply.content
         );
     }
-    let member = player(2);
-    register(&world, &[member]).await;
-    for name in &names {
+    let members: Vec<u64> = (0..=names.len() as u64 / 8).map(player).collect();
+    register(&world, &members).await;
+    for (index, name) in names.iter().enumerate() {
+        let member = members[index / 8];
         let reply = world.slash(member, name, json!([])).await;
         assert!(
             !is_internal_error(&reply.content),
@@ -219,4 +221,38 @@ async fn the_forge_builds_a_nether_portal_after_a_preview() {
     assert!(built.contains("open"), "{built}");
     let mined = world.say(user, "g mine nether fringe").await;
     assert!(!mined.contains("/forge portal"), "{mined}");
+}
+#[tokio::test(flavor = "multi_thread")]
+async fn a_public_profile_never_shows_money() {
+    let Some(world) = World::start("profile").await else {
+        return;
+    };
+    let user = player(1);
+    register(&world, &[user]).await;
+    sqlx::query("UPDATE player_balances SET wallet = 918273")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let profile = world.slash(user, "profile", json!([])).await;
+    assert!(!profile.ephemeral);
+    assert!(profile.content.contains("Rebirth 0"), "{}", profile.content);
+    assert!(!profile.content.contains("918273"), "{}", profile.content);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flood_of_commands_is_refused_for_that_person_only() {
+    let Some(world) = World::start("flood").await else {
+        return;
+    };
+    let mut refused = 0;
+    for _ in 0..15 {
+        let reply = world.slash(player(1), "help", json!([])).await;
+        if reply.content.starts_with("Slow down") {
+            assert!(reply.ephemeral);
+            refused += 1;
+        }
+    }
+    assert!(refused > 0, "fifteen commands at once were all answered");
+    let other = world.slash(player(2), "help", json!([])).await;
+    assert!(!other.content.starts_with("Slow down"));
 }

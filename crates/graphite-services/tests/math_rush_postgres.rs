@@ -196,6 +196,45 @@ async fn hangman_pays_a_solve_once() {
 }
 
 #[tokio::test]
+async fn rebirths_raise_activity_xp_and_nothing_else() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let solve = async |rebirths: i64| {
+        let (discord, player) = register(&store).await;
+        sqlx::query("UPDATE players SET rebirth_count = $1 WHERE id = $2")
+            .bind(rebirths)
+            .bind(player)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let play = async |input: HangmanInput| {
+            let tx = store.pool().begin().await.unwrap();
+            commit_hangman_request_v1(tx, discord, &Uuid::now_v7().to_string(), input)
+                .await
+                .unwrap()
+        };
+        play(HangmanInput::Start(HangmanDifficulty::Hard)).await;
+        sqlx::query("UPDATE minigame_hangman_runs SET secret = 'noon' WHERE player_id = $1")
+            .bind(player)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        play(HangmanInput::Answer("noon".to_owned()))
+            .await
+            .reward
+            .unwrap()
+    };
+    let (ordinary, reborn) = (solve(0).await, solve(20).await);
+    assert_eq!(ordinary.money, reborn.money);
+    assert_eq!(ordinary.account_xp, reborn.account_xp);
+    // 20 Rebirths add 18.96%, to the nearest point.
+    let expected = (ordinary.activity_xp * 11_896 + 5_000) / 10_000;
+    assert!(expected > ordinary.activity_xp);
+    assert_eq!(reborn.activity_xp, expected);
+}
+
+#[tokio::test]
 async fn a_player_is_in_one_minigame_at_a_time_across_solo_and_multiplayer() {
     let Some(store) = test_store().await else {
         return;
