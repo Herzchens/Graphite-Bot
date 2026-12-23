@@ -16,10 +16,10 @@ use graphite_economy::{
 use graphite_items::{ItemError, ItemService, ItemView};
 use graphite_services::{
     AdvancedForgeAction, AdvancedForgeStackRecipe, AutomationPurchase, ClanAction, ClanJoinMode,
-    EquipmentSlot, EquipmentTier, FishingArea, Machine, ManualFishingCastSummaryOutcomeV1,
-    ManualFishingCastSummaryV1, OrdinarySoulBindUnbindPreflightError, QuestBoard, RepairAction,
-    SmeltAction, SmeltFuelKind, SoulBindUnbindLifecycleError, SoulBindUnbindService, TradeAction,
-    UpgradeAttemptAction,
+    EquipmentSlot, EquipmentTier, FishingArea, FishingBait, Machine,
+    ManualFishingCastSummaryOutcomeV1, ManualFishingCastSummaryV1,
+    OrdinarySoulBindUnbindPreflightError, QuestBoard, RepairAction, SmeltAction, SmeltFuelKind,
+    SoulBindUnbindLifecycleError, SoulBindUnbindService, TradeAction, UpgradeAttemptAction,
 };
 use graphite_services::{
     BombError, BombEvent, ChainLanguage, HangmanRoomEvent, ManualMiningReceiptV1, MathRoomEvent,
@@ -78,6 +78,8 @@ enum CommandPayload {
     ItemId(Option<Uuid>),
     /// `None` means the area text was not recognized.
     Fish(Option<FishingArea>),
+    /// `None` shows the bait status; an unknown word is an error message.
+    Bait(Result<Option<Vec<FishingBait>>, String>),
     /// `None` means the depth text was not recognized; empty text selects the Surface.
     Mine(Option<MiningDepth>),
     /// `None` fields mean the recipient or amount was missing or malformed.
@@ -130,6 +132,10 @@ enum CommandPayload {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ForgeRequest {
     Claim,
+    /// The one-time Nether unlock; unconfirmed only shows what it costs.
+    Portal {
+        confirmed: bool,
+    },
     Advanced(AdvancedForgeAction),
     /// `confirm` is the exact previewed Money cost; `None` previews.
     Craft {
@@ -808,7 +814,7 @@ impl App {
         }
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher, /clan, /minigame (`g mg`), /forge, /repair, /smelt, /upgrade, /bind, /rebirth, /enchant, /combine, /slot, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
+                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /bait, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher, /clan, /minigame (`g mg`), /forge, /repair, /smelt, /upgrade, /bind, /rebirth, /enchant, /combine, /slot, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -853,6 +859,14 @@ impl App {
             CommandId::Item => {
                 self.item_reply(request.discord_user_id, request.payload)
                     .await
+            }
+            CommandId::Bait => {
+                self.bait_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
+                    request.payload,
+                )
+                .await
             }
             CommandId::Fish => {
                 self.fish_reply(
@@ -1127,12 +1141,10 @@ impl App {
                         }
                     };
                 Reply::public(format!(
-                    "Graphite profile `{}`\nCreated: {}\nStarter loadout: {}/7\nWallet: {} | Bank: {}\n{}",
+                    "Graphite profile `{}`\nCreated: {}\nStarter loadout: {}/7\n{}",
                     profile.player_id,
                     profile.created_at,
                     profile.starter_item_count,
-                    profile.wallet.get(),
-                    profile.bank.get(),
                     render_stats(&stats) + &render_achievements(&stats)
                 ))
             }
@@ -1442,6 +1454,63 @@ impl App {
         }
     }
 
+    async fn bait_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        payload: CommandPayload,
+    ) -> Reply {
+        let selection = match payload {
+            CommandPayload::Bait(Ok(selection)) => selection,
+            CommandPayload::Bait(Err(message)) => return Reply::private(message),
+            _ => None,
+        };
+        let pool = self.store.pool();
+        if let Some(baits) = selection {
+            let tx = match pool.begin().await {
+                Ok(tx) => tx,
+                Err(error) => {
+                    error!(%error, "failed to begin the bait transaction");
+                    return Reply::private("Unable to change your bait right now.");
+                }
+            };
+            if let Err(error) = graphite_services::commit_bait_selection_request_v1(
+                tx,
+                discord_user_id,
+                &external_request_key,
+                &baits,
+            )
+            .await
+            {
+                warn!(%error, "bait selection rejected");
+                return Reply::private(format!("Bait: {error}"));
+            }
+        }
+        match graphite_services::bait_status_v1(pool, discord_user_id).await {
+            Ok(status) => {
+                let lines: Vec<String> = status
+                    .iter()
+                    .map(|entry| {
+                        format!(
+                            "{} {:?} Bait \u{d7}{}",
+                            if entry.active { "[on]" } else { "[off]" },
+                            entry.bait,
+                            entry.owned
+                        )
+                    })
+                    .collect();
+                Reply::private(format!(
+                    "{}\nEvery cast uses one of each bait that is on; a bait that runs out turns off. Buy with `/buy item:School Bait`, choose with `/bait use:school quality`, stop with `/bait use:none`.",
+                    lines.join("\n")
+                ))
+            }
+            Err(error) => {
+                warn!(%error, "bait status rejected");
+                Reply::private(format!("Bait: {error}"))
+            }
+        }
+    }
+
     async fn fish_reply(
         &self,
         discord_user_id: u64,
@@ -1477,7 +1546,26 @@ impl App {
         .await
         {
             Ok(receipt) => match receipt.summary() {
-                Some(summary) => Reply::public(render_fish_summary(&summary)),
+                Some(summary) => {
+                    let mut content = render_fish_summary(&summary);
+                    match graphite_services::detached_baits_v1(
+                        self.store.pool(),
+                        summary.operation_id,
+                    )
+                    .await
+                    {
+                        Ok(detached) => {
+                            for bait in detached {
+                                content.push_str(&format!(
+                                    "\nYou are out of {bait:?} Bait, so it was turned off."
+                                ));
+                            }
+                        }
+                        // The cast is committed; only the note is missing.
+                        Err(error) => warn!(%error, "failed to read detached bait"),
+                    }
+                    Reply::public(content)
+                }
                 None => Reply::private(
                     "This cast was already committed earlier; its details are in your catch history.",
                 ),
@@ -1745,6 +1833,12 @@ impl App {
                 Err(error) => Reply::private(format!("Forge: {error}")),
             };
         }
+        if request == (ForgeRequest::Portal { confirmed: false }) {
+            return Reply::private(format!(
+                "Nether Portal: {} Obsidian from your Item Bag. It unlocks every Nether depth for this account, permanently and in every server. You pay once. Use `forge portal confirm` to build it.",
+                graphite_services::NETHER_PORTAL_OBSIDIAN
+            ));
+        }
         let tx = match self.store.pool().begin().await {
             Ok(tx) => tx,
             Err(error) => {
@@ -1772,6 +1866,23 @@ impl App {
                     }),
                     Err(error) => {
                         warn!(%error, "advanced forge request rejected");
+                        Reply::private(format!("Forge: {error}"))
+                    }
+                };
+            }
+            ForgeRequest::Portal { .. } => {
+                return match graphite_services::commit_nether_portal_request_v1(
+                    tx,
+                    discord_user_id,
+                    &external_request_key,
+                )
+                .await
+                {
+                    Ok(_) => Reply::private(
+                        "The Nether Portal is open. `/mine` now accepts the Nether depths.",
+                    ),
+                    Err(error) => {
+                        warn!(%error, "nether portal request rejected");
                         Reply::private(format!("Forge: {error}"))
                     }
                 };
@@ -2482,8 +2593,12 @@ impl App {
                 let mut content = String::from("**Account level leaderboard**");
                 for entry in &board.entries {
                     content.push_str(&format!(
-                        "\n#{} <@{}> — Lv {} ({} XP)",
-                        entry.rank, entry.discord_user_id, entry.account_level, entry.account_xp
+                        "\n#{} <@{}> — Rebirth {}, Lv {} ({} XP)",
+                        entry.rank,
+                        entry.discord_user_id,
+                        entry.rebirth_count,
+                        entry.account_level,
+                        entry.account_xp
                     ));
                 }
                 content.push_str(&format!(
@@ -2701,7 +2816,7 @@ impl App {
     ) -> Reply {
         let CommandPayload::Mine(Some(depth)) = payload else {
             return Reply::private(
-                "Unknown depth. Use one of: surface, shallow, upper_cavern, dripstone_cavern, cavern, lower_cavern, deep_cavern, crystal_depths, diamond_shelf, diamond_depths, obsidian_chasm.",
+                "Unknown depth. Use one of: surface, shallow, upper_cavern, dripstone_cavern, cavern, lower_cavern, deep_cavern, crystal_depths, diamond_shelf, diamond_depths, obsidian_chasm; in the Nether: nether_fringe, basalt_depths, nether_depths, ancient_depths, abyssal_depths.",
             );
         };
         let mut tx = match self.store.pool().begin().await {
@@ -2854,10 +2969,10 @@ fn render_stats(stats: &graphite_services::PlayerStats) -> String {
         |next| format!("{}/{next} XP", stats.xp_into_level),
     );
     format!(
-        "Level {} ({next}) | Activity EXP level {} ({} points)\nExpeditions: {} | Blocks: {} | Monsters: {} | Casts: {} | Quests claimed: {}",
+        "Rebirth {} | Level {} ({next}) | Activity EXP level {}\nExpeditions: {} | Blocks: {} | Monsters: {} | Casts: {} | Quests claimed: {}",
+        stats.rebirth_count,
         stats.account_level,
         stats.activity_level,
-        stats.activity_xp_points,
         stats.successful_expeditions,
         stats.blocks_mined,
         stats.monsters_killed,
@@ -2977,7 +3092,7 @@ fn parse_repair_request(args: &str) -> Option<RepairAction> {
     }
 }
 
-const FORGE_USAGE: &str = "Usage: `g forge <wood|stone|copper|gold|iron|diamond|obsidian> <pickaxe|sword|rod|helmet|chest|legs|boots> [confirm <cost>]` or `g forge claim`. Advanced: `g forge <netherite-billet|graphite-precursor|graphite-layer|graphite-billet> [confirm]`, `g forge promote <item id> [confirm]`, `g forge collect`.";
+const FORGE_USAGE: &str = "Usage: `g forge <wood|stone|copper|gold|iron|diamond|obsidian> <pickaxe|sword|rod|helmet|chest|legs|boots> [confirm <cost>]` or `g forge claim`. Nether: `g forge portal [confirm]`. Advanced: `g forge <netherite-billet|graphite-precursor|graphite-layer|graphite-billet> [confirm]`, `g forge promote <item id> [confirm]`, `g forge collect`.";
 
 fn parse_advanced_forge(words: &[&str]) -> Option<AdvancedForgeAction> {
     use AdvancedForgeStackRecipe as R;
@@ -3015,6 +3130,8 @@ fn parse_forge_request(args: &str) -> Option<ForgeRequest> {
     }
     match words.as_slice() {
         ["claim"] if confirm.is_none() => Some(ForgeRequest::Claim),
+        ["portal"] if confirm.is_none() => Some(ForgeRequest::Portal { confirmed: false }),
+        ["portal", "confirm"] => Some(ForgeRequest::Portal { confirmed: true }),
         [tier, slot] => Some(ForgeRequest::Craft {
             tier: match *tier {
                 "wood" => T::Wood,
@@ -3937,24 +4054,48 @@ fn automation_command(name: &str, description: &str, machine: Machine) -> Create
 }
 
 fn mining_depth_option() -> CreateCommandOption {
-    graphite_services::ALL_MINING_DEPTHS
-        .into_iter()
-        .filter(|depth| depth.index() < MiningDepth::NetherFringe.index())
-        .fold(
-            CreateCommandOption::new(CommandOptionType::String, "depth", "Mining depth")
-                .required(false),
-            |option, depth| {
-                let name = format!("{depth:?}");
-                let mut label = String::new();
-                for (index, ch) in name.chars().enumerate() {
-                    if index > 0 && ch.is_ascii_uppercase() {
-                        label.push(' ');
-                    }
-                    label.push(ch);
+    graphite_services::ALL_MINING_DEPTHS.into_iter().fold(
+        CreateCommandOption::new(CommandOptionType::String, "depth", "Mining depth")
+            .required(false),
+        |option, depth| {
+            let name = format!("{depth:?}");
+            let mut label = String::new();
+            for (index, ch) in name.chars().enumerate() {
+                if index > 0 && ch.is_ascii_uppercase() {
+                    label.push(' ');
                 }
-                option.add_string_choice(label, name.to_ascii_lowercase())
-            },
-        )
+                label.push(ch);
+            }
+            option.add_string_choice(label, name.to_ascii_lowercase())
+        },
+    )
+}
+
+fn parse_bait_request(args: &str) -> Result<Option<Vec<FishingBait>>, String> {
+    let lower = args.to_ascii_lowercase();
+    let words: Vec<&str> = lower
+        .split([' ', ','])
+        .filter(|word| !word.is_empty() && *word != "bait")
+        .collect();
+    match words.as_slice() {
+        [] => return Ok(None),
+        ["none" | "off"] => return Ok(Some(Vec::new())),
+        _ => {}
+    }
+    words
+        .into_iter()
+        .map(|word| {
+            graphite_services::ALL_FISHING_BAITS
+                .into_iter()
+                .find(|bait| format!("{bait:?}").eq_ignore_ascii_case(word))
+                .ok_or_else(|| {
+                    format!(
+                        "Unknown bait `{word}`. Choose from school, quality, rare, treasure, sturdy, or `none`."
+                    )
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
 }
 
 fn parse_fishing_area(token: &str) -> Option<FishingArea> {
@@ -4123,6 +4264,34 @@ fn soulbind_unbind_error_reply(error: SoulBindUnbindLifecycleError) -> Reply {
 }
 
 /// WordChain lookups are cached briefly so ordinary chat does not hit the database.
+/// Per-user command limiter (GCRA): one command a second on average, bursts of ten (PROPOSED).
+#[derive(Default)]
+struct Ingress(std::sync::Mutex<std::collections::HashMap<u64, std::time::Instant>>);
+
+impl Ingress {
+    const EVERY: Duration = Duration::from_secs(1);
+    const BURST: u32 = 10;
+    const USERS: usize = 50_000;
+
+    fn allow(&self, user: u64, now: std::time::Instant) -> bool {
+        let Ok(mut free_at) = self.0.lock() else {
+            return false;
+        };
+        if free_at.len() >= Self::USERS {
+            // Entries in the past carry no information.
+            free_at.retain(|_, at| *at > now);
+        }
+        let at = free_at.get(&user).copied().unwrap_or(now).max(now);
+        if at.duration_since(now) > Self::EVERY * (Self::BURST - 1) {
+            return false;
+        }
+        free_at.insert(user, at + Self::EVERY);
+        true
+    }
+}
+
+const TOO_FAST: &str = "Slow down a little: that was too many commands at once.";
+
 #[derive(Default)]
 struct ChainCache {
     channels: std::sync::Mutex<
@@ -4186,6 +4355,7 @@ impl ChainCache {
 
 struct Handler {
     app: Arc<App>,
+    ingress: Ingress,
     sweeper_started: std::sync::atomic::AtomicBool,
     chains: ChainCache,
     ambient: ChainCache,
@@ -4256,12 +4426,17 @@ impl EventHandler for Handler {
         let Some(id) = CommandId::from_token(&command.data.name) else {
             return;
         };
-        let special = match self.wordchain_config(&command).await {
-            Some(reply) => Some(reply),
-            None => match self.ambient_config(&command).await {
-                Some(reply) => Some(reply),
-                None => self.bomb_slash(&ctx.http, &command).await,
-            },
+        let allowed = self
+            .ingress
+            .allow(command.user.id.get(), std::time::Instant::now());
+        let special = if !allowed {
+            Some(Reply::private(TOO_FAST))
+        } else if let Some(reply) = self.wordchain_config(&command).await {
+            Some(reply)
+        } else if let Some(reply) = self.ambient_config(&command).await {
+            Some(reply)
+        } else {
+            self.bomb_slash(&ctx.http, &command).await
         };
         let reply = if let Some(reply) = special {
             reply
@@ -4297,6 +4472,19 @@ impl EventHandler for Handler {
         if bot_user_id == 0 {
             return;
         }
+        let parsed = parse_text_command(&message.content, bot_user_id, None);
+        let is_command = parsed.is_some()
+            || ["op", "appeal", "verify"]
+                .iter()
+                .any(|name| prefixed_args(&message.content, name).is_some());
+        // Dropped without an answer: replying to a flood would only add to it.
+        if is_command
+            && !self
+                .ingress
+                .allow(message.author.id.get(), std::time::Instant::now())
+        {
+            return;
+        }
         if let Some(args) = operator_args(&message.content)
             && operator_ids().contains(&message.author.id.get())
         {
@@ -4329,7 +4517,7 @@ impl EventHandler for Handler {
             }
             return;
         }
-        let Some(parsed) = parse_text_command(&message.content, bot_user_id, None) else {
+        let Some(parsed) = parsed else {
             if message.guild_id.is_some()
                 && room_game_active(message.channel_id.get())
                 && self
@@ -6495,9 +6683,14 @@ impl Handler {
             language,
         )
         .await;
-        self.ambient
-            .remember(channel, language.map(|_| ChainLanguage::English));
+        if result.is_ok() {
+            self.ambient
+                .remember(channel, language.map(|_| ChainLanguage::English));
+        }
         Some(match result {
+            Err(graphite_services::AmbientError::WordChainChannel) => Reply::private(
+                "This channel is used for WordChain, so Ambient Trivia cannot run here.",
+            ),
             Ok(()) if language.is_some() => Reply::public(
                 "Ambient Trivia is on in this channel. A question can appear while people are talking, at most 10 per hour per server.",
             ),
@@ -6551,6 +6744,9 @@ impl Handler {
         )
         .await;
         self.chains.remember(channel, language);
+        if language.is_some() {
+            self.ambient.remember(channel, None);
+        }
         Some(match result {
             Ok(Some(word)) => Reply::public(format!(
                 "WordChain is on in this channel. First word: **{word}**"
@@ -6860,6 +7056,15 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
                 })
                 .unwrap_or(""),
         )),
+        CommandId::Bait => CommandPayload::Bait(parse_bait_request(
+            options
+                .iter()
+                .find_map(|option| match (option.name.as_str(), &option.value) {
+                    ("use", CommandDataOptionValue::String(value)) => Some(value.as_str()),
+                    _ => None,
+                })
+                .unwrap_or(""),
+        )),
         CommandId::Fish => CommandPayload::Fish(parse_fishing_area(
             options
                 .iter()
@@ -6895,6 +7100,7 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
             CommandPayload::ItemId(parse_single_uuid(args))
         }
         CommandId::Fish => CommandPayload::Fish(parse_fishing_area(args)),
+        CommandId::Bait => CommandPayload::Bait(parse_bait_request(args)),
         CommandId::Mine => CommandPayload::Mine(parse_mining_depth(args)),
         CommandId::Pay => parse_text_pay(args),
         CommandId::Sell => parse_text_sell(args),
@@ -7046,6 +7252,16 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                     .add_string_choice("Deep Sea", "deep_sea")
                     .add_string_choice("Abyss", "abyss"),
             ),
+        CreateCommand::new("bait")
+            .description("Show your bait or choose which ones each cast uses")
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "use",
+                    "For example `school quality`, or `none`",
+                )
+                .required(false),
+            ),
         CreateCommand::new("pay")
             .description("Send Money from your Wallet to another registered player")
             .add_option(
@@ -7077,7 +7293,7 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                 CreateCommandOption::new(
                     CommandOptionType::String,
                     "request",
-                    "`copper rod`, `copper rod confirm <cost>` or `claim`",
+                    "`copper rod`, `copper rod confirm <cost>`, `claim` or `portal`",
                 )
                 .required(true),
             ),
@@ -7480,6 +7696,7 @@ async fn main() -> Result<()> {
     });
     let handler = Handler {
         app,
+        ingress: Ingress::default(),
         chains: ChainCache::default(),
         ambient: ChainCache::default(),
         sweeper_started: std::sync::atomic::AtomicBool::new(false),
@@ -7505,6 +7722,23 @@ async fn main() -> Result<()> {
     }
     client.start().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod ingress_tests {
+    use super::{Duration, Ingress};
+
+    #[test]
+    fn a_burst_is_allowed_then_one_command_a_second_per_user() {
+        let limiter = Ingress::default();
+        let start = std::time::Instant::now();
+        assert!((0..10).all(|_| limiter.allow(1, start)));
+        assert!(!limiter.allow(1, start));
+        assert!(limiter.allow(2, start), "other users are unaffected");
+        assert!(limiter.allow(1, start + Duration::from_secs(1)));
+        assert!(!limiter.allow(1, start + Duration::from_secs(1)));
+        assert!((0..10).all(|_| limiter.allow(1, start + Duration::from_secs(60))));
+    }
 }
 
 #[cfg(test)]

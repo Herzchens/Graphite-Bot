@@ -107,6 +107,41 @@ async fn wordchain_validates_moves_and_pays_within_its_limits() {
     );
 }
 
+#[tokio::test]
+async fn names_move_the_chain_but_pay_nothing() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let pool = store.pool();
+    let (alice, _) = register(&store).await;
+    let channel = u64::try_from(Uuid::now_v7().as_u128() >> 70).unwrap() + 7;
+    configure_wordchain_channel_v1(
+        pool,
+        channel + 1,
+        channel,
+        alice,
+        Some(ChainLanguage::English),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE wordchain_chains SET last_word = 'normal', used = ARRAY['normal'] \
+          WHERE channel_id = $1",
+    )
+    .bind(i64::try_from(channel).unwrap())
+    .execute(pool)
+    .await
+    .unwrap();
+    let WordChainOutcome::Accepted(move_) =
+        commit_wordchain_move_v1(pool, channel, alice, channel * 1_000, "london")
+            .await
+            .unwrap()
+    else {
+        panic!("london is in the broad list");
+    };
+    assert_eq!(move_.reward.unwrap().money, 0);
+}
+
 async fn register(store: &PgStore) -> (u64, Uuid) {
     let version = match store.current_tos().await.unwrap() {
         Some(current) => current.version,

@@ -110,7 +110,7 @@ pub async fn settle_manual_fishing_successful_progression_v1(
     )
     .await?;
 
-    let event = crate::event_bonus_v1(tx, crate::ModifierFamily::ActivityExp, false).await?;
+    let event = crate::events::activity_xp_gain_bonus(tx, player_id).await?;
     let activity_xp = apply_activity_xp_mutation(
         tx,
         &ActivityXpMutationRequest {

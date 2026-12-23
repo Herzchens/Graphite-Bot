@@ -36,7 +36,7 @@ pub struct ManualFishingCastSummaryV1 {
     pub outcome: ManualFishingCastSummaryOutcomeV1,
     /// Account XP granted by the cast (zero for outcomes that earn none).
     pub account_xp_granted: i64,
-    /// Activity EXP base amount granted by the cast.
+    /// Activity EXP granted by the cast, event and Rebirth bonuses included.
     pub activity_xp_granted: i64,
     pub cooldown_millis: u32,
     pub mending_restored_durability: Option<i64>,
@@ -60,7 +60,7 @@ fn fish_rows(
 fn xp(progression: &ManualFishingProgressionSettlementReceiptV1) -> (i64, i64) {
     (
         progression.account_xp.granted_xp,
-        progression.base_activity_xp,
+        progression.activity_xp.amount,
     )
 }
 

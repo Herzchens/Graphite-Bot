@@ -239,6 +239,16 @@ async fn start(
         .duration_seconds;
     let seconds =
         ((forge_seconds * quote.missing_durability + maximum - 1) / maximum).max(MINIMUM_SECONDS);
+    // Rebirth shortens repairs by up to 10% (Spec §50); the job keeps what it had when it started.
+    let rebirths: i64 = sqlx::query_scalar("SELECT rebirth_count FROM players WHERE id = $1")
+        .bind(player_id)
+        .fetch_one(&mut **tx)
+        .await?;
+    let reduction = graphite_progression::rebirth_repair_reduction_ppm(
+        u64::try_from(rebirths).unwrap_or_default(),
+    )
+    .unwrap_or_default();
+    let seconds = (seconds * (1_000_000 - reduction) + 999_999) / 1_000_000;
     let provenance = json!({"item_id": item_id});
     apply_wallet_spend(
         tx,

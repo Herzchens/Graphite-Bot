@@ -254,7 +254,16 @@ async fn lock_interest_player_by_discord(
 ) -> Result<InterestPlayer, BankInterestError> {
     let row = sqlx::query(
         r#"
-        SELECT p.id, p.status, p.rebirth_count, b.bank,
+        SELECT p.id, p.rebirth_count, b.bank,
+               CASE WHEN EXISTS (
+                   SELECT 1 FROM enforcement_cases e
+                    WHERE e.discord_user_id = p.discord_user_id
+                      AND e.scope IN ('ACCOUNT', 'ECONOMY', 'EXPLOIT')
+                      AND e.level IN ('HARD_FREEZE_REVIEW', 'CONFIRMED_SANCTION',
+                                      'FULL_SUSPENSION_OR_BAN')
+                      AND e.released_at IS NULL
+                      AND (e.expires_at IS NULL OR e.expires_at > clock_timestamp())
+               ) THEN 'HARD_FROZEN' ELSE p.status END AS status,
                s.remainder_q32, s.last_accrual_day
           FROM players p
           JOIN player_balances b ON b.player_id = p.id
@@ -277,7 +286,16 @@ async fn lock_interest_player_by_id(
 ) -> Result<InterestPlayer, BankInterestError> {
     let row = sqlx::query(
         r#"
-        SELECT p.id, p.status, p.rebirth_count, b.bank,
+        SELECT p.id, p.rebirth_count, b.bank,
+               CASE WHEN EXISTS (
+                   SELECT 1 FROM enforcement_cases e
+                    WHERE e.discord_user_id = p.discord_user_id
+                      AND e.scope IN ('ACCOUNT', 'ECONOMY', 'EXPLOIT')
+                      AND e.level IN ('HARD_FREEZE_REVIEW', 'CONFIRMED_SANCTION',
+                                      'FULL_SUSPENSION_OR_BAN')
+                      AND e.released_at IS NULL
+                      AND (e.expires_at IS NULL OR e.expires_at > clock_timestamp())
+               ) THEN 'HARD_FROZEN' ELSE p.status END AS status,
                s.remainder_q32, s.last_accrual_day
           FROM players p
           JOIN player_balances b ON b.player_id = p.id

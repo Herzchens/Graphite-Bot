@@ -387,6 +387,37 @@ pub async fn event_bonus_v1(
     family: ModifierFamily,
     automation: bool,
 ) -> Result<EventBonus, EventError> {
+    bonus_with(tx, family, automation, None).await
+}
+
+/// The bonus on Activity EXP a player earns by hand: active events and their Rebirth bonus
+/// (Spec §50) in the one capped bucket. Automation keeps its own fixed share and does not use it.
+pub(crate) async fn activity_xp_gain_bonus(
+    tx: &mut Transaction<'_, Postgres>,
+    player_id: uuid::Uuid,
+) -> Result<EventBonus, EventError> {
+    let rebirths: i64 = sqlx::query_scalar("SELECT rebirth_count FROM players WHERE id = $1")
+        .bind(player_id)
+        .fetch_one(&mut **tx)
+        .await?;
+    let ppm =
+        graphite_progression::rebirth_aexp_bonus_ppm(u64::try_from(rebirths).unwrap_or_default())
+            .unwrap_or_default();
+    let rebirth = (ppm > 0).then(|| ModifierEntry {
+        source: "rebirth".to_owned(),
+        family: ModifierFamily::ActivityExp,
+        stack_group: "rebirth".to_owned(),
+        value_bp: ppm / 100,
+    });
+    bonus_with(tx, ModifierFamily::ActivityExp, false, rebirth).await
+}
+
+async fn bonus_with(
+    tx: &mut Transaction<'_, Postgres>,
+    family: ModifierFamily,
+    automation: bool,
+    extra: Option<ModifierEntry>,
+) -> Result<EventBonus, EventError> {
     let Some(code) = family_code(family) else {
         return Ok(EventBonus::default());
     };
@@ -400,7 +431,7 @@ pub async fn event_bonus_v1(
     .bind(code)
     .fetch_all(&mut **tx)
     .await?;
-    let mut entries = Vec::new();
+    let mut entries: Vec<ModifierEntry> = extra.into_iter().collect();
     let mut ids = Vec::new();
     for row in &rows {
         let scope = match row.try_get::<String, _>("scope")?.as_str() {

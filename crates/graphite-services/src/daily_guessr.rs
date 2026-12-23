@@ -20,7 +20,7 @@ use crate::guessr_solo::GuessrLanguage;
 use crate::guessr_streak::{StreakError, StreakInput, StreakStatus, StreakVerdict};
 use crate::minigame_envelope::{MinigameRewardV1, pay_daily_reward};
 use crate::request_operation::{
-    RequestResolution, finalize_request_operation, lock_request_operation,
+    RequestResolution, finalize_request_operation, lock_request_operation, operation_seed,
 };
 
 const ROUNDS: usize = 5;
@@ -47,8 +47,9 @@ const fn daily_money(correct: i64) -> i64 {
     MONEY_PER_CORRECT * correct
 }
 
-/// The five item ids of a board: deterministic in (player, day, language), no repeats.
-fn daily_items(player_id: Uuid, day: &str, lang: &str) -> Option<Vec<&'static PackItem>> {
+/// The five items of a new board, no repeats, from the opening request's private random root. They
+/// are stored with the board, so a day's flags never change and cannot be worked out beforehand.
+fn daily_items(seed: &[u8; 32], lang: &str) -> Option<Vec<&'static PackItem>> {
     let mut chosen: Vec<&'static PackItem> = Vec::with_capacity(ROUNDS);
     for (slot, tier) in TIERS.iter().enumerate() {
         let fresh = |item: &&PackItem| item.lang == lang && !chosen.iter().any(|c| c.id == item.id);
@@ -60,8 +61,9 @@ fn daily_items(player_id: Uuid, day: &str, lang: &str) -> Option<Vec<&'static Pa
         if pool.is_empty() {
             pool = guessr_items().iter().filter(fresh).collect();
         }
-        let hash = blake3::hash(
-            format!("graphite.daily-guessr.v1:{player_id}:{day}:{lang}:{slot}").as_bytes(),
+        let hash = blake3::keyed_hash(
+            seed,
+            format!("graphite.daily-guessr.v2:{lang}:{slot}").as_bytes(),
         );
         let bytes: [u8; 8] = hash.as_bytes()[..8].try_into().ok()?;
         let count = u64::try_from(pool.len()).ok().filter(|count| *count > 0)?;
@@ -131,7 +133,8 @@ pub async fn commit_daily_guessr_request_v1(
             GuessrLanguage::English => "en",
             GuessrLanguage::Vietnamese => "vi",
         };
-        let items = daily_items(player_id, &day, lang).ok_or(StreakError::EmptyPool)?;
+        let items = daily_items(&operation_seed(&mut tx, operation_id).await?, lang)
+            .ok_or(StreakError::EmptyPool)?;
         let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
         sqlx::query(
             "INSERT INTO minigame_daily_guessr \
@@ -265,31 +268,21 @@ pub async fn commit_daily_guessr_request_v1(
 #[cfg(test)]
 mod tests {
     use super::{daily_items, daily_money};
-    use uuid::Uuid;
 
     #[test]
-    fn the_board_is_fixed_per_account_day_and_language_with_no_repeats() {
-        let player = Uuid::from_u128(9);
-        let first = daily_items(player, "2026-12-10", "en").unwrap();
+    fn a_board_follows_its_private_seed_with_no_repeats() {
+        let first = daily_items(&[9; 32], "en").unwrap();
         let ids = |items: &[&graphite_content::packs::PackItem]| {
             items.iter().map(|item| item.id.clone()).collect::<Vec<_>>()
         };
         assert_eq!(first.len(), 5);
-        assert_eq!(
-            ids(&first),
-            ids(&daily_items(player, "2026-12-10", "en").unwrap())
-        );
+        assert_eq!(ids(&first), ids(&daily_items(&[9; 32], "en").unwrap()));
         let mut unique = ids(&first);
         unique.sort();
         unique.dedup();
         assert_eq!(unique.len(), 5);
         assert!(first.iter().all(|item| item.lang == "en"));
-        let other_days = (11..=28)
-            .filter(|day| {
-                ids(&daily_items(player, &format!("2026-12-{day}"), "en").unwrap()) != ids(&first)
-            })
-            .count();
-        assert!(other_days > 0);
+        assert!((10..30).any(|seed| ids(&daily_items(&[seed; 32], "en").unwrap()) != ids(&first)));
     }
 
     #[test]

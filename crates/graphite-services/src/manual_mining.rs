@@ -98,7 +98,7 @@ pub enum ManualMiningError {
     Event(#[from] crate::EventError),
     #[error(transparent)]
     Modifier(#[from] crate::ModifierError),
-    #[error("the Nether depths stay locked until the Portal unlock exists")]
+    #[error("the Nether is locked; build a portal with `/forge portal` (10 Obsidian)")]
     NetherLocked,
     #[error("cancel your locked trade before a death-risk expedition")]
     LockedTradeEscrow,
@@ -183,9 +183,6 @@ pub async fn commit_manual_mining_request_v1(
     external_request_key: &str,
     depth: MiningDepth,
 ) -> Result<ManualMiningReceiptV1, ManualMiningError> {
-    if depth.index() >= MiningDepth::NetherFringe.index() {
-        return Err(ManualMiningError::NetherLocked);
-    }
     let combat_enabled = depth != MiningDepth::Surface;
     let actor =
         i64::try_from(discord_user_id).map_err(|_| ManualMiningError::SnowflakeOutOfRange)?;
@@ -203,6 +200,12 @@ pub async fn commit_manual_mining_request_v1(
                 root,
             } => (operation_id, player_id, root),
         };
+
+    if depth.index() >= MiningDepth::NetherFringe.index()
+        && !crate::nether_portal::nether_unlocked(&mut tx, player_id).await?
+    {
+        return Err(ManualMiningError::NetherLocked);
+    }
 
     // Lock order: operation -> balance -> progression -> items.
     let operating_cost = mining_operating_cost_policy(depth)
@@ -465,8 +468,7 @@ pub async fn commit_manual_mining_request_v1(
         } else {
             apply_account_xp_settlement(&mut tx, &request).await?;
         }
-        let aexp_event =
-            crate::event_bonus_v1(&mut tx, crate::ModifierFamily::ActivityExp, false).await?;
+        let aexp_event = crate::events::activity_xp_gain_bonus(&mut tx, player_id).await?;
         apply_activity_xp_mutation(
             &mut tx,
             &ActivityXpMutationRequest {

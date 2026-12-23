@@ -71,6 +71,8 @@ pub enum QuestBoardError {
     ActivityXp(#[from] ActivityXpError),
     #[error("serialization failed: {0}")]
     Serde(#[from] serde_json::Error),
+    #[error(transparent)]
+    Event(#[from] crate::EventError),
     #[error("database error: {0}")]
     Database(Box<sqlx::Error>),
 }
@@ -358,6 +360,9 @@ pub async fn commit_quest_claim_request_v1(
     if ids.is_empty() {
         return Err(QuestBoardError::NothingToClaim);
     }
+    let bonus = crate::events::activity_xp_gain_bonus(&mut tx, player_id).await?;
+    let activity_xp = crate::apply_modifier_bonus(activity_xp, bonus.applied_bp)
+        .map_err(|_| QuestBoardError::Overflow)?;
     let provenance = json!({"quest_ids": ids});
     let level_money_reward = if account_xp > 0 {
         apply_account_xp_settlement_with_deferred_ledger(

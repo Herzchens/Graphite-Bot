@@ -1,7 +1,9 @@
 use graphite_content::packs::trivia_items;
 use graphite_services::{
-    AmbientEvent, AmbientLanguage, AmbientOutcome, commit_trivia_ambient_answer_v1,
-    configure_trivia_ambient_channel_v1, trivia_ambient_activity_v1, trivia_ambient_sweep_v1,
+    AmbientError, AmbientEvent, AmbientLanguage, AmbientOutcome, ChainLanguage,
+    commit_trivia_ambient_answer_v1, configure_trivia_ambient_channel_v1,
+    configure_wordchain_channel_v1, trivia_ambient_activity_v1, trivia_ambient_enabled_v1,
+    trivia_ambient_sweep_v1,
 };
 use graphite_store::{PgStore, TosDocument};
 use uuid::Uuid;
@@ -285,4 +287,33 @@ async fn test_store() -> Option<PgStore> {
     let store = PgStore::connect(&database_url).await.unwrap();
     store.migrate().await.unwrap();
     Some(store)
+}
+
+#[tokio::test]
+async fn a_wordchain_channel_never_has_ambient_trivia() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let pool = store.pool();
+    let (guild, channel) = enable(&store).await;
+    let chain = async |language| {
+        configure_wordchain_channel_v1(pool, guild, channel, 1, language)
+            .await
+            .unwrap();
+    };
+    let ambient = async || {
+        configure_trivia_ambient_channel_v1(pool, guild, channel, 1, Some(AmbientLanguage::English))
+            .await
+    };
+    chain(Some(ChainLanguage::English)).await;
+    assert!(!trivia_ambient_enabled_v1(pool, channel).await.unwrap());
+    assert!(matches!(
+        ambient().await,
+        Err(AmbientError::WordChainChannel)
+    ));
+    chain(None).await;
+    ambient().await.unwrap();
+    configure_trivia_ambient_channel_v1(pool, guild, channel, 1, None)
+        .await
+        .unwrap();
 }

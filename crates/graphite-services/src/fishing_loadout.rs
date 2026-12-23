@@ -53,8 +53,6 @@ pub struct ManualFishingLoadoutV1 {
 
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
 pub enum ManualFishingLoadoutError {
-    #[error("composed Fishing supports only ordinary non-Gold Rods")]
-    UnsupportedRod,
     #[error("Rod enchant {0:?} has no composed Fishing semantics")]
     UnsupportedEnchant(CanonicalEnchant),
     #[error("Rod enchant {0:?} appears more than once")]
@@ -72,12 +70,14 @@ impl ManualFishingLoadoutV1 {
         embedded_enchants: impl IntoIterator<Item = (CanonicalEnchant, u8)>,
         consumed_baits: impl IntoIterator<Item = FishingBait>,
     ) -> Result<Self, ManualFishingLoadoutError> {
-        let EquippedFishingRodKind::Ordinary { tier } = rod else {
-            return Err(ManualFishingLoadoutError::UnsupportedRod);
-        };
-
+        // The Starter Rod holds bait like any basic Rod (Spec §19); it can never carry enchants.
         let mut loadout = Self {
-            gold_rod: tier == EquipmentTier::Gold,
+            gold_rod: matches!(
+                rod,
+                EquippedFishingRodKind::Ordinary {
+                    tier: EquipmentTier::Gold
+                }
+            ),
             ..Self::default()
         };
         let mut seen: Vec<CanonicalEnchant> = Vec::new();
@@ -324,11 +324,19 @@ mod tests {
     }
 
     #[test]
-    fn starter_unsupported_content_and_duplicates_fail_closed() {
-        assert_eq!(
-            ManualFishingLoadoutV1::from_locked_state(EquippedFishingRodKind::StarterBasic, [], []),
-            Err(ManualFishingLoadoutError::UnsupportedRod)
-        );
+    fn the_starter_rod_takes_bait_like_any_basic_rod() {
+        let loadout = ManualFishingLoadoutV1::from_locked_state(
+            EquippedFishingRodKind::StarterBasic,
+            [],
+            [FishingBait::School, FishingBait::Sturdy],
+        )
+        .unwrap();
+        assert!(!loadout.gold_rod);
+        assert_eq!(loadout.consumed_bait_categories(), 2);
+    }
+
+    #[test]
+    fn unsupported_content_and_duplicates_fail_closed() {
         assert_eq!(
             ManualFishingLoadoutV1::from_locked_state(
                 EquippedFishingRodKind::Ordinary {

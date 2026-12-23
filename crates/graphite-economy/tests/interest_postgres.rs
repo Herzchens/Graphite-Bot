@@ -131,6 +131,44 @@ async fn bank_interest_accrues_with_ledger_remainder_and_freeze_semantics() {
         .try_get("bank")
         .unwrap();
     assert_eq!(hard_bank, 100_000);
+
+    // What operators actually use is an enforcement case: a hard freeze pauses interest, a soft
+    // freeze does not, and the frozen day is not paid later.
+    let case_user = create_player_with_wallet(&store, 200_000, "ACTIVE").await;
+    bank.deposit(
+        case_user,
+        100_000,
+        &format!("test:case-deposit:{}", Uuid::now_v7()),
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO enforcement_cases (discord_user_id, scope, level, reason, opened_by) \
+         VALUES ($1, 'ECONOMY', 'HARD_FREEZE_REVIEW', 'test', 0)",
+    )
+    .bind(i64::try_from(case_user).unwrap())
+    .execute(store.pool())
+    .await
+    .unwrap();
+    make_interest_due(&store, case_user).await;
+    let frozen = interest.accrue_interest(case_user).await.unwrap();
+    assert_eq!((frozen.days_processed, frozen.interest_credited), (1, 0));
+    sqlx::query("UPDATE enforcement_cases SET level = 'SOFT_FREEZE' WHERE discord_user_id = $1")
+        .bind(i64::try_from(case_user).unwrap())
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        interest
+            .accrue_interest(case_user)
+            .await
+            .unwrap()
+            .interest_credited,
+        0
+    );
+    make_interest_due(&store, case_user).await;
+    let thawed = interest.accrue_interest(case_user).await.unwrap();
+    assert_eq!(thawed.interest_credited, 4);
 }
 
 async fn create_player_with_wallet(store: &PgStore, wallet: i64, status: &str) -> u64 {

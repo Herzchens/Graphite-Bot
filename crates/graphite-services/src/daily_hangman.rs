@@ -9,25 +9,26 @@ use graphite_content::words::common_english_words;
 use graphite_progression::lock_account_xp_settlement_context;
 use serde_json::json;
 use sqlx::{Postgres, Row, Transaction};
-use uuid::Uuid;
 
 use crate::hangman_solo::{
     HangmanError, HangmanInput, HangmanReceiptV1, HangmanStatus, MAX_MISTAKES, shown,
 };
 use crate::minigame_envelope::pay_daily_reward;
 use crate::request_operation::{
-    RequestResolution, finalize_request_operation, lock_request_operation,
+    RequestResolution, finalize_request_operation, lock_request_operation, operation_seed,
 };
 
 const DAILY_MONEY: i64 = 2_500;
 
-fn daily_secret(player_id: Uuid, day: &str) -> Option<&'static str> {
+/// The word of a new board. It is stored with the board, so a day's answer never changes, and it
+/// comes from the opening request's private random root, so nobody can work it out beforehand.
+fn daily_secret(seed: &[u8; 32]) -> Option<&'static str> {
     let words: Vec<&str> = common_english_words()
         .iter()
         .copied()
         .filter(|word| (6..=8).contains(&word.len()))
         .collect();
-    let hash = blake3::hash(format!("graphite.daily-hangman.v1:{player_id}:{day}").as_bytes());
+    let hash = blake3::keyed_hash(seed, b"graphite.daily-hangman.v2");
     let bytes: [u8; 8] = hash.as_bytes()[..8].try_into().ok()?;
     let count = u64::try_from(words.len()).ok().filter(|count| *count > 0)?;
     words
@@ -95,7 +96,8 @@ pub async fn commit_daily_hangman_request_v1(
         .fetch_optional(&mut *tx)
         .await?;
     if row.is_none() && matches!(input, HangmanInput::Start(_)) {
-        let secret = daily_secret(player_id, &day).ok_or(HangmanError::InvalidStoredState)?;
+        let secret = daily_secret(&operation_seed(&mut tx, operation_id).await?)
+            .ok_or(HangmanError::InvalidStoredState)?;
         sqlx::query(
             "INSERT INTO minigame_daily_hangman (player_id, day, secret, last_input_at) \
              VALUES ($1, $2::date, $3, clock_timestamp() - interval '1 second')",
@@ -220,14 +222,12 @@ pub async fn commit_daily_hangman_request_v1(
 #[cfg(test)]
 mod tests {
     use super::daily_secret;
-    use uuid::Uuid;
 
     #[test]
-    fn the_secret_is_fixed_per_account_and_day() {
-        let player = Uuid::from_u128(7);
-        let first = daily_secret(player, "2026-12-10");
+    fn the_secret_follows_the_private_seed() {
+        let first = daily_secret(&[7; 32]);
         assert!(first.is_some_and(|word| (6..=8).contains(&word.len())));
-        assert_eq!(first, daily_secret(player, "2026-12-10"));
-        assert!((11..=28).any(|day| daily_secret(player, &format!("2026-12-{day}")) != first));
+        assert_eq!(first, daily_secret(&[7; 32]));
+        assert!((8..30).any(|seed| daily_secret(&[seed; 32]) != first));
     }
 }

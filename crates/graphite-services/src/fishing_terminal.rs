@@ -846,10 +846,17 @@ fn validate_modifier_outcome_v1(
                                 FishingRodDurabilityResolution::CompletedCastAttempt { .. }
                             )
                         )))
-                || !matches!(
-                    &durability.applied,
-                    AppliedFishingRodDurabilityState::Ordinary { .. }
-                )
+                || !match &durability.applied {
+                    AppliedFishingRodDurabilityState::Ordinary { .. } => true,
+                    // The Starter Rod never wears, never breaks and only fishes the Pool.
+                    AppliedFishingRodDurabilityState::StarterBasicUnbreakable { .. } => {
+                        area == FishingArea::StarterPool
+                            && durability.resolution
+                                == (FishingRodDurabilityResolution::CompletedCastAttempt {
+                                    ordinary_event_prevented_by_unbreaking: false,
+                                })
+                    }
+                }
             {
                 return Err(ManualFishingModifierTerminalError::DurabilityIntegrityMismatch);
             }

@@ -1,8 +1,7 @@
 //! Profile statistics and the global Account level leaderboard (Spec §55).
 //!
 //! Statistics are derived from committed operations, so they need no counters that could drift.
-//! Rebirth is not implemented, so the "Rebirth > Level > XP" order reduces to Account XP. Ties share
-//! a rank. Players who opt out are not listed but still occupy their rank. There is deliberately no
+//! The order is Rebirth, then Account XP (which fixes the Level). Ties share a rank. Players who opt out are not listed but still occupy their rank. There is deliberately no
 //! Activity EXP leaderboard.
 
 use graphite_progression::{
@@ -33,6 +32,7 @@ impl From<sqlx::Error> for PlayerStatsError {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PlayerStats {
+    pub rebirth_count: i64,
     pub account_level: u16,
     pub xp_into_level: i64,
     /// `None` at the level cap.
@@ -50,6 +50,7 @@ pub struct PlayerStats {
 pub struct LeaderboardEntry {
     pub rank: i64,
     pub discord_user_id: u64,
+    pub rebirth_count: i64,
     pub account_level: u16,
     pub account_xp: i64,
 }
@@ -70,7 +71,7 @@ pub async fn load_player_stats(
     discord_user_id: u64,
 ) -> Result<PlayerStats, PlayerStatsError> {
     let row = sqlx::query(
-        "SELECT g.account_xp, g.activity_xp_points, \
+        "SELECT g.account_xp, g.activity_xp_points, p.rebirth_count, \
            graphite_quest_progress(p.id, 'MINE_EXPEDITIONS', '-infinity', 'infinity') AS expeditions, \
            graphite_quest_progress(p.id, 'MINE_BLOCKS', '-infinity', 'infinity') AS blocks, \
            graphite_quest_progress(p.id, 'KILL_MONSTERS', '-infinity', 'infinity') AS kills, \
@@ -86,6 +87,7 @@ pub async fn load_player_stats(
     let account = account_progress(row.try_get("account_xp")?)?;
     let activity_xp_points: i64 = row.try_get("activity_xp_points")?;
     Ok(PlayerStats {
+        rebirth_count: row.try_get("rebirth_count")?,
         account_level: account.level,
         xp_into_level: account.xp_into_level,
         xp_to_next: account.xp_to_next,
@@ -126,7 +128,8 @@ pub async fn load_account_leaderboard(
     let own = sqlx::query(
         "SELECT p.leaderboard_hidden, 1 + (SELECT COUNT(*) FROM player_progression o \
              JOIN players op ON op.id = o.player_id \
-            WHERE op.status = 'ACTIVE' AND o.account_xp > g.account_xp) AS rank \
+            WHERE op.status = 'ACTIVE' \
+              AND (op.rebirth_count, o.account_xp) > (p.rebirth_count, g.account_xp)) AS rank \
            FROM players p JOIN player_progression g ON g.player_id = p.id \
           WHERE p.discord_user_id = $1 AND p.status <> 'DELETED'",
     )
@@ -135,9 +138,9 @@ pub async fn load_account_leaderboard(
     .await?
     .ok_or(PlayerStatsError::PlayerNotFound)?;
     let rows = sqlx::query(
-        "SELECT rank, discord_user_id, account_xp FROM ( \
-             SELECT p.discord_user_id, p.leaderboard_hidden, g.account_xp, p.id, \
-                    RANK() OVER (ORDER BY g.account_xp DESC) AS rank \
+        "SELECT rank, discord_user_id, rebirth_count, account_xp FROM ( \
+             SELECT p.discord_user_id, p.leaderboard_hidden, p.rebirth_count, g.account_xp, p.id, \
+                    RANK() OVER (ORDER BY p.rebirth_count DESC, g.account_xp DESC) AS rank \
                FROM players p JOIN player_progression g ON g.player_id = p.id \
               WHERE p.status = 'ACTIVE') ranked \
           WHERE NOT leaderboard_hidden ORDER BY rank, id LIMIT $1",
@@ -153,6 +156,7 @@ pub async fn load_account_leaderboard(
                 rank: row.try_get("rank")?,
                 discord_user_id: u64::try_from(row.try_get::<i64, _>("discord_user_id")?)
                     .map_err(|_| PlayerStatsError::SnowflakeOutOfRange)?,
+                rebirth_count: row.try_get("rebirth_count")?,
                 account_level: account_level(account_xp)?,
                 account_xp,
             })
@@ -205,6 +209,7 @@ mod achievement_tests {
     #[test]
     fn tiers_unlock_at_their_thresholds_and_unearned_categories_stay_hidden() {
         let stats = PlayerStats {
+            rebirth_count: 0,
             account_level: 1,
             xp_into_level: 0,
             xp_to_next: None,

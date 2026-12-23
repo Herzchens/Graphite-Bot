@@ -120,6 +120,11 @@ pub(crate) async fn pay_minigame_reward(
     } else {
         0
     };
+    let bonus = crate::events::activity_xp_gain_bonus(tx, player_id)
+        .await
+        .map_err(|error| EnvelopeError::Progression(error.to_string()))?;
+    let activity_xp = crate::apply_modifier_bonus(activity_xp, bonus.applied_bp)
+        .map_err(|error| EnvelopeError::Progression(error.to_string()))?;
     if activity_xp > 0 {
         apply_activity_xp_mutation(
             tx,
