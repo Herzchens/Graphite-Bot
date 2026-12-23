@@ -100,12 +100,23 @@ async fn a_due_active_channel_asks_once_and_the_first_exact_answer_is_paid() {
         return;
     };
     let (user, player) = register(&store).await;
-    let (_, channel) = enable(&store).await;
+    let (guild, channel) = enable(&store).await;
     // Not due yet: nothing is asked even though people are talking.
     let early = trivia_ambient_sweep_v1(store.pool()).await.unwrap();
     assert!(early.iter().all(|(posted, _)| *posted != channel));
+    // Another test's sweep may be the one that asks here, so the stored rows are what counts.
     let asked = ask(&store, channel).await;
-    assert!(matches!(asked.as_slice(), [AmbientEvent::Asked { .. }]));
+    assert!(matches!(
+        asked.as_slice(),
+        [] | [AmbientEvent::Asked { .. }]
+    ));
+    let asks: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM trivia_ambient_asks WHERE guild_id = $1")
+            .bind(i64::try_from(guild).unwrap())
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(asks, 1);
     assert!(
         ask(&store, channel).await.is_empty(),
         "one open question per channel"

@@ -45,6 +45,125 @@ async fn cases(store: &PgStore, user: u64) -> Vec<(String, i64)> {
     .unwrap()
 }
 
+/// A player created `age_days` days ago.
+async fn seed_player(store: &PgStore, user: u64, age_days: i32) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO players (id, discord_user_id, created_at) \
+         VALUES ($1, $2, now() - ($3::int * interval '1 day'))",
+    )
+    .bind(id)
+    .bind(i64::try_from(user).unwrap())
+    .bind(age_days)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    id
+}
+
+async fn seed_pay(store: &PgStore, sender: Uuid, recipient: Uuid) {
+    let operation_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO operations (id, external_request_key, actor_discord_user_id, player_id, kind, \
+                state, policy_version, request_hash, rng_root) \
+         VALUES ($1, $2, (SELECT discord_user_id FROM players WHERE id = $3), $3, 'PAY', \
+                 'COMMITTED', 1, $4, $5)",
+    )
+    .bind(operation_id)
+    .bind(format!("test:funnel:{operation_id}"))
+    .bind(sender)
+    .bind([1_u8; 32].as_slice())
+    .bind([2_u8; 32].as_slice())
+    .execute(store.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO player_pay_transfers (operation_id, sender_id, recipient_id, amount) \
+         VALUES ($1, $2, $3, 100)",
+    )
+    .bind(operation_id)
+    .bind(sender)
+    .bind(recipient)
+    .execute(store.pool())
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn the_economy_funnel_detector_needs_five_fresh_senders_and_only_requests_verification() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let pool = store.pool();
+    let base = unique();
+    let (funnel, veterans, few) = (base + 10, base + 11, base + 12);
+    let (funnel_id, veterans_id, few_id) = (
+        seed_player(&store, funnel, 0).await,
+        seed_player(&store, veterans, 0).await,
+        seed_player(&store, few, 0).await,
+    );
+    for index in 0..5 {
+        let fresh = seed_player(&store, base + 20 + index, 1).await;
+        seed_pay(&store, fresh, funnel_id).await;
+        // The same number of senders, but long-established accounts: not a fresh funnel.
+        let old = seed_player(&store, base + 40 + index, 60).await;
+        seed_pay(&store, old, veterans_id).await;
+        if index < 4 {
+            let fresh = seed_player(&store, base + 60 + index, 1).await;
+            seed_pay(&store, fresh, few_id).await;
+        }
+    }
+    let code = "ECONOMY_FUNNEL";
+    detector_set_stage_v1(pool, code, DetectorStage::Draft)
+        .await
+        .unwrap();
+    detectors_run_v1(pool).await.unwrap();
+    assert!(
+        detector_findings_v1(pool, funnel).await.unwrap().is_empty(),
+        "DRAFT does not run"
+    );
+
+    // SHADOW and MEASURE only record.
+    detector_set_stage_v1(pool, code, DetectorStage::Shadow)
+        .await
+        .unwrap();
+    detectors_run_v1(pool).await.unwrap();
+    let findings = detector_findings_v1(pool, funnel).await.unwrap();
+    // Other tests also run the global pass, so a concurrent run may record a duplicate.
+    assert!(!findings.is_empty());
+    assert!(findings.iter().all(|f| f.0 == "FRESH_ACCOUNT_FUNNEL"));
+    assert!(cases(&store, funnel).await.is_empty());
+    assert!(
+        detector_findings_v1(pool, veterans)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(detector_findings_v1(pool, few).await.unwrap().is_empty());
+
+    // LIMITED_ENFORCEMENT requests verification for the recipient and nothing more.
+    detector_set_stage_v1(pool, code, DetectorStage::Measure)
+        .await
+        .unwrap();
+    detector_set_stage_v1(pool, code, DetectorStage::LimitedEnforcement)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM detector_findings WHERE discord_user_id = $1")
+        .bind(i64::try_from(funnel).unwrap())
+        .execute(pool)
+        .await
+        .unwrap();
+    detectors_run_v1(pool).await.unwrap();
+    assert_eq!(
+        cases(&store, funnel).await,
+        vec![("VERIFY_REQUIRED".to_string(), 0)]
+    );
+    assert!(cases(&store, veterans).await.is_empty());
+    detector_set_stage_v1(pool, code, DetectorStage::Draft)
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn detector_stages_gate_effects_and_verification_is_never_evidence() {
     let Some(store) = test_store().await else {

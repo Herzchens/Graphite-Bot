@@ -1,4 +1,11 @@
-//! Explainable rule-based detectors (Spec §71, §72, §75): AutomationRisk from command timing.
+//! Explainable rule-based detectors (Spec §71, §72, §75): AutomationRisk from command timing and
+//! EconomyRisk from fresh-account value funnels.
+//!
+//! PROPOSED: `ECONOMY_FUNNEL` flags a recipient who, within 24 hours, received /pay transfers from
+//! at least five distinct accounts that were each created less than three days before sending.
+//! High volume, a shared guild or one imbalanced transfer alone never trigger it (§72). Stage
+//! effects follow the same lifecycle as below, but it only ever requests a VERIFY_REQUIRED
+//! ECONOMY case for the recipient: it never throttles, restricts or sanctions anyone.
 //!
 //! PROPOSED: one detector, `AUTOMATION_INTERVAL`, reads a player's manual Mining/Fishing
 //! operation times from the last two hours. With at least 30 intervals it raises
@@ -12,7 +19,7 @@
 //! failed verification challenge is deliberately never an input.
 
 use serde_json::json;
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 
 use crate::enforcement::{
     CaseDuration, CaseError, enforcement_duration_v1, enforcement_escalate_v1,
@@ -20,6 +27,8 @@ use crate::enforcement::{
 use crate::integrity_policy::DetectorStage;
 
 const CODE: &str = "AUTOMATION_INTERVAL";
+const FUNNEL_CODE: &str = "ECONOMY_FUNNEL";
+const FUNNEL_SENDERS: i64 = 5;
 const MIN_INTERVALS: usize = 30;
 const DETERMINISTIC_STDDEV_MS: f64 = 50.0;
 const EDGE_WINDOW_MS: f64 = 150.0;
@@ -179,11 +188,112 @@ pub async fn detector_findings_v1(
     .await?)
 }
 
-/// One detector pass; returns how many findings it recorded.
+/// One detector pass over every detector; returns how many findings it recorded.
 pub async fn detectors_run_v1(pool: &PgPool) -> Result<usize, DetectorError> {
-    let row = sqlx::query("SELECT stage, version FROM detector_rules WHERE code = $1")
+    Ok(run_automation(pool).await? + run_funnel(pool).await?)
+}
+
+/// `ECONOMY_FUNNEL`: recipients of many fresh-account /pay transfers within a day.
+///
+/// The pass holds the rule's row lock and commits once, so passes never overlap and a finding is
+/// never stored without the case it calls for.
+async fn run_funnel(pool: &PgPool) -> Result<usize, DetectorError> {
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query("SELECT stage, version FROM detector_rules WHERE code = $1 FOR UPDATE")
+        .bind(FUNNEL_CODE)
+        .fetch_one(&mut *tx)
+        .await?;
+    let stage = stage_of(&row.try_get::<String, _>("stage")?).ok_or(DetectorError::BadStageMove)?;
+    let version: i32 = row.try_get("version")?;
+    if stage == DetectorStage::Draft {
+        return Ok(0);
+    }
+    let funnels: Vec<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT rp.discord_user_id, count(DISTINCT t.sender_id), sum(t.amount)::BIGINT \
+           FROM player_pay_transfers t \
+           JOIN players sp ON sp.id = t.sender_id \
+           JOIN players rp ON rp.id = t.recipient_id \
+          WHERE t.created_at > clock_timestamp() - interval '24 hours' \
+            AND t.created_at - sp.created_at < interval '3 days' \
+          GROUP BY rp.discord_user_id HAVING count(DISTINCT t.sender_id) >= $1 LIMIT 200",
+    )
+    .bind(FUNNEL_SENDERS)
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut recorded = 0;
+    for (user, senders, total) in funnels {
+        let fresh: bool = sqlx::query_scalar(
+            "SELECT NOT EXISTS(SELECT 1 FROM detector_findings WHERE discord_user_id = $1 \
+                AND code = $2 AND created_at > clock_timestamp() - interval '6 hours')",
+        )
+        .bind(user)
+        .bind(FUNNEL_CODE)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !fresh {
+            continue;
+        }
+        let explanation = format!(
+            "{senders} accounts created less than 3 days before sending paid this account \
+             {total} Money within 24 hours"
+        );
+        sqlx::query(
+            "INSERT INTO detector_findings (code, rule_version, stage, discord_user_id, signal, \
+                    explanation, observed) VALUES ($1, $2, $3, $4, 'FRESH_ACCOUNT_FUNNEL', $5, $6)",
+        )
+        .bind(FUNNEL_CODE)
+        .bind(version)
+        .bind(stage_code(stage))
+        .bind(user)
+        .bind(&explanation)
+        .bind(json!({"senders": senders, "total": total}))
+        .execute(&mut *tx)
+        .await?;
+        recorded += 1;
+        if stage.may_enforce() {
+            request_verification(&mut tx, user, "ECONOMY", FUNNEL_CODE, &explanation).await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(recorded)
+}
+
+/// Opens a VERIFY_REQUIRED case unless the player already has an open one in this scope.
+async fn request_verification(
+    tx: &mut Transaction<'_, Postgres>,
+    user: i64,
+    scope: &str,
+    code: &str,
+    explanation: &str,
+) -> Result<(), DetectorError> {
+    let open: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM enforcement_cases WHERE discord_user_id = $1 \
+            AND scope = $2 AND released_at IS NULL)",
+    )
+    .bind(user)
+    .bind(scope)
+    .fetch_one(&mut **tx)
+    .await?;
+    if !open {
+        sqlx::query(
+            "INSERT INTO enforcement_cases (discord_user_id, scope, reason, opened_by) \
+             VALUES ($1, $2, $3, 0)",
+        )
+        .bind(user)
+        .bind(scope)
+        .bind(format!("Detector {code}: {explanation}"))
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+/// `AUTOMATION_INTERVAL`; like the funnel pass, one at a time and committed once.
+async fn run_automation(pool: &PgPool) -> Result<usize, DetectorError> {
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query("SELECT stage, version FROM detector_rules WHERE code = $1 FOR UPDATE")
         .bind(CODE)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await?;
     let stage = stage_of(&row.try_get::<String, _>("stage")?).ok_or(DetectorError::BadStageMove)?;
     let version: i32 = row.try_get("version")?;
@@ -197,7 +307,7 @@ pub async fn detectors_run_v1(pool: &PgPool) -> Result<usize, DetectorError> {
           GROUP BY actor_discord_user_id HAVING count(*) > $1 LIMIT 200",
     )
     .bind(i64::try_from(MIN_INTERVALS).unwrap_or(30))
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
     let mut recorded = 0;
     for user in users {
@@ -211,7 +321,7 @@ pub async fn detectors_run_v1(pool: &PgPool) -> Result<usize, DetectorError> {
              WINDOW w AS (ORDER BY created_at) ORDER BY created_at DESC LIMIT 61",
         )
         .bind(user)
-        .fetch_all(pool)
+        .fetch_all(&mut *tx)
         .await?
         .into_iter()
         .flatten()
@@ -225,7 +335,7 @@ pub async fn detectors_run_v1(pool: &PgPool) -> Result<usize, DetectorError> {
         )
         .bind(user)
         .bind(CODE)
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await?;
         if !fresh {
             continue;
@@ -244,18 +354,20 @@ pub async fn detectors_run_v1(pool: &PgPool) -> Result<usize, DetectorError> {
             json!({"mean_ms": signal.mean_ms, "stddev_ms": signal.stddev_ms,
                      "intervals": signal.intervals}),
         )
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
         recorded += 1;
         if stage.may_enforce() {
-            respond(pool, user, stage, &signal).await?;
+            respond(&mut tx, pool, user, stage, &signal).await?;
         }
     }
+    tx.commit().await?;
     Ok(recorded)
 }
 
 /// LIMITED_ENFORCEMENT and ACTIVE: request verification; ACTIVE answers a repeat with a throttle.
 async fn respond(
+    tx: &mut Transaction<'_, Postgres>,
     pool: &PgPool,
     user: i64,
     stage: DetectorStage,
@@ -266,7 +378,7 @@ async fn respond(
             AND scope = 'AUTOMATION' AND released_at IS NULL ORDER BY case_no DESC LIMIT 1",
     )
     .bind(user)
-    .fetch_optional(pool)
+    .fetch_optional(&mut **tx)
     .await?;
     match open {
         None => {
@@ -276,7 +388,7 @@ async fn respond(
             )
             .bind(user)
             .bind(format!("Detector {CODE}: {}", signal.explanation))
-            .execute(pool)
+            .execute(&mut **tx)
             .await?;
         }
         Some((case_no, level)) if stage == DetectorStage::Active => {
@@ -286,7 +398,7 @@ async fn respond(
             )
             .bind(user)
             .bind(CODE)
-            .fetch_one(pool)
+            .fetch_one(&mut **tx)
             .await?;
             // The finding just recorded is the first ACTIVE one; repeats start at two.
             let duration = match throttles {

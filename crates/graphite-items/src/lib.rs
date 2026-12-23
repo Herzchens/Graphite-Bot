@@ -5,7 +5,7 @@ mod transactional_unique_item_bag;
 
 pub use transactional_stack::{
     StackDeliveryMutationError, StackDeliveryMutationReceipt, StackDeliveryMutationRequest,
-    apply_stack_delivery_mutation,
+    apply_stack_delivery_mutation, claim_pending_stack_deliveries,
 };
 pub use transactional_stack_consumption::{
     StackConsumptionMutationError, StackConsumptionMutationReceipt,
@@ -106,6 +106,8 @@ pub struct ItemBagSnapshot {
     pub pending_deliveries: u64,
     pub stacks: Vec<StackView>,
     pub unique_items: Vec<ItemView>,
+    /// Enchant key and level of every finished Enchant Book in `unique_items`.
+    pub books: std::collections::HashMap<Uuid, (String, i16)>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -359,6 +361,20 @@ impl ItemService {
             }
             unique_items.push(row_to_item_view(row)?);
         }
+        let shown: Vec<Uuid> = unique_items
+            .iter()
+            .map(|item| item.item_instance_id)
+            .collect();
+        let books = sqlx::query_as::<_, (Uuid, String, i16)>(
+            "SELECT item_instance_id, enchant_key, level \
+               FROM item_instance_finished_enchant_books WHERE item_instance_id = ANY($1)",
+        )
+        .bind(&shown)
+        .fetch_all(self.store.pool())
+        .await?
+        .into_iter()
+        .map(|(id, key, level)| (id, (key, level)))
+        .collect();
 
         let pending: i64 = sqlx::query(
             "SELECT COUNT(*) AS count FROM pending_asset_deliveries WHERE player_id = $1 AND state = 'PENDING' AND desired_location = 'ITEM_BAG'",
@@ -377,6 +393,7 @@ impl ItemService {
                 .map_err(|_| ItemError::ArithmeticOverflow)?,
             stacks,
             unique_items,
+            books,
         })
     }
 

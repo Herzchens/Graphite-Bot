@@ -131,6 +131,7 @@ mod mosaic;
 mod npc_sale;
 mod ordinary_forge;
 mod pay;
+mod pending_claim;
 mod percentage_fee;
 mod player_stats;
 mod quest_board;
@@ -761,6 +762,7 @@ pub use pay::{
     PAY_OPERATION_POLICY_VERSION, PayError, PayReceiptV1, commit_pay_request_v1, pay_cap_24h,
     pay_request_hash_v1,
 };
+pub use pending_claim::{PendingClaimError, claim_pending_deliveries_v1};
 pub use player_stats::{
     LEADERBOARD_SIZE, Leaderboard, LeaderboardEntry, PlayerStats, PlayerStatsError,
     load_account_leaderboard, load_player_stats, set_leaderboard_hidden,

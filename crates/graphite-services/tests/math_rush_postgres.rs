@@ -1,6 +1,7 @@
 use graphite_services::{
-    HangmanDifficulty, HangmanInput, HangmanStatus, MathRushError, MathRushInput, WordleError,
-    WordleInput, WordleStatus, commit_hangman_request_v1, commit_math_rush_request_v1,
+    BombError, ChainLanguage, HangmanDifficulty, HangmanInput, HangmanStatus, MathRushError,
+    MathRushInput, WordleError, WordleInput, WordleStatus, bomb_party_create_v1,
+    bomb_party_leave_v1, commit_hangman_request_v1, commit_math_rush_request_v1,
     commit_wordle_request_v1,
 };
 use graphite_store::{PgStore, TosDocument};
@@ -192,6 +193,34 @@ async fn hangman_pays_a_solve_once() {
     assert_eq!(solved.status, HangmanStatus::Solved);
     assert_eq!(solved.reward.unwrap().money, 1_250);
     assert_eq!(play(&solve_key, answer).await.unwrap(), solved);
+}
+
+#[tokio::test]
+async fn a_player_is_in_one_minigame_at_a_time_across_solo_and_multiplayer() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (discord, player) = register(&store).await;
+    let pool = store.pool();
+    let start = async || {
+        let tx = pool.begin().await.unwrap();
+        let request = Uuid::now_v7().to_string();
+        commit_math_rush_request_v1(tx, discord, &request, MathRushInput::Start).await
+    };
+    let lobby =
+        async || bomb_party_create_v1(pool, 1, discord, discord, ChainLanguage::English).await;
+    lobby().await.unwrap();
+    assert!(matches!(start().await, Err(MathRushError::OtherGameLive)));
+    bomb_party_leave_v1(pool, discord, discord).await.unwrap();
+    start().await.unwrap();
+    assert!(matches!(lobby().await, Err(BombError::AlreadyPlaying)));
+    // A run that ran out no longer holds the player.
+    sqlx::query("UPDATE minigame_math_runs SET deadline = clock_timestamp() WHERE player_id = $1")
+        .bind(player)
+        .execute(pool)
+        .await
+        .unwrap();
+    lobby().await.unwrap();
 }
 
 async fn register(store: &PgStore) -> (u64, Uuid) {

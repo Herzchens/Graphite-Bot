@@ -207,8 +207,41 @@ pub(crate) async fn pay_daily_reward(
     })
 }
 
-/// Whether any rewarded Solo game of this player is still live.
+/// Serialises "is this user already playing?" between Solo starts and multiplayer seats, so that
+/// starting one of each at the same moment cannot pass both checks (§93.3 rule 1).
+pub(crate) async fn lock_minigame_seat(
+    tx: &mut Transaction<'_, Postgres>,
+    discord_user_id: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('minigame-seat:' || $1::text, 0))")
+        .bind(discord_user_id)
+        .execute(&mut **tx)
+        .await
+        .map(|_| ())
+}
+
+/// Whether this player is already in a Minigame: a live Solo run or a seat in a match.
 pub(crate) async fn solo_game_live(
+    tx: &mut Transaction<'_, Postgres>,
+    player_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let discord_user_id: i64 =
+        sqlx::query_scalar("SELECT discord_user_id FROM players WHERE id = $1")
+            .bind(player_id)
+            .fetch_one(&mut **tx)
+            .await?;
+    lock_minigame_seat(tx, discord_user_id).await?;
+    let seated: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM minigame_player_leases WHERE discord_user_id = $1)",
+    )
+    .bind(discord_user_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(seated || solo_run_live(tx, player_id).await?)
+}
+
+/// Whether any Solo run of this player is still live.
+pub(crate) async fn solo_run_live(
     tx: &mut Transaction<'_, Postgres>,
     player_id: Uuid,
 ) -> Result<bool, sqlx::Error> {

@@ -29,7 +29,6 @@ use graphite_services::{
 };
 use graphite_store::{PgStore, StoreError, TosDocument};
 use serenity::{
-    Client,
     all::{
         Command as DiscordCommand, CommandDataOptionValue, CommandOptionType, Context,
         EventHandler, GatewayIntents, GuildId, Interaction, Message, Ready,
@@ -38,6 +37,7 @@ use serenity::{
         CreateAllowedMentions, CreateCommand, CreateCommandOption, CreateInteractionResponse,
         CreateInteractionResponseMessage,
     },
+    client::ClientBuilder,
 };
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
@@ -47,6 +47,7 @@ const BANK_INTEREST_SCAN_INTERVAL: Duration = Duration::from_secs(300);
 const BANK_INTEREST_BATCH_SIZE: u32 = 250;
 const BANK_INTEREST_MAX_BATCHES_PER_TICK: u8 = 8;
 const DISPLAY_ITEM_LIMIT: usize = 10;
+const NO_ACCOUNT: &str = "No Graphite account exists yet. Use /register after reading /tos.";
 
 #[derive(Clone)]
 struct App {
@@ -774,6 +775,37 @@ impl App {
                 return reply;
             }
         }
+        let open_to_everyone = matches!(
+            request.id,
+            CommandId::Help
+                | CommandId::Tos
+                | CommandId::Register
+                | CommandId::Leaderboard
+                | CommandId::Minigame
+        );
+        if !open_to_everyone {
+            match self
+                .store
+                .profile_for_discord(request.discord_user_id)
+                .await
+            {
+                Ok(Some(_)) => {}
+                Ok(None) => return Reply::private(NO_ACCOUNT),
+                Err(error) => return internal_error("load your account", error),
+            }
+        }
+        if matches!(
+            request.id,
+            CommandId::ItemBag | CommandId::CatchBag | CommandId::Fish | CommandId::Sell
+        ) && let Err(error) = graphite_services::claim_pending_deliveries_v1(
+            self.store.pool(),
+            request.discord_user_id,
+        )
+        .await
+        {
+            // The command itself still works; the deliveries stay pending for the next attempt.
+            warn!(%error, "pending deliveries could not be claimed");
+        }
         match request.id {
             CommandId::Help => Reply::private(
                 "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher, /clan, /minigame (`g mg`), /forge, /repair, /smelt, /upgrade, /bind, /rebirth, /enchant, /combine, /slot, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
@@ -1104,9 +1136,7 @@ impl App {
                     render_stats(&stats) + &render_achievements(&stats)
                 ))
             }
-            Ok(None) => {
-                Reply::private("No Graphite account exists yet. Use /register after reading /tos.")
-            }
+            Ok(None) => Reply::private(NO_ACCOUNT),
             Err(error) => internal_error("load profile", error),
         }
     }
@@ -1122,9 +1152,7 @@ impl App {
                 profile.bank.get(),
                 profile.liability.get()
             )),
-            Ok(None) => {
-                Reply::private("No Graphite account exists yet. Use /register after reading /tos.")
-            }
+            Ok(None) => Reply::private(NO_ACCOUNT),
             Err(error) => internal_error("load balance", error),
         }
     }
@@ -1240,8 +1268,16 @@ impl App {
                     )
                     .expect("writing to a String cannot fail");
                 }
-                if snapshot.stacks.is_empty() {
-                    content.push_str("\nNo stack commodities stored.");
+                for item in snapshot.unique_items.iter().take(DISPLAY_ITEM_LIMIT) {
+                    append_item_line(&mut content, item);
+                    if let Some((enchant, level)) = snapshot.books.get(&item.item_instance_id) {
+                        use std::fmt::Write as _;
+                        write!(content, " — {enchant} {level}")
+                            .expect("writing to a String cannot fail");
+                    }
+                }
+                if snapshot.stacks.is_empty() && snapshot.unique_items.is_empty() {
+                    content.push_str("\nThe Item Bag is empty.");
                 }
                 Reply::private(content)
             }
@@ -3363,6 +3399,22 @@ fn quest_objective(template: &str) -> &str {
     }
 }
 
+/// First words of the multiplayer `/minigame` inputs.
+const ROOM_GAMES: [&str; 10] = [
+    "bomb", "relay", "hroom", "mrush", "groom", "troom", "wroom", "race", "truths", "werewolf",
+];
+
+/// Whether plain messages in this channel are moves of a running multiplayer game.
+fn room_game_active(channel: u64) -> bool {
+    graphite_services::bomb_party_channel_active(channel)
+        || graphite_services::race_channel_active(channel)
+        || graphite_services::wordle_coop_channel_active(channel)
+        || graphite_services::trivia_room_channel_active(channel)
+        || graphite_services::hangman_coop_channel_active(channel)
+        || graphite_services::relay_channel_active(channel)
+        || graphite_services::math_coop_channel_active(channel)
+}
+
 const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Daily Guessr (once a day, up to 4,000 Money): `g mg daily guessr [en|vi]`, then `g mg daily guess <country>` x5. Guessr Streak: `g mg streak [en|vi]`, then `g mg sguess <country>` until the first miss (10 min cooldown). Guessr flags: `g mg guessr [en|vi] [easy|normal|hard|expert]`, then `g mg guess <country>` (one guess) or `g mg guessr reveal`. Trivia practice (no rewards): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20]`, then `g mg answer <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room), `g mg werewolf` (Voice Werewolf, text mode), `g mg troom` (Trivia Co-op/Room), `g mg groom` (Guessr Co-op/Room). No AI, solver or macro in rewarded games.";
 
 #[derive(Clone, Debug)]
@@ -4041,9 +4093,7 @@ fn item_error_reply(error: ItemError) -> Reply {
 
 fn soulbind_unbind_error_reply(error: SoulBindUnbindLifecycleError) -> Reply {
     match &error {
-        SoulBindUnbindLifecycleError::PlayerNotFound => {
-            Reply::private("No Graphite account exists yet. Use /register after reading /tos.")
-        }
+        SoulBindUnbindLifecycleError::PlayerNotFound => Reply::private(NO_ACCOUNT),
         SoulBindUnbindLifecycleError::Settlement(
             OrdinarySoulBindUnbindPreflightError::NotSoulBound,
         ) => Reply::private("That item is not currently SoulBound."),
@@ -4280,6 +4330,19 @@ impl EventHandler for Handler {
             return;
         }
         let Some(parsed) = parse_text_command(&message.content, bot_user_id, None) else {
+            if message.guild_id.is_some()
+                && room_game_active(message.channel_id.get())
+                && self
+                    .app
+                    .gate_reply(
+                        message.author.id.get(),
+                        graphite_services::EnforcementGate::Commands,
+                    )
+                    .await
+                    .is_some()
+            {
+                return;
+            }
             if !self.bomb_message(&ctx, &message).await
                 && !self.race_message(&ctx, &message).await
                 && !self.wordle_coop_message(&ctx, &message).await
@@ -6143,6 +6206,17 @@ impl Handler {
         user: u64,
         input: &str,
     ) -> Option<Reply> {
+        let first = input.split_whitespace().next()?.to_ascii_lowercase();
+        // A frozen account cannot play, but it may always give up its seat.
+        if ROOM_GAMES.contains(&first.as_str())
+            && !input.trim().to_ascii_lowercase().ends_with(" leave")
+            && let Some(blocked) = self
+                .app
+                .gate_reply(user, graphite_services::EnforcementGate::Commands)
+                .await
+        {
+            return Some(blocked);
+        }
         if input.trim().to_ascii_lowercase().starts_with("relay") {
             return self.relay_command((guild, channel, user), input).await;
         }
@@ -7362,6 +7436,19 @@ fn spawn_bank_interest_worker(bank_interest: BankInterestService, store: PgStore
     });
 }
 
+/// The REST client. Only test builds (`e2e` feature) can point it, and the gateway it names, at a
+/// local stand-in for Discord.
+fn discord_http(token: &str) -> serenity::http::Http {
+    let builder = serenity::http::HttpBuilder::new(token);
+    #[cfg(feature = "e2e")]
+    let builder = match env::var("GRAPHITE_E2E_DISCORD") {
+        // serenity's own rate limiter ignores the proxy and would call the real Discord.
+        Ok(base) => builder.proxy(base).ratelimiter_disabled(true),
+        Err(_) => builder,
+    };
+    builder.build()
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let _ = dotenvy::dotenv();
@@ -7403,9 +7490,19 @@ async fn main() -> Result<()> {
         | GatewayIntents::GUILD_MESSAGES
         | GatewayIntents::DIRECT_MESSAGES
         | GatewayIntents::MESSAGE_CONTENT;
-    let mut client = Client::builder(&settings.discord_token, intents)
+    let http = discord_http(&settings.discord_token);
+    let mut client = ClientBuilder::new_with_http(http, intents)
         .event_handler(handler)
         .await?;
+    // serenity falls back to the real gateway when it cannot ask for one; a test must never do that.
+    #[cfg(feature = "e2e")]
+    if env::var_os("GRAPHITE_E2E_DISCORD").is_some() {
+        let gateway = client.ws_url.lock().await.clone();
+        anyhow::ensure!(
+            gateway.starts_with("ws://127.0.0.1:"),
+            "the end-to-end test would connect to {gateway}"
+        );
+    }
     client.start().await?;
     Ok(())
 }
