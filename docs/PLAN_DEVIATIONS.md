@@ -4062,3 +4062,19 @@ Migration 0079, `guessr_room.rs`, on the multiplayer match container. Flags only
 ## Trivia Team-v-Team (PROPOSED)
 
 Migration 0080, extending `trivia_room.rs`. An even number of 4-8 players is split into two equal teams when the match starts, alternating by seat order (the spec only says equal teams). Team-v-Team uses the Room deadlines (25 s Easy/Normal, 35 s Hard/Expert) and five rounds; the first correct answer scores the round for the answerer's team and ends it. Each player has at most three valid answer submissions per question; because answers are plain channel messages, a valid submission is a short single-line message (at most 60 characters and five words), so ordinary chat does not use up the allowance, and the fourth and later submissions are ignored. A tie after the last round plays sudden death among everyone (first correct answer wins). The match ends early when a team has nobody left. NON_MONETARY. Not smoke-tested on real Discord.
+
+## Economy funnel detector (PROPOSED)
+
+Migration 0081, `detectors.rs`. `ECONOMY_FUNNEL` flags an account that received `/pay` transfers from at least five distinct accounts within 24 hours, each sent while the sender was less than three days old. It starts in DRAFT and moves through the same stages as the timing detector, but at every enforcing stage it only opens a VERIFY_REQUIRED case in the ECONOMY scope: it never throttles, restricts or sanctions. Volume, a shared guild or one imbalanced transfer alone never trigger it. A pass holds the rule's row lock and commits a finding together with its case. The thresholds are proposals; the spec names the signal but no numbers.
+
+## Multiplayer access and one Minigame at a time
+
+A SOFT_FREEZE or higher case in the ACCOUNT, ECONOMY or EXPLOIT scope now also blocks creating, joining and playing room games; leaving stays possible so that a frozen player never holds up a room. Werewolf needs a registered account; the other room games pay nothing and still accept players without one. A player can be in one Minigame at a time, solo or multiplayer; both sides take the same per-player advisory lock, so two starts at once cannot both succeed.
+
+## Deliveries waiting for space
+
+Rewards that did not fit are now moved into the Item Bag or Catch Bag whenever their owner opens a bag, casts or sells. Stacks move as far as they fit and the rest keeps waiting. The Item Bag lists unique items with their ids, because `/enchant` and `/combine` need them.
+
+## End-to-end tests against a local Discord
+
+`apps/graphite-bot/tests/discord_e2e.rs` runs the real bot binary against an in-process HTTP and gateway stand-in and a database of its own. It needs the `e2e` feature, which is off in normal builds; the variable that redirects the bot does nothing without it, and with it the bot refuses any gateway that is not on 127.0.0.1. The stand-in models only the parts of Discord the bot uses, so it does not replace a smoke test on real Discord.

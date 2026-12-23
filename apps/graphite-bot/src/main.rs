@@ -29,7 +29,6 @@ use graphite_services::{
 };
 use graphite_store::{PgStore, StoreError, TosDocument};
 use serenity::{
-    Client,
     all::{
         Command as DiscordCommand, CommandDataOptionValue, CommandOptionType, Context,
         EventHandler, GatewayIntents, GuildId, Interaction, Message, Ready,
@@ -38,6 +37,7 @@ use serenity::{
         CreateAllowedMentions, CreateCommand, CreateCommandOption, CreateInteractionResponse,
         CreateInteractionResponseMessage,
     },
+    client::ClientBuilder,
 };
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
@@ -7436,6 +7436,19 @@ fn spawn_bank_interest_worker(bank_interest: BankInterestService, store: PgStore
     });
 }
 
+/// The REST client. Only test builds (`e2e` feature) can point it, and the gateway it names, at a
+/// local stand-in for Discord.
+fn discord_http(token: &str) -> serenity::http::Http {
+    let builder = serenity::http::HttpBuilder::new(token);
+    #[cfg(feature = "e2e")]
+    let builder = match env::var("GRAPHITE_E2E_DISCORD") {
+        // serenity's own rate limiter ignores the proxy and would call the real Discord.
+        Ok(base) => builder.proxy(base).ratelimiter_disabled(true),
+        Err(_) => builder,
+    };
+    builder.build()
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let _ = dotenvy::dotenv();
@@ -7477,9 +7490,19 @@ async fn main() -> Result<()> {
         | GatewayIntents::GUILD_MESSAGES
         | GatewayIntents::DIRECT_MESSAGES
         | GatewayIntents::MESSAGE_CONTENT;
-    let mut client = Client::builder(&settings.discord_token, intents)
+    let http = discord_http(&settings.discord_token);
+    let mut client = ClientBuilder::new_with_http(http, intents)
         .event_handler(handler)
         .await?;
+    // serenity falls back to the real gateway when it cannot ask for one; a test must never do that.
+    #[cfg(feature = "e2e")]
+    if env::var_os("GRAPHITE_E2E_DISCORD").is_some() {
+        let gateway = client.ws_url.lock().await.clone();
+        anyhow::ensure!(
+            gateway.starts_with("ws://127.0.0.1:"),
+            "the end-to-end test would connect to {gateway}"
+        );
+    }
     client.start().await?;
     Ok(())
 }

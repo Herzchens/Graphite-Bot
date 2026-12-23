@@ -23,6 +23,7 @@ anyhow = "=1.0.105"
 blake3 = "=1.8.9"
 chrono = { version = "=0.4.45", features = ["serde"] }
 dotenvy = "=0.15.7"
+futures-util = { version = "=0.3.34", default-features = false, features = ["sink"] }
 getrandom = "=0.4.3"
 hex = "=0.4.3"
 hmac = "=0.13.0"
@@ -35,6 +36,7 @@ sha2 = "=0.11.3"
 sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "chrono", "uuid", "json", "migrate", "macros"] }
 thiserror = "=2.0.21"
 tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread", "signal", "time"] }
+tokio-tungstenite = { version = "=0.26.2", default-features = false, features = ["handshake"] }
 tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.23", features = ["env-filter", "fmt"] }
 uuid = { version = "=1.29.3", features = ["serde", "v7"] }
