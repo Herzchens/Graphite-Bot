@@ -256,3 +256,99 @@ async fn a_flood_of_commands_is_refused_for_that_person_only() {
     let other = world.slash(player(2), "help", json!([])).await;
     assert!(!other.content.starts_with("Slow down"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn chat_levels_a_player_up_except_where_a_channel_is_blocked() {
+    let Some(world) = World::start("chatxp").await else {
+        return;
+    };
+    let (blocked, open) = (player(1), player(2));
+    register(&world, &[blocked, open]).await;
+    // One award from Level 2.
+    sqlx::query("UPDATE player_progression SET account_xp = $1")
+        .bind(graphite_progression::account_total_xp_for_level(2).unwrap() - 1)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let state = |state: &str| json!([{"name": "state", "type": 3, "value": state}]);
+    let off = world.slash(blocked, "chatxp", state("off")).await.content;
+    assert!(off.contains("no longer earn"), "{off}");
+    world.type_in(CHANNEL, blocked, "good morning everyone");
+    let level = world
+        .say_in(CHANNEL + 1, open, "good morning everyone")
+        .await;
+    assert!(level.starts_with("Level 2!"), "{level}");
+    let awards: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_xp_state")
+        .fetch_one(&world.pool)
+        .await
+        .unwrap();
+    assert_eq!(awards, 1, "the blocked channel paid");
+    let on = world.slash(blocked, "chatxp", state("on")).await.content;
+    assert!(on.contains("earn Account XP again"), "{on}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn storage_is_bought_and_a_discarded_item_comes_back() {
+    let Some(world) = World::start("storage").await else {
+        return;
+    };
+    let user = player(1);
+    register(&world, &[user]).await;
+    sqlx::query("UPDATE player_balances SET wallet = 21000")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let quote = world.slash(user, "storage", json!([])).await.content;
+    assert!(quote.contains("36 slots → 42 slots for 20000"), "{quote}");
+    let buy = json!([
+        {"name": "upgrade", "type": 3, "value": "itembag"},
+        {"name": "confirm", "type": 4, "value": 20000}
+    ]);
+    let bought = world.slash(user, "storage", buy).await.content;
+    assert!(bought.contains("Wallet: 1000 Money"), "{bought}");
+    world.say(user, "g buy coal 3").await;
+    let gone = world.dm(user, "g discard coal 2").await;
+    assert!(gone.contains("resource.coal ×2"), "{gone}");
+    let number = gone.split("restore:").nth(1).unwrap();
+    let number = number.split('`').next().unwrap();
+    let back = world.dm(user, &format!("g trash {number}")).await;
+    assert!(back.starts_with("Restored resource.coal ×2"), "{back}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn money_above_the_wallet_limit_goes_to_the_bank() {
+    let Some(world) = World::start("walletcap").await else {
+        return;
+    };
+    let user = player(1);
+    register(&world, &[user]).await;
+    // Money that arrived while the player was away.
+    sqlx::query("UPDATE player_balances SET wallet = 400000")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let balance = world.slash(user, "balance", json!([])).await.content;
+    assert!(balance.contains("Wallet: 250000 Money"), "{balance}");
+    assert!(balance.contains("Bank: 150000 Money"), "{balance}");
+    // A withdrawal that would not fit is refused before any fee.
+    let refused = world.dm(user, "g bank withdraw 100000").await;
+    assert!(refused.contains("holds at most 250000"), "{refused}");
+    let upgrade = world.dm(user, "g storage wallet 30000").await;
+    assert!(upgrade.starts_with("Upgraded."), "{upgrade}");
+    let withdrawn = world.dm(user, "g bank withdraw 100000").await;
+    assert!(withdrawn.starts_with("Withdrew 100000"), "{withdrawn}");
+    // A sale that overflows says so.
+    sqlx::query("UPDATE player_balances SET wallet = 549999")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO item_stacks (player_id, definition_key, definition_version, location, \
+         quantity) SELECT id, 'resource.coal', 1, 'ITEM_BAG', 10 FROM players",
+    )
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    let sold = world.dm(user, "g sell coal 10").await;
+    assert!(sold.contains("went to your Bank"), "{sold}");
+}

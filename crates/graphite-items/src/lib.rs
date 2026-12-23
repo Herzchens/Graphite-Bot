@@ -1396,7 +1396,7 @@ async fn item_bag_used_slots(
     Ok(used)
 }
 
-fn item_bag_capacity_slots(level: i64) -> Result<u64, ItemError> {
+pub fn item_bag_capacity_slots(level: i64) -> Result<u64, ItemError> {
     if level < 0 {
         return Err(ItemError::ArithmeticOverflow);
     }

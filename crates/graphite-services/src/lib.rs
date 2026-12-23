@@ -2,9 +2,12 @@ mod action_speed;
 mod advanced_forge_jobs;
 mod automation;
 mod automation_fisher;
+mod chat_xp;
 mod guessr_room;
 mod guessr_solo;
 mod guessr_streak;
+mod storage_upgrade;
+mod trash;
 mod trivia_ambient;
 mod trivia_room;
 mod trivia_solo;
@@ -206,6 +209,9 @@ pub use bomb_party::{
 pub use catch_sale::{
     CATCH_SALE_OPERATION_KIND, CATCH_SALE_OPERATION_POLICY_VERSION, CatchSaleError,
     CatchSaleReceiptV1, catch_sale_request_hash_v1, commit_catch_sale_request_v1,
+};
+pub use chat_xp::{
+    ChatXpError, ChatXpReceiptV1, commit_chat_xp_v1, eligible_chat_text, set_chat_xp_channel_v1,
 };
 pub use clan::{
     ClanAction, ClanError, ClanJoinMode, ClanMemberView, ClanQuestView, ClanReceiptV1, ClanView,
@@ -869,10 +875,19 @@ pub use soulbind_unbind_preflight::{
     OrdinarySoulBindUnbindPreflight, OrdinarySoulBindUnbindPreflightError,
     lock_preview_soulbind_unbind_for_owned_ordinary_equipment,
 };
+pub use storage_upgrade::{
+    StorageTrack, StorageUpgradeError, StorageUpgradeQuote, StorageUpgradeReceiptV1, WalletRoom,
+    commit_storage_upgrade_request_v1, storage_upgrade_quotes_v1, wallet_room_v1,
+};
 pub use trade::{
     TRADE_FEE_BP, TRADE_MAX_ITEM_KINDS, TRADE_TIMEOUT_SECONDS, TradeAction, TradeError,
     TradeReceiptV1, TradeSideView, TradeView, commit_trade_request_v1, expire_trades, load_trade,
     trade_fee_split,
+};
+pub use trash::{
+    DiscardReceiptV1, DiscardTarget, ItemMark, RestoreReceiptV1, TRASH_LIMIT, TrashEntry,
+    TrashError, commit_discard_request_v1, commit_trash_restore_request_v1, expire_trash_v1,
+    set_item_mark_v1, trash_entries_v1,
 };
 pub use trivia_ambient::{
     AmbientError, AmbientEvent, AmbientLanguage, AmbientOutcome, commit_trivia_ambient_answer_v1,

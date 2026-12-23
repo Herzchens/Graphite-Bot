@@ -5,10 +5,11 @@ use thiserror::Error;
 /// different numeric method.
 pub const UPGRADE_AEXP_ALGORITHM_VERSION: &str = "UPGRADE_AEXP_EXACT_INTEGER_POWER_V1";
 
-const BASE_AEXP: u128 = 20;
+/// `20 / 10`: the curve is evaluated in units of the rounding step.
+const COEFFICIENT: u64 = 2;
 const EXPONENT_NUMERATOR: u32 = 31; // 1.55 = 31 / 20
 const EXPONENT_DENOMINATOR: u32 = 20;
-const ROUNDING_UNIT: u128 = 10;
+const ROUNDING_UNIT: u64 = 10;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub struct UpgradeAexp {
@@ -26,48 +27,48 @@ pub enum UpgradeAexpError {
 }
 
 /// Evaluates `UpgradeAEXP(N) = round10(20 × N^1.55)` exactly, with integers only.
-///
-/// `round10` is interpreted as rounding to the nearest multiple of 10. Writing
-/// `20 × N^(31/20) = 10 × v` with `v = 2 × N^(31/20)`, the result is `10 × round(v)`. The function
-/// finds the largest integer `k` with `k − 1/2 ≤ v`, i.e. `(2k − 1)^20 ≤ 4^20 × N^31`, using exact
-/// big-integer comparison and binary search — no floating point, no platform-dependent `powf`.
-/// A tie would need `N^(31/20)` to be a half-integer multiple, which is impossible for an
-/// integer `N`, so the tie rule never matters.
 pub fn upgrade_aexp(target_level: u32) -> Result<UpgradeAexp, UpgradeAexpError> {
     if target_level == 0 {
         return Err(UpgradeAexpError::TargetLevelZero);
     }
-    let n = u64::from(target_level);
-    // N^(31/20) <= N^2 so v <= 2 N^2 and k <= v + 1/2 < 2 N^2 + 1.
+    let activity_xp =
+        rounded_twentieth_power(COEFFICIENT, u64::from(target_level), EXPONENT_NUMERATOR)
+            .and_then(|tens| tens.checked_mul(ROUNDING_UNIT))
+            .ok_or(UpgradeAexpError::ArithmeticOverflow)?;
+    Ok(UpgradeAexp {
+        target_level,
+        algorithm_version: UPGRADE_AEXP_ALGORITHM_VERSION,
+        activity_xp,
+    })
+}
+
+/// `round(coefficient × n^(numerator/20))` for a positive `n` and an exponent of at most 2, or
+/// `None` on overflow.
+///
+/// With `v` the exact value, this finds the largest integer `k` with `k − 1/2 ≤ v`, i.e.
+/// `(2k − 1)^20 ≤ (2 × coefficient)^20 × n^numerator`, by exact big-integer comparison and binary
+/// search: no floating point, no platform-dependent `powf`. An irrational `v` is never a tie and an
+/// integer `v` is exact, so the tie rule never matters.
+pub(crate) fn rounded_twentieth_power(coefficient: u64, n: u64, numerator: u32) -> Option<u64> {
+    debug_assert!(numerator <= 2 * EXPONENT_DENOMINATOR);
     let mut lo: u128 = 0; // (2·0 − 1) is negative: k = 0 always satisfies the bound.
     let mut hi: u128 = u128::from(n)
-        .checked_mul(u128::from(n))
-        .and_then(|square| square.checked_mul(2))
-        .and_then(|doubled| doubled.checked_add(1))
-        .ok_or(UpgradeAexpError::ArithmeticOverflow)?;
-    let rhs = BigUint::from_u64(4)
+        .checked_mul(u128::from(n))?
+        .checked_mul(u128::from(coefficient))?
+        .checked_add(1)?;
+    let rhs = BigUint::from_u128(2 * u128::from(coefficient))
         .pow(EXPONENT_DENOMINATOR)
-        .mul(&BigUint::from_u64(n).pow(EXPONENT_NUMERATOR));
+        .mul(&BigUint::from_u64(n).pow(numerator));
     while lo < hi {
         let mid = lo + (hi - lo).div_ceil(2);
-        let lhs = BigUint::from_u128(2 * mid - 1).pow(EXPONENT_DENOMINATOR);
+        let lhs = BigUint::from_u128(mid.checked_mul(2)? - 1).pow(EXPONENT_DENOMINATOR);
         if lhs.cmp_big(&rhs) != core::cmp::Ordering::Greater {
             lo = mid;
         } else {
             hi = mid - 1;
         }
     }
-    // BASE_AEXP / ROUNDING_UNIT = 2, so the rounded value is lo × ROUNDING_UNIT.
-    debug_assert_eq!(BASE_AEXP / ROUNDING_UNIT, 2);
-    let activity_xp = lo
-        .checked_mul(ROUNDING_UNIT)
-        .and_then(|value| u64::try_from(value).ok())
-        .ok_or(UpgradeAexpError::ArithmeticOverflow)?;
-    Ok(UpgradeAexp {
-        target_level,
-        algorithm_version: UPGRADE_AEXP_ALGORITHM_VERSION,
-        activity_xp,
-    })
+    u64::try_from(lo).ok()
 }
 
 /// Minimal unsigned big integer (little-endian base 2^32 limbs) for exact power comparison only.

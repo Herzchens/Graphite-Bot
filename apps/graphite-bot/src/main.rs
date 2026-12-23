@@ -27,7 +27,7 @@ use graphite_services::{
     WordleRoomEvent, commit_manual_mining_request_v1, commit_pay_request_v1,
     commit_supported_manual_fishing_cast_request_v1,
 };
-use graphite_store::{PgStore, StoreError, TosDocument};
+use graphite_store::{PgStore, TosDocument};
 use serenity::{
     all::{
         Command as DiscordCommand, CommandDataOptionValue, CommandOptionType, Context,
@@ -80,6 +80,8 @@ enum CommandPayload {
     Fish(Option<FishingArea>),
     /// `None` shows the bait status; an unknown word is an error message.
     Bait(Result<Option<Vec<FishingBait>>, String>),
+    /// Arguments in the text grammar; slash options are joined in their declared order.
+    Words(String),
     /// `None` means the depth text was not recognized; empty text selects the Surface.
     Mine(Option<MiningDepth>),
     /// `None` fields mean the recipient or amount was missing or malformed.
@@ -771,6 +773,50 @@ impl App {
     }
 
     async fn execute(&self, request: CommandRequest) -> Reply {
+        let (user, key) = (
+            request.discord_user_id,
+            request.external_request_key.clone(),
+        );
+        // Money can also arrive between commands, so the limit holds before and after each one.
+        self.bank_wallet_overflow(user, &format!("{key}:wallet-before"))
+            .await;
+        let mut reply = self.run(request).await;
+        if self
+            .bank_wallet_overflow(user, &format!("{key}:wallet-after"))
+            .await
+        {
+            reply
+                .content
+                .push_str("\nYour Wallet is full; what did not fit went to your Bank.");
+        }
+        reply
+    }
+
+    /// Moves Money above the Wallet capacity to the Bank (Spec §77.2). True if any moved. On a
+    /// failure the Money simply stays in the Wallet until the next command.
+    async fn bank_wallet_overflow(&self, user: u64, key: &str) -> bool {
+        let room = match graphite_services::wallet_room_v1(self.store.pool(), user).await {
+            Ok(Some(room)) if room.wallet > room.capacity => room,
+            Ok(_) => return false,
+            Err(error) => {
+                warn!(%error, "wallet capacity check failed");
+                return false;
+            }
+        };
+        match self
+            .bank
+            .deposit(user, room.wallet - room.capacity, key)
+            .await
+        {
+            Ok(_) => true,
+            Err(error) => {
+                warn!(%error, "wallet overflow deposit failed");
+                false
+            }
+        }
+    }
+
+    async fn run(&self, request: CommandRequest) -> Reply {
         if !matches!(request.id, CommandId::Help | CommandId::Tos) {
             let gate = if matches!(request.id, CommandId::AutoMiner | CommandId::AutoFisher) {
                 graphite_services::EnforcementGate::Automation
@@ -814,7 +860,7 @@ impl App {
         }
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /bait, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher, /clan, /minigame (`g mg`), /forge, /repair, /smelt, /upgrade, /bind, /rebirth, /enchant, /combine, /slot, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
+                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /storage, /discard, /trash, /chatxp, /fish, /bait, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher, /clan, /minigame (`g mg`), /forge, /repair, /smelt, /upgrade, /bind, /rebirth, /enchant, /combine, /slot, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; unfinished gameplay systems remain unavailable.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -859,6 +905,33 @@ impl App {
             CommandId::Item => {
                 self.item_reply(request.discord_user_id, request.payload)
                     .await
+            }
+            CommandId::ChatXp => Reply::private(
+                "Use `/chatxp` in a server channel; it needs the Manage Channels permission.",
+            ),
+            CommandId::Storage => {
+                self.storage_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
+                    request.payload,
+                )
+                .await
+            }
+            CommandId::Discard => {
+                self.discard_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
+                    request.payload,
+                )
+                .await
+            }
+            CommandId::Trash => {
+                self.trash_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
+                    request.payload,
+                )
+                .await
             }
             CommandId::Bait => {
                 self.bait_reply(
@@ -1182,6 +1255,20 @@ impl App {
             return reply;
         }
 
+        if let BankRequest::Withdraw(amount) = &request {
+            // Without this the excess would go straight back to the Bank, minus the fee.
+            match graphite_services::wallet_room_v1(self.store.pool(), discord_user_id).await {
+                Ok(Some(room)) if amount.saturating_add(room.wallet) > room.capacity => {
+                    return Reply::private(format!(
+                        "Your Wallet holds at most {} Money and has {}. Withdraw less, or raise the limit with `/storage`.",
+                        room.capacity, room.wallet
+                    ));
+                }
+                Ok(_) => {}
+                Err(error) => return internal_error("check your Wallet", error),
+            }
+        }
+
         match request {
             BankRequest::Info => match self.bank.snapshot(discord_user_id).await {
                 Ok(snapshot) => Reply::private(format!(
@@ -1375,9 +1462,37 @@ impl App {
     }
 
     async fn item_reply(&self, discord_user_id: u64, payload: CommandPayload) -> Reply {
-        let CommandPayload::ItemId(Some(item_id)) = payload else {
-            return Reply::private("Provide a valid item UUID. Example: `g item <uuid>`.");
+        const USAGE: &str = "Usage: `g item <uuid>`, optionally followed by `favorite`, `unfavorite`, `protect` or `unprotect`.";
+        let CommandPayload::Words(args) = payload else {
+            return Reply::private(USAGE);
         };
+        let words: Vec<&str> = args.split_whitespace().collect();
+        let (Some(Ok(item_id)), mark) = (words.first().map(|id| Uuid::parse_str(id)), words.get(1))
+        else {
+            return Reply::private(USAGE);
+        };
+        if let Some(mark) = mark {
+            use graphite_services::ItemMark;
+            let (mark, on, done) = match mark.to_ascii_lowercase().as_str() {
+                "favorite" => (ItemMark::Favorite, true, "is now a Favorite"),
+                "unfavorite" => (ItemMark::Favorite, false, "is no longer a Favorite"),
+                "protect" => (ItemMark::Protected, true, "is now Protected"),
+                "unprotect" => (ItemMark::Protected, false, "is no longer Protected"),
+                _ => return Reply::private(USAGE),
+            };
+            return match graphite_services::set_item_mark_v1(
+                self.store.pool(),
+                discord_user_id,
+                item_id,
+                mark,
+                on,
+            )
+            .await
+            {
+                Ok(()) => Reply::private(format!("Item `{item_id}` {done}.")),
+                Err(error) => trash_error("change that mark", error),
+            };
+        }
         match self.items.item(discord_user_id, item_id).await {
             Ok(item) => Reply::private(format!(
                 "Item `{}`\nDefinition: {} v{}\nCategory: {} | Rarity: {}\nLocation: {}\nStarter: {} | Bound: {} | Tradeable: {} | Sellable: {} | Discardable: {}\nEnchantable: {} | Upgradeable: {} | Unbreakable: {} | Repairable: {}{}",
@@ -1451,6 +1566,204 @@ impl App {
                 receipt.operation_id
             )),
             Err(error) => item_error_reply(error),
+        }
+    }
+
+    async fn storage_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        payload: CommandPayload,
+    ) -> Reply {
+        use graphite_services::{StorageTrack, StorageUpgradeError, StorageUpgradeQuote};
+        const USAGE: &str =
+            "Usage: `/storage`, then `/storage upgrade:<bag> confirm:<exact price>`.";
+        fn describe(quote: &StorageUpgradeQuote) -> String {
+            let (name, size): (_, fn(i64) -> String) = match quote.track {
+                StorageTrack::ItemBag => ("Item Bag", |slots| format!("{slots} slots")),
+                StorageTrack::CatchBag => ("Catch Bag", |grams| format!("{} kg", grams / 1_000)),
+                StorageTrack::Wallet => ("Wallet", |money| format!("{money} Money")),
+            };
+            format!(
+                "{name} Lv {}: {} → {} for {} Money",
+                quote.level,
+                size(quote.capacity),
+                size(quote.next_capacity),
+                quote.money_cost
+            )
+        }
+        let CommandPayload::Words(args) = payload else {
+            return Reply::private(USAGE);
+        };
+        let words: Vec<&str> = args.split_whitespace().collect();
+        let track = match words.first().map(|word| word.to_ascii_lowercase()) {
+            None => None,
+            Some(word) if word == "itembag" || word == "item" => Some(StorageTrack::ItemBag),
+            Some(word) if word == "catchbag" || word == "catch" => Some(StorageTrack::CatchBag),
+            Some(word) if word == "wallet" => Some(StorageTrack::Wallet),
+            Some(_) => return Reply::private(USAGE),
+        };
+        let price = words.last().and_then(|word| word.parse::<i64>().ok());
+        let pool = self.store.pool();
+        if let (Some(track), Some(price)) = (track, price) {
+            let tx = match pool.begin().await {
+                Ok(tx) => tx,
+                Err(error) => return internal_error("upgrade your storage", error),
+            };
+            return match graphite_services::commit_storage_upgrade_request_v1(
+                tx,
+                discord_user_id,
+                &external_request_key,
+                track,
+                price,
+            )
+            .await
+            {
+                Ok(receipt) => Reply::private(format!(
+                    "Upgraded. {}. Wallet: {} Money.",
+                    describe(&receipt.bought),
+                    receipt.wallet_after
+                )),
+                Err(StorageUpgradeError::Database(error)) => {
+                    internal_error("upgrade your storage", error)
+                }
+                Err(error) => {
+                    warn!(%error, "storage upgrade rejected");
+                    Reply::private(format!("Storage: {error}."))
+                }
+            };
+        }
+        match graphite_services::storage_upgrade_quotes_v1(pool, discord_user_id).await {
+            Ok(quotes) => {
+                let lines: Vec<String> = quotes
+                    .iter()
+                    .filter(|quote| track.is_none_or(|track| track == quote.track))
+                    .map(describe)
+                    .collect();
+                Reply::private(format!(
+                    "{}\nBuy one level with `/storage upgrade:<bag> confirm:<exact price>`.",
+                    lines.join("\n")
+                ))
+            }
+            Err(error) => internal_error("read your storage", error),
+        }
+    }
+
+    async fn discard_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        payload: CommandPayload,
+    ) -> Reply {
+        use graphite_services::DiscardTarget;
+        const USAGE: &str = "Usage: `/discard item:<item name> quantity:<number>`, or an item UUID for equipment in your Tool Locker. You can take it back for 24 hours with `/trash`.";
+        let CommandPayload::Words(args) = payload else {
+            return Reply::private(USAGE);
+        };
+        let args = args.trim();
+        let target = if let Ok(item_id) = Uuid::parse_str(args) {
+            DiscardTarget::Unique(item_id)
+        } else if let Some((name, quantity)) = args.rsplit_once(' ')
+            && let Ok(quantity) = quantity.parse::<i64>()
+        {
+            DiscardTarget::Stack {
+                name: name.trim().to_owned(),
+                quantity,
+            }
+        } else {
+            return Reply::private(USAGE);
+        };
+        let tx = match self.store.pool().begin().await {
+            Ok(tx) => tx,
+            Err(error) => return internal_error("discard that", error),
+        };
+        match graphite_services::commit_discard_request_v1(
+            tx,
+            discord_user_id,
+            &external_request_key,
+            &target,
+        )
+        .await
+        {
+            Ok(receipt) => {
+                let dropped = if receipt.dropped > 0 {
+                    format!(
+                        " Your trash holds {} entries, so the oldest one is gone for good.",
+                        graphite_services::TRASH_LIMIT
+                    )
+                } else {
+                    String::new()
+                };
+                Reply::private(format!(
+                    "Discarded {} ×{}. Take it back within 24 hours with `/trash restore:{}`.{dropped}",
+                    receipt.definition_key, receipt.quantity, receipt.entry_no
+                ))
+            }
+            Err(error) => trash_error("discard that", error),
+        }
+    }
+
+    async fn trash_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        payload: CommandPayload,
+    ) -> Reply {
+        let CommandPayload::Words(args) = payload else {
+            return Reply::private("Usage: `/trash`, or `/trash restore:<number>`.");
+        };
+        let pool = self.store.pool();
+        let number = args.trim().trim_start_matches("restore").trim();
+        if number.is_empty() {
+            return match graphite_services::trash_entries_v1(pool, discord_user_id).await {
+                Ok(entries) if entries.is_empty() => Reply::private("Your trash is empty."),
+                Ok(entries) => {
+                    let lines: Vec<String> = entries
+                        .iter()
+                        .map(|entry| {
+                            format!(
+                                "#{} {} ×{}, gone <t:{}:R>",
+                                entry.entry_no,
+                                entry.definition_key,
+                                entry.quantity,
+                                entry.expires_at_unix
+                            )
+                        })
+                        .collect();
+                    Reply::private(format!(
+                        "{}\nTake one back with `/trash restore:<number>`.",
+                        lines.join("\n")
+                    ))
+                }
+                Err(error) => trash_error("read your trash", error),
+            };
+        }
+        let Ok(entry_no) = number.trim_start_matches('#').parse::<i64>() else {
+            return Reply::private("Usage: `/trash`, or `/trash restore:<number>`.");
+        };
+        let tx = match pool.begin().await {
+            Ok(tx) => tx,
+            Err(error) => return internal_error("restore that", error),
+        };
+        match graphite_services::commit_trash_restore_request_v1(
+            tx,
+            discord_user_id,
+            &external_request_key,
+            entry_no,
+        )
+        .await
+        {
+            Ok(receipt) => Reply::private(format!(
+                "Restored {} ×{}.{}",
+                receipt.definition_key,
+                receipt.quantity,
+                if receipt.pending {
+                    " Your Item Bag is full, so it arrives once there is room."
+                } else {
+                    ""
+                }
+            )),
+            Err(error) => trash_error("restore that", error),
         }
     }
 
@@ -3987,6 +4300,29 @@ fn parse_text_sell(args: &str) -> CommandPayload {
     }
 }
 
+/// Domain refusals are shown; a database failure is only logged.
+fn trash_error(action: &str, error: graphite_services::TrashError) -> Reply {
+    if let graphite_services::TrashError::Database(error) = error {
+        return internal_error(action, error);
+    }
+    warn!(%error, action, "item request rejected");
+    Reply::private(format!("Unable to {action}: {error}."))
+}
+
+/// Joins slash options in the order the command declares them.
+fn option_words(options: &[serenity::all::CommandDataOption], order: &[&str]) -> String {
+    order
+        .iter()
+        .filter_map(|name| options.iter().find(|option| option.name == *name))
+        .filter_map(|option| match &option.value {
+            CommandDataOptionValue::String(value) => Some(value.clone()),
+            CommandDataOptionValue::Integer(value) => Some(value.to_string()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn parse_mining_depth(token: &str) -> Option<MiningDepth> {
     let normalized: String = token
         .chars()
@@ -4189,7 +4525,7 @@ fn durability_suffix(item: &ItemView) -> String {
     }
 }
 
-fn internal_error(action: &str, error: StoreError) -> Reply {
+fn internal_error(action: &str, error: impl std::fmt::Display) -> Reply {
     error!(%error, %action, "Graphite persistence failure");
     Reply::private(format!("Unable to {action} right now."))
 }
@@ -4359,6 +4695,8 @@ struct Handler {
     sweeper_started: std::sync::atomic::AtomicBool,
     chains: ChainCache,
     ambient: ChainCache,
+    /// One chat XP attempt a minute per person.
+    chat_xp: ChainCache,
     dev_guild_id: Option<u64>,
     bot_user_id: AtomicU64,
 }
@@ -4433,6 +4771,8 @@ impl EventHandler for Handler {
             Some(Reply::private(TOO_FAST))
         } else if let Some(reply) = self.wordchain_config(&command).await {
             Some(reply)
+        } else if id == CommandId::ChatXp {
+            Some(self.chat_xp_config(&command).await)
         } else if let Some(reply) = self.ambient_config(&command).await {
             Some(reply)
         } else {
@@ -4539,16 +4879,9 @@ impl EventHandler for Handler {
                 && !self.relay_message(&ctx, &message).await
                 && !self.math_coop_message(&ctx, &message).await
             {
-                let chat_gate = graphite_services::EnforcementGate::Chat;
-                if self
-                    .app
-                    .gate_reply(message.author.id.get(), chat_gate)
-                    .await
-                    .is_none()
-                {
-                    self.wordchain_message(&ctx, &message).await;
-                    self.ambient_message(&ctx, &message).await;
-                }
+                self.wordchain_message(&ctx, &message).await;
+                self.ambient_message(&ctx, &message).await;
+                self.chat_xp_message(&ctx, &message).await;
             }
             return;
         };
@@ -6543,7 +6876,10 @@ impl Handler {
                 language
             }
         };
-        if language.is_none() || !self.chains.allow(message.author.id.get()) {
+        if language.is_none()
+            || !self.chains.allow(message.author.id.get())
+            || self.chat_restricted(message).await
+        {
             return;
         }
         let outcome = graphite_services::commit_wordchain_move_v1(
@@ -6578,6 +6914,17 @@ impl Handler {
         }
     }
 
+    /// Whether an open case keeps the author out of chat games.
+    async fn chat_restricted(&self, message: &Message) -> bool {
+        self.app
+            .gate_reply(
+                message.author.id.get(),
+                graphite_services::EnforcementGate::Chat,
+            )
+            .await
+            .is_some()
+    }
+
     /// Records human activity in an Ambient Trivia channel and settles a correct answer.
     async fn ambient_message(&self, ctx: &Context, message: &Message) {
         if message.guild_id.is_none() {
@@ -6607,7 +6954,7 @@ impl Handler {
         {
             warn!(%error, "ambient trivia activity write failed");
         }
-        if !self.chains.allow(message.author.id.get()) {
+        if !self.chains.allow(message.author.id.get()) || self.chat_restricted(message).await {
             return;
         }
         let outcome = graphite_services::commit_trivia_ambient_answer_v1(
@@ -6700,6 +7047,77 @@ impl Handler {
                 Reply::private("Unable to change Ambient Trivia right now.")
             }
         })
+    }
+
+    /// `/chatxp state:<on|off>`: needs Manage Channels in the channel's guild.
+    async fn chat_xp_config(&self, command: &serenity::all::CommandInteraction) -> Reply {
+        let (Some(guild), Some(member)) = (command.guild_id, command.member.as_ref()) else {
+            return Reply::private("Chat XP is set up inside a server channel.");
+        };
+        if !member
+            .permissions
+            .is_some_and(|permissions| permissions.manage_channels())
+        {
+            return Reply::private("Changing chat XP needs the Manage Channels permission.");
+        }
+        let enabled = match option_words(&command.data.options, &["state"]).as_str() {
+            "on" => true,
+            "off" => false,
+            _ => return Reply::private("Usage: `/chatxp state:on` or `/chatxp state:off`."),
+        };
+        match graphite_services::set_chat_xp_channel_v1(
+            self.app.store.pool(),
+            guild.get(),
+            command.channel_id.get(),
+            command.user.id.get(),
+            enabled,
+        )
+        .await
+        {
+            Ok(()) if enabled => Reply::public("Messages in this channel earn Account XP again."),
+            Ok(()) => Reply::public("Messages in this channel no longer earn Account XP."),
+            Err(error) => internal_error("change chat XP", error),
+        }
+    }
+
+    /// Account XP for ordinary chat. The stored cooldown decides; the in-memory one, a second longer
+    /// so it never races it, keeps chatter from reaching the database more than once a minute.
+    async fn chat_xp_message(&self, ctx: &Context, message: &Message) {
+        let author = message.author.id.get();
+        if message.guild_id.is_none() || message.webhook_id.is_some() {
+            return;
+        }
+        let Some(text) = graphite_services::eligible_chat_text(&message.content) else {
+            return;
+        };
+        if !self.chat_xp.throttle(
+            author,
+            graphite_services::CHAT_XP_COOLDOWN_SECONDS.unsigned_abs() + 1,
+        ) || self.chat_restricted(message).await
+        {
+            return;
+        }
+        match graphite_services::commit_chat_xp_v1(
+            self.app.store.pool(),
+            author,
+            message.channel_id.get(),
+            message.id.get(),
+            &text,
+        )
+        .await
+        {
+            Ok(Some(receipt)) if receipt.level_after > receipt.level_before => {
+                let text = format!(
+                    "Level {}! +{} Money.",
+                    receipt.level_after, receipt.level_money_reward
+                );
+                if let Err(error) = message.reply(&ctx.http, text).await {
+                    warn!(%error, "failed to announce a level");
+                }
+            }
+            Ok(_) => {}
+            Err(error) => warn!(%error, "chat XP failed"),
+        }
     }
 
     /// `/minigame input:wordchain <en|vi|off>`: needs Manage Channels in the channel's guild.
@@ -6799,7 +7217,11 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
             };
             CommandPayload::Bank(request)
         }
-        CommandId::Equip | CommandId::Unequip | CommandId::Item | CommandId::Unbind => {
+        CommandId::Item => CommandPayload::Words(option_words(options, &["item_id", "mark"])),
+        CommandId::Storage => CommandPayload::Words(option_words(options, &["upgrade", "confirm"])),
+        CommandId::Discard => CommandPayload::Words(option_words(options, &["item", "quantity"])),
+        CommandId::Trash => CommandPayload::Words(option_words(options, &["restore"])),
+        CommandId::Equip | CommandId::Unequip | CommandId::Unbind => {
             let item_id = options.iter().find_map(|option| {
                 if option.name == "item_id"
                     && let CommandDataOptionValue::String(value) = &option.value
@@ -7096,7 +7518,10 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
             }
         }
         CommandId::Bank => CommandPayload::Bank(parse_text_bank_request(args)),
-        CommandId::Equip | CommandId::Unequip | CommandId::Item | CommandId::Unbind => {
+        CommandId::Item | CommandId::Storage | CommandId::Discard | CommandId::Trash => {
+            CommandPayload::Words(args.to_owned())
+        }
+        CommandId::Equip | CommandId::Unequip | CommandId::Unbind => {
             CommandPayload::ItemId(parse_single_uuid(args))
         }
         CommandId::Fish => CommandPayload::Fish(parse_fishing_area(args)),
@@ -7239,7 +7664,17 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
         CreateCommand::new("equipment").description("Show currently equipped loadout"),
         item_id_command("equip", "Equip an item instance from Tool Locker"),
         item_id_command("unequip", "Move an equipped item instance to Tool Locker"),
-        item_id_command("item", "Inspect one owned item instance"),
+        item_id_command("item", "Inspect or mark one owned item instance").add_option(
+            CreateCommandOption::new(
+                CommandOptionType::String,
+                "mark",
+                "Marked items cannot be discarded, sold with the catch or consumed",
+            )
+            .add_string_choice("Favorite", "favorite")
+            .add_string_choice("Not Favorite", "unfavorite")
+            .add_string_choice("Protected", "protect")
+            .add_string_choice("Not Protected", "unprotect"),
+        ),
         CreateCommand::new("fish")
             .description("Cast your equipped Fishing Rod")
             .add_option(
@@ -7251,6 +7686,55 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                     .add_string_choice("Coast", "coast")
                     .add_string_choice("Deep Sea", "deep_sea")
                     .add_string_choice("Abyss", "abyss"),
+            ),
+        CreateCommand::new("storage")
+            .description("Show or buy Wallet, Item Bag and Catch Bag capacity")
+            .add_option(
+                CreateCommandOption::new(CommandOptionType::String, "upgrade", "What to upgrade")
+                    .add_string_choice("Item Bag", "itembag")
+                    .add_string_choice("Catch Bag", "catchbag")
+                    .add_string_choice("Wallet", "wallet"),
+            )
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::Integer,
+                    "confirm",
+                    "The exact Money price shown by /storage",
+                )
+                .min_int_value(1),
+            ),
+        CreateCommand::new("discard")
+            .description("Throw an item away; it can be restored for 24 hours")
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "item",
+                    "Item Bag item name, or the UUID of equipment in your Tool Locker",
+                )
+                .required(true),
+            )
+            .add_option(
+                CreateCommandOption::new(CommandOptionType::Integer, "quantity", "How many")
+                    .min_int_value(1),
+            ),
+        CreateCommand::new("trash")
+            .description("Show discarded items or take one back")
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::Integer,
+                    "restore",
+                    "Number of the entry to restore",
+                )
+                .min_int_value(1),
+            ),
+        CreateCommand::new("chatxp")
+            .description("Turn Account XP from chat on or off in this channel")
+            .default_member_permissions(serenity::all::Permissions::MANAGE_CHANNELS)
+            .add_option(
+                CreateCommandOption::new(CommandOptionType::String, "state", "On or off")
+                    .required(true)
+                    .add_string_choice("On", "on")
+                    .add_string_choice("Off", "off"),
             ),
         CreateCommand::new("bait")
             .description("Show your bait or choose which ones each cast uses")
@@ -7621,6 +8105,9 @@ fn spawn_bank_interest_worker(bank_interest: BankInterestService, store: PgStore
             if let Err(error) = graphite_services::expire_trades(store.pool()).await {
                 error!(%error, "trade timeout sweep failed");
             }
+            if let Err(error) = graphite_services::expire_trash_v1(store.pool()).await {
+                error!(%error, "trash expiry sweep failed");
+            }
             if let Err(error) = graphite_services::settle_due_clan_weeks(store.pool()).await {
                 error!(%error, "clan weekly settlement sweep failed");
             }
@@ -7699,6 +8186,7 @@ async fn main() -> Result<()> {
         ingress: Ingress::default(),
         chains: ChainCache::default(),
         ambient: ChainCache::default(),
+        chat_xp: ChainCache::default(),
         sweeper_started: std::sync::atomic::AtomicBool::new(false),
         dev_guild_id: settings.dev_guild_id,
         bot_user_id: AtomicU64::new(0),
