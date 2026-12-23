@@ -60,7 +60,9 @@ pub enum RepairError {
         units: i64,
         material: &'static str,
     },
-    #[error("unequip the item into the Tool Locker first; Starter gear cannot be repaired here")]
+    #[error(
+        "unequip the item into the Tool Locker first; only gear that wears down can be repaired"
+    )]
     ItemUnavailable,
     #[error("no finished repair to claim")]
     NothingReady,
@@ -195,9 +197,9 @@ async fn start(
         .execute(&mut **tx)
         .await?;
     let item = sqlx::query(
-        "SELECT current_durability, max_durability FROM item_instances \
+        "SELECT current_durability, max_durability, is_starter FROM item_instances \
           WHERE id = $1 AND owner_player_id = $2 AND location = 'TOOL_LOCKER' \
-            AND is_repairable AND NOT is_starter FOR UPDATE",
+            AND is_repairable FOR UPDATE",
     )
     .bind(item_id)
     .bind(player_id)
@@ -210,35 +212,21 @@ async fn start(
     ) else {
         return Err(RepairError::ItemUnavailable);
     };
-    let appraisal = lock_owned_ordinary_equipment_recraft_appraisal(tx, player_id, item_id).await?;
-    let quote = preview_full_repair(
-        appraisal.tier,
-        appraisal.slot,
-        current,
-        maximum,
-        appraisal.recraft_appraisal,
-    )?;
-    let material = forge_material_key(quote.material).ok_or(RepairError::ItemUnavailable)?;
-    if confirmed_money_cost != quote.money_cost {
+    let quote = if item.try_get("is_starter")? {
+        starter_armor_quote(current, maximum)?
+    } else {
+        ordinary_quote(tx, player_id, item_id, current, maximum).await?
+    };
+    let material = quote.material;
+    if confirmed_money_cost != quote.money {
         return Err(RepairError::Quote {
-            money: quote.money_cost,
-            activity_xp: quote.activity_xp_cost,
-            units: quote.material_units,
+            money: quote.money,
+            activity_xp: quote.activity_xp,
+            units: quote.units,
             material,
         });
     }
-    // PROPOSED: promoted tiers have no fresh recipe and reuse Obsidian's duration basis.
-    let duration_tier = match appraisal.tier {
-        crate::EquipmentTier::Netherite | crate::EquipmentTier::Graphite => {
-            crate::EquipmentTier::Obsidian
-        }
-        tier => tier,
-    };
-    let forge_seconds = preview_fresh_ordinary_forge(duration_tier, crate::EquipmentSlot::Sword)
-        .map_err(|_| RepairError::ItemUnavailable)?
-        .duration_seconds;
-    let seconds =
-        ((forge_seconds * quote.missing_durability + maximum - 1) / maximum).max(MINIMUM_SECONDS);
+    let seconds = quote.seconds;
     // Rebirth shortens repairs by up to 10% (Spec §50); the job keeps what it had when it started.
     let rebirths: i64 = sqlx::query_scalar("SELECT rebirth_count FROM players WHERE id = $1")
         .bind(player_id)
@@ -255,13 +243,13 @@ async fn start(
         &WalletSpendRequest {
             operation_id,
             player_id,
-            amount: quote.money_cost,
+            amount: quote.money,
             source: "REPAIR".to_owned(),
             provenance: provenance.clone(),
         },
     )
     .await?;
-    if quote.activity_xp_cost > 0 {
+    if quote.activity_xp > 0 {
         apply_activity_xp_mutation(
             tx,
             &ActivityXpMutationRequest {
@@ -269,7 +257,7 @@ async fn start(
                 player_id,
                 mutation_key: "repair:aexp".to_owned(),
                 kind: ActivityXpMutationKind::Spend,
-                amount: quote.activity_xp_cost,
+                amount: quote.activity_xp,
                 source: "REPAIR".to_owned(),
                 provenance: provenance.clone(),
             },
@@ -284,7 +272,7 @@ async fn start(
             mutation_key: "repair:material".to_owned(),
             definition_key: material.to_owned(),
             definition_version: 1,
-            quantity: quote.material_units,
+            quantity: quote.units,
             source: "REPAIR".to_owned(),
             provenance,
         },
@@ -314,10 +302,69 @@ async fn start(
     .bind(job_id)
     .bind(item_id)
     .bind(material)
-    .bind(quote.material_units)
+    .bind(quote.units)
     .bind(seconds as f64)
     .fetch_one(&mut **tx)
     .await?)
+}
+
+struct RepairQuote {
+    money: i64,
+    activity_xp: i64,
+    units: i64,
+    material: &'static str,
+    seconds: i64,
+}
+
+async fn ordinary_quote(
+    tx: &mut Transaction<'_, Postgres>,
+    player_id: Uuid,
+    item_id: Uuid,
+    current: i64,
+    maximum: i64,
+) -> Result<RepairQuote, RepairError> {
+    let appraisal = lock_owned_ordinary_equipment_recraft_appraisal(tx, player_id, item_id).await?;
+    let preview = preview_full_repair(
+        appraisal.tier,
+        appraisal.slot,
+        current,
+        maximum,
+        appraisal.recraft_appraisal,
+    )?;
+    // PROPOSED: promoted tiers have no fresh recipe and reuse Obsidian's duration basis.
+    let duration_tier = match appraisal.tier {
+        crate::EquipmentTier::Netherite | crate::EquipmentTier::Graphite => {
+            crate::EquipmentTier::Obsidian
+        }
+        tier => tier,
+    };
+    let forge_seconds = preview_fresh_ordinary_forge(duration_tier, crate::EquipmentSlot::Sword)
+        .map_err(|_| RepairError::ItemUnavailable)?
+        .duration_seconds;
+    let seconds =
+        ((forge_seconds * preview.missing_durability + maximum - 1) / maximum).max(MINIMUM_SECONDS);
+    Ok(RepairQuote {
+        money: preview.money_cost,
+        activity_xp: preview.activity_xp_cost,
+        units: preview.material_units,
+        material: forge_material_key(preview.material).ok_or(RepairError::ItemUnavailable)?,
+        seconds,
+    })
+}
+
+/// Starter Leather armor has no appraisal to price a repair from. PROPOSED: one Leather per missing
+/// Integrity point plus the 100 Money minimum, so a new player can always mend it.
+fn starter_armor_quote(current: i64, maximum: i64) -> Result<RepairQuote, RepairError> {
+    if current >= maximum {
+        return Err(RepairMathError::NoMissingDurability.into());
+    }
+    Ok(RepairQuote {
+        money: 100,
+        activity_xp: 0,
+        units: maximum - current,
+        material: "resource.leather",
+        seconds: MINIMUM_SECONDS,
+    })
 }
 
 async fn claim(

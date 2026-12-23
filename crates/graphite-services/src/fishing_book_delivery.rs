@@ -10,7 +10,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::{
-    FishingDirectBookCandidateV1, direct_fishing_book_pool_membership,
+    CanonicalEnchant, FishingDirectBookCandidateV1, direct_fishing_book_pool_membership,
     direct_fishing_finished_book_level_weight,
 };
 
@@ -73,54 +73,22 @@ pub(crate) async fn deliver_direct_book(
 ) -> Result<FishingDirectBookDeliveryReceiptV1, FishingDirectBookDeliveryError> {
     validate_candidate(candidate)?;
 
-    let mutation_key = format!("fishing:book:slot:{}", candidate.treasure_slot);
-    let delivery = apply_unique_item_bag_delivery_mutation(
+    let delivery = issue_finished_book(
         tx,
-        &UniqueItemBagDeliveryMutationRequest {
-            operation_id,
-            player_id,
-            mutation_key,
-            definition_key: FINISHED_ENCHANT_BOOK_DEFINITION_KEY.to_owned(),
-            definition_version: FINISHED_ENCHANT_BOOK_DEFINITION_VERSION,
-            flags: UniqueItemInstanceFlags {
-                is_account_bound: false,
-                is_tradeable: false,
-                is_sellable: false,
-                is_discardable: false,
-                is_enchantable: false,
-                is_upgradeable: false,
-                is_unbreakable: false,
-                is_repairable: false,
-            },
-            state: json!({
-                "asset_kind": "FINISHED_ENCHANT_BOOK",
-            }),
-            source: BOOK_DELIVERY_SOURCE.to_owned(),
-            provenance: json!({
-                "activity": "FISHING",
-                "mode": mode,
-                "treasure_slot": candidate.treasure_slot,
-                "pool": candidate.pool,
-                "enchant": candidate.enchant,
-                "level": candidate.level,
-            }),
-        },
+        operation_id,
+        player_id,
+        format!("fishing:book:slot:{}", candidate.treasure_slot),
+        (candidate.enchant, candidate.level),
+        BOOK_DELIVERY_SOURCE,
+        json!({
+            "activity": "FISHING",
+            "mode": mode,
+            "treasure_slot": candidate.treasure_slot,
+            "pool": candidate.pool,
+            "enchant": candidate.enchant,
+            "level": candidate.level,
+        }),
     )
-    .await?;
-
-    sqlx::query(
-        r#"
-        INSERT INTO item_instance_finished_enchant_books (
-            item_instance_id, enchant_key, level
-        )
-        VALUES ($1, $2, $3)
-        ON CONFLICT (item_instance_id) DO NOTHING
-        "#,
-    )
-    .bind(delivery.item_instance_id)
-    .bind(candidate.enchant.persisted_key())
-    .bind(i16::from(candidate.level))
-    .execute(&mut **tx)
     .await?;
 
     let row = sqlx::query(
@@ -186,6 +154,54 @@ pub(crate) async fn deliver_direct_book(
         candidate,
         delivery,
     })
+}
+
+/// Delivers one finished Enchant Book to the Item Bag; transfer and liquidation stay disabled.
+pub(crate) async fn issue_finished_book(
+    tx: &mut Transaction<'_, Postgres>,
+    operation_id: Uuid,
+    player_id: Uuid,
+    mutation_key: String,
+    (enchant, level): (CanonicalEnchant, u8),
+    source: &str,
+    provenance: serde_json::Value,
+) -> Result<UniqueItemBagDeliveryMutationReceipt, FishingDirectBookDeliveryError> {
+    let delivery = apply_unique_item_bag_delivery_mutation(
+        tx,
+        &UniqueItemBagDeliveryMutationRequest {
+            operation_id,
+            player_id,
+            mutation_key,
+            definition_key: FINISHED_ENCHANT_BOOK_DEFINITION_KEY.to_owned(),
+            definition_version: FINISHED_ENCHANT_BOOK_DEFINITION_VERSION,
+            flags: UniqueItemInstanceFlags {
+                is_account_bound: false,
+                is_tradeable: false,
+                is_sellable: false,
+                is_discardable: false,
+                is_enchantable: false,
+                is_upgradeable: false,
+                is_unbreakable: false,
+                is_repairable: false,
+            },
+            state: json!({
+                "asset_kind": "FINISHED_ENCHANT_BOOK",
+            }),
+            source: source.to_owned(),
+            provenance,
+        },
+    )
+    .await?;
+    sqlx::query(
+        "INSERT INTO item_instance_finished_enchant_books (item_instance_id, enchant_key, level) \
+         VALUES ($1, $2, $3) ON CONFLICT (item_instance_id) DO NOTHING",
+    )
+    .bind(delivery.item_instance_id)
+    .bind(enchant.persisted_key())
+    .bind(i16::from(level))
+    .execute(&mut **tx)
+    .await?;
+    Ok(delivery)
 }
 
 fn validate_candidate(

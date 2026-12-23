@@ -28,42 +28,7 @@ Status sync baseline: phase rows 10-13 and the command list reflect `main` at `a
 
 ## Live Discord surface
 
-The executable currently registers:
-
-- `/help`
-- `/tos`
-- `/register`
-- `/profile`
-- `/balance`
-- `/bank`
-- `/transactions`
-- `/itembag`
-- `/catchbag`
-- `/locker`
-- `/equipment`
-- `/fish`
-- `/pay`
-- `/clan`
-- `/trade`
-- `/market`
-- `/leaderboard`
-- `/quests`
-- `/buy`
-- `/sell`
-- `/mine`
-- `/equip`
-- `/unequip`
-- `/item`
-- `/autominer`
-- `/autofisher`
-- `/unbind`
-- `/bind`
-- `/rebirth`
-- `/forge` (including advanced components and Netherite/Graphite promotion)
-- `/repair`
-- `/smelt`
-- `/upgrade` (ordinary Sword/Pickaxe, up to +20)
-- `/enchant` (Fishing Rods; armor with Protection/Unbreaking)
+The executable registers the commands listed in `README.md`.
 
 Text commands use the existing `g`, `graphite`, or bot-mention prefixes. SoulBind removal also accepts the canonical text token `unbind` and alias `ub`.
 
@@ -104,7 +69,7 @@ Implemented foundations include:
 
 These pieces do **not** yet form a live `/enchant` owner. Remaining lifecycle work includes authoritative book/Orb inventory settlement, Money/AEXP where applicable, deterministic operation RNG, full operation/outbox finalization, and unresolved removal/combine semantics where the active sources do not freeze numeric behavior.
 
-Enchant removal specifically must not invent a numeric removal fee, recovery probability, removability classifier, or multi-remove composition rule where those remain unresolved. The exact state writer is only the terminal state consequence after eligibility/outcome has been authoritatively resolved.
+`/enchant remove` uses PROPOSED values for the removal fee and the recovery chance (see `PLAN_DEVIATIONS.md`); the exact state writer stays free of any pricing.
 
 ### +N upgrade
 Implemented:
@@ -151,7 +116,7 @@ True-death SoulBind protection and bound Netherite → Graphite promotion/top-up
 
 The pure Repair economic policy and authoritative ordinary Recraft appraisal reader exist, including frozen ordinary tier/slot material math and cancellation refund policy. No live Repair owner currently reserves/settles equipment, materials, Money/AEXP, job timing, modifiers, terminal delivery, operation/outbox, or Discord command.
 
-Starter Leather is repairable by design, but the active canonical Repair ratio table does not freeze a Leather Money ratio. The implementation must continue to fail closed rather than borrow another tier's ratio.
+Starter Leather is repaired by `/repair` at a PROPOSED flat price (one Leather per missing Integrity point, 100 Money, one minute), because the canonical Repair ratio table freezes no Leather ratio. The pure Repair kernel still rejects that tier.
 
 ### Forge
 
@@ -267,7 +232,7 @@ modifier states are likewise not inferred. Consequently no adapter may register 
 The following must not be inferred from nearby policy code:
 
 - SoulBound items pay the 60% appraisal top-up in `/upgrade`, `/enchant` and tier promotion.
-- Enchant removal, combine boosts and enchants not listed as composed are unavailable.
+- Combine boosts and enchants not listed as composed are unavailable.
 - `/slot` is live: it attempts the next locked slot with the frozen Slot Orb table; the Orb is bought at the point of use (PROPOSED).
 - +N is unavailable for armor, Rods, enchanted gear and above +20.
 - `/fish` is unavailable despite substantial Fishing policy, permanent area-access state, progression settlement prelocks, pinned operation RNG context, and transaction-composable Rod-durability state work.
@@ -293,7 +258,7 @@ The following must not be inferred from nearby policy code:
 - Luck of the Sea X now has exact pre-cap inputs for both affected axes: Junk relative weight uses the frozen -30% factor and Rare-or-better species rows use the frozen +60% factor. It deliberately does not normalize/sample either pool or create a selected-outcome owner until shared Fishing modifier-cap composition is authoritative.
 - Direct Fishing Enchant Books now have an authoritative asset lifecycle instead of identity-only preview state: `enchant.book.finished` is a non-stackable versioned unique ItemDefinition, each issued Book has immutable typed `(enchant_key, level)` child state, one unique ItemInstance consumes one Item Bag slot, full bags preserve the exact item in TEMP_OVERFLOW through an item-linked PENDING delivery, and a FIFO claim owner moves the same item into Item Bag when capacity exists. Delivery and claim are operation-keyed/replay-safe; an older unresolved unique Item Bag delivery blocks later unique issuance to bound overflow. Fishing Book terminal receipts validate contiguous treasure slots, canonical pool/level membership, exact Book definition/version, Treasure AEXP landed count, progression ownership and pending linkage before commit. Transfer/NPC/discard flags stay fail-closed until those Book lifecycles have separate authority.
 - `/discard` and `/trash` give a 24-hour recovery window for Item Bag stacks and Tool Locker equipment (at most 10 entries). `/storage` sells Wallet, Item Bag and Catch Bag capacity, and Money above the Wallet capacity moves to the Bank. Eligible chat earns Account XP once a minute; `/chatxp` blocks a channel.
-- generic storage-capacity purchase commands remain pending.
+- `/lottery` runs one shared ten-ticket round with an automatic draw. `/buy` lists the Shop and sells Enchant Books I-V and Blank Enchant Books; `/enchant remove` takes an enchant off and can try to save it. `/forge alloy` and `/open` convert stacks, and `/sell` accepts fishing junk and relics. Expired Market listings return by themselves.
 - resources without authoritative production ItemDefinition stack caps must not be activated merely because content/policy keys exist.
 - Casino and Warden are Deferred and must stay unavailable until the owner explicitly reactivates/designs them.
 

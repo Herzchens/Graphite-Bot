@@ -352,3 +352,66 @@ async fn money_above_the_wallet_limit_goes_to_the_bank() {
     let sold = world.dm(user, "g sell coal 10").await;
     assert!(sold.contains("went to your Bank"), "{sold}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_lottery_announces_its_draw_where_tickets_were_bought() {
+    let Some(world) = World::start("lottery").await else {
+        return;
+    };
+    let user = player(1);
+    register(&world, &[user]).await;
+    sqlx::query("UPDATE player_balances SET wallet = 30000")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let empty = world.slash(user, "lottery", json!([])).await;
+    assert!(empty.ephemeral && empty.content.contains("No round is open"));
+    let mark = world.mark();
+    let bought = world.say(user, "g lot 2").await;
+    assert!(bought.contains("ticket #1 and #2"), "{bought}");
+    let limit = world.say(user, "g lottery 1").await;
+    assert!(limit.contains("at most two"), "{limit}");
+    sqlx::query("UPDATE lottery_rounds SET closes_at = now()")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let drawn = world
+        .wait_for(mark, "the Lottery draw", |post| {
+            post.content.contains(" wins ")
+        })
+        .await;
+    assert_eq!(drawn.channel, CHANNEL);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_shop_lists_and_sells_books_that_can_be_applied_and_removed() {
+    let Some(world) = World::start("books").await else {
+        return;
+    };
+    let user = player(1);
+    register(&world, &[user]).await;
+    let list = world.slash(user, "buy", json!([])).await;
+    assert!(list.ephemeral && list.content.chars().count() < 2_000);
+    assert!(
+        list.content.contains("Blank Enchant Book 50000") && list.content.contains("efficiency"),
+        "{}",
+        list.content
+    );
+    sqlx::query("UPDATE player_balances SET wallet = 200000")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let bought = world.dm(user, "g buy lure ii").await;
+    let book = bought.split("Book id `").nth(1).unwrap();
+    let book = book.split('`').next().unwrap();
+    let bag = world.dm(user, "g itembag").await;
+    assert!(bag.contains(book), "{bag}");
+    let nothing = world
+        .dm(user, &format!("g enchant remove {book} lure"))
+        .await;
+    assert!(nothing.contains("no such enchant"), "{nothing}");
+    let alloy = world.dm(user, "g forge alloy bronze").await;
+    assert!(alloy.starts_with("That did not work"), "{alloy}");
+    let open = world.dm(user, "g open sunken cache").await;
+    assert!(open.starts_with("That did not work"), "{open}");
+}

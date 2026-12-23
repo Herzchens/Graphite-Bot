@@ -119,6 +119,7 @@ enum CommandPayload {
     Repair(Option<RepairAction>),
     /// `(book id, item id)`; `None` means the arguments were malformed.
     Enchant(Option<(uuid::Uuid, uuid::Uuid, i64)>),
+    EnchantRemove(EnchantRemoval),
     Combine(Option<(uuid::Uuid, uuid::Uuid, i64)>),
     Slot(Option<(uuid::Uuid, graphite_services::SlotOrbFamily, i64)>),
     /// `None` means the smelt arguments were malformed.
@@ -132,8 +133,21 @@ enum CommandPayload {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct EnchantRemoval {
+    item_id: uuid::Uuid,
+    enchant: graphite_services::CanonicalEnchant,
+    recover: bool,
+    /// The exact previewed fee; 0 previews.
+    confirm: i64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ForgeRequest {
     Claim,
+    Alloy {
+        name: &'static str,
+        batches: i64,
+    },
     /// The one-time Nether unlock; unconfirmed only shows what it costs.
     Portal {
         confirmed: bool,
@@ -209,6 +223,7 @@ struct CommandRequest {
     discord_user_id: u64,
     external_request_key: String,
     guild_id: Option<u64>,
+    channel_id: u64,
 }
 
 struct Reply {
@@ -860,7 +875,7 @@ impl App {
         }
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /storage, /discard, /trash, /chatxp, /fish, /bait, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher, /clan, /minigame (`g mg`), /forge, /repair, /smelt, /upgrade, /bind, /rebirth, /enchant, /combine, /slot, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; unfinished gameplay systems remain unavailable.",
+                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /storage, /discard, /trash, /open, /lottery, /chatxp, /fish, /bait, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher, /clan, /minigame (`g mg`), /forge, /repair, /smelt, /upgrade, /bind, /rebirth, /enchant, /combine, /slot, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; unfinished gameplay systems remain unavailable.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -929,6 +944,23 @@ impl App {
                 self.trash_reply(
                     request.discord_user_id,
                     request.external_request_key,
+                    request.payload,
+                )
+                .await
+            }
+            CommandId::Open => {
+                self.open_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
+                    request.payload,
+                )
+                .await
+            }
+            CommandId::Lottery => {
+                self.lottery_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
+                    request.guild_id.map(|_| request.channel_id),
                     request.payload,
                 )
                 .await
@@ -1767,6 +1799,171 @@ impl App {
         }
     }
 
+    async fn open_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        payload: CommandPayload,
+    ) -> Reply {
+        const USAGE: &str = "Usage: `/open item:<bundle, crate, chest or cache> quantity:<1-16>`.";
+        let CommandPayload::Words(args) = payload else {
+            return Reply::private(USAGE);
+        };
+        let (item, quantity) = name_and_quantity(&args);
+        if item.is_empty() {
+            return Reply::private(USAGE);
+        }
+        let tx = match self.store.pool().begin().await {
+            Ok(tx) => tx,
+            Err(error) => return internal_error("open that", error),
+        };
+        let result = graphite_services::commit_open_request_v1(
+            tx,
+            discord_user_id,
+            &external_request_key,
+            item,
+            quantity,
+        )
+        .await;
+        conversion_reply("Opened", "open that", result)
+    }
+
+    async fn lottery_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        channel_id: Option<u64>,
+        payload: CommandPayload,
+    ) -> Reply {
+        use graphite_services::{
+            LOTTERY_PRIZE, LOTTERY_SLOTS, LOTTERY_TICKET_PRICE, LOTTERY_TICKETS_PER_PLAYER,
+            LotteryError,
+        };
+        let CommandPayload::Words(args) = payload else {
+            return Reply::private("Usage: `/lottery tickets:<1 or 2>`.");
+        };
+        let args = args.trim();
+        if args.is_empty() {
+            let rules = format!(
+                "{LOTTERY_SLOTS} tickets at {LOTTERY_TICKET_PRICE} Money each, at most {LOTTERY_TICKETS_PER_PLAYER} per person. One ticket wins {LOTTERY_PRIZE} Money. Unsold tickets belong to the house, so a round can end without a winner. Buy with `/lottery tickets:<1 or 2>`."
+            );
+            return match graphite_services::lottery_view_v1(self.store.pool(), discord_user_id)
+                .await
+            {
+                Ok(Some(view)) => Reply::private(format!(
+                    "Lottery round #{}: {}/{LOTTERY_SLOTS} tickets sold, {} yours. Draw <t:{}:R>.\n{rules}",
+                    view.round_no, view.sold, view.yours, view.closes_at_unix
+                )),
+                Ok(None) => Reply::private(format!(
+                    "No round is open. The first ticket opens one for 5 minutes.\n{rules}"
+                )),
+                Err(error) => internal_error("read the Lottery", error),
+            };
+        }
+        let Ok(quantity) = args.trim_start_matches("buy").trim().parse::<i64>() else {
+            return Reply::private("Usage: `/lottery tickets:<1 or 2>`.");
+        };
+        let tx = match self.store.pool().begin().await {
+            Ok(tx) => tx,
+            Err(error) => return internal_error("buy a ticket", error),
+        };
+        match graphite_services::commit_lottery_ticket_request_v1(
+            tx,
+            discord_user_id,
+            &external_request_key,
+            channel_id,
+            quantity,
+        )
+        .await
+        {
+            Ok(receipt) => {
+                let numbers: Vec<String> = receipt
+                    .slots
+                    .iter()
+                    .map(|slot| format!("#{}", slot + 1))
+                    .collect();
+                Reply::public(format!(
+                    "Lottery round #{}: ticket {}. Draw <t:{}:R>, or sooner if every ticket is sold.",
+                    receipt.round_no,
+                    numbers.join(" and "),
+                    receipt.closes_at_unix
+                ))
+            }
+            Err(LotteryError::Database(error)) => internal_error("buy a ticket", error),
+            Err(error) => {
+                warn!(%error, "Lottery ticket rejected");
+                Reply::private(format!("Lottery: {error}."))
+            }
+        }
+    }
+
+    async fn enchant_remove_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        request: EnchantRemoval,
+    ) -> Reply {
+        use graphite_services::EnchantRemovalError;
+        let tx = match self.store.pool().begin().await {
+            Ok(tx) => tx,
+            Err(error) => return internal_error("remove that enchant", error),
+        };
+        match graphite_services::commit_enchant_removal_request_v1(
+            tx,
+            discord_user_id,
+            &external_request_key,
+            request.item_id,
+            request.enchant,
+            request.recover,
+            request.confirm,
+        )
+        .await
+        {
+            Ok(receipt) => {
+                let book = match (receipt.used_blank_book, receipt.recovered_book_id) {
+                    (_, Some(id)) => format!(" Recovered as book `{id}`."),
+                    (true, None) => " The recovery failed: the Blank Book is gone.".to_owned(),
+                    (false, None) => String::new(),
+                };
+                Reply::private(format!(
+                    "Removed {} {} for {} Money.{book}",
+                    receipt.enchant_key, receipt.level, receipt.money_fee
+                ))
+            }
+            // A preview confirms 0, which never matches a fee, so nothing is committed.
+            Err(error @ EnchantRemovalError::Quote { .. }) => Reply::private(format!(
+                "{error}. The enchant leaves the gear for good. With `recover`, a Blank Enchant Book is used up too and saves the enchant half of the time."
+            )),
+            Err(EnchantRemovalError::Database(error)) => {
+                internal_error("remove that enchant", error)
+            }
+            Err(error) => {
+                warn!(%error, "enchant removal rejected");
+                Reply::private(format!("Enchant: {error}."))
+            }
+        }
+    }
+
+    /// `/buy` without an item: what the Shop sells.
+    async fn shop_list_reply(&self) -> Reply {
+        match graphite_services::shop_goods_v1(self.store.pool()).await {
+            Ok(rows) => {
+                let goods: Vec<String> = rows
+                    .into_iter()
+                    .map(|(name, price, limited)| {
+                        format!("{name} {price}{}", if limited { "*" } else { "" })
+                    })
+                    .collect();
+                Reply::private(format!(
+                    "**Shop** (Money each, * = weekly limit)\n{}\nEnchant Books, one of each kind and level a week: {}. Levels I to V cost 1, 1.75, 3, 5.25 and 9 times the 60000 base.\nBuy with `/buy item:<name> quantity:<number>`, for example `Efficiency II`.",
+                    goods.join(", "),
+                    graphite_services::shop_book_names().join(", ")
+                ))
+            }
+            Err(error) => internal_error("read the Shop", error),
+        }
+    }
+
     async fn bait_reply(
         &self,
         discord_user_id: u64,
@@ -2160,6 +2357,17 @@ impl App {
             }
         };
         let result = match request {
+            ForgeRequest::Alloy { name, batches } => {
+                let result = graphite_services::commit_alloy_request_v1(
+                    tx,
+                    discord_user_id,
+                    &external_request_key,
+                    name,
+                    batches,
+                )
+                .await;
+                return conversion_reply("Alloyed", "forge that alloy", result);
+            }
             ForgeRequest::Advanced(action) => {
                 return match graphite_services::commit_advanced_forge_request_v1(
                     tx,
@@ -2388,8 +2596,14 @@ impl App {
         external_request_key: String,
         payload: CommandPayload,
     ) -> Reply {
-        let CommandPayload::Enchant(Some((book_id, item_id, top_up))) = payload else {
-            return Reply::private(ENCHANT_USAGE);
+        let (book_id, item_id, top_up) = match payload {
+            CommandPayload::Enchant(Some(request)) => request,
+            CommandPayload::EnchantRemove(request) => {
+                return self
+                    .enchant_remove_reply(discord_user_id, external_request_key, request)
+                    .await;
+            }
+            _ => return Reply::private(ENCHANT_USAGE),
         };
         let tx = match self.store.pool().begin().await {
             Ok(tx) => tx,
@@ -3003,10 +3217,10 @@ impl App {
         payload: CommandPayload,
     ) -> Reply {
         let CommandPayload::Buy { item, quantity } = payload else {
-            return Reply::private("Usage: `/buy <item> [quantity]`.");
+            return self.shop_list_reply().await;
         };
         if item.trim().is_empty() {
-            return Reply::private("Usage: `/buy <item> [quantity]`.");
+            return self.shop_list_reply().await;
         }
         let tx = match self.store.pool().begin().await {
             Ok(tx) => tx,
@@ -3025,12 +3239,16 @@ impl App {
         .await
         {
             Ok(receipt) => Reply::public(format!(
-                "Bought {} x{} at {} Money each for {} Money. Wallet: {}.{}",
+                "Bought {} x{} at {} Money each for {} Money. Wallet: {}.{}{}",
                 receipt.content_key,
                 receipt.quantity,
                 receipt.unit_price,
                 receipt.total,
                 receipt.wallet_after,
+                receipt
+                    .book_id
+                    .map(|id| format!(" Book id `{id}`."))
+                    .unwrap_or_default(),
                 if receipt.delivered_pending {
                     " Your Item Bag is full: the items wait in pending delivery."
                 } else {
@@ -3350,7 +3568,7 @@ fn parse_smelt_request(args: &str) -> Option<SmeltAction> {
     }
 }
 
-const ENCHANT_USAGE: &str = "Usage: `g enchant <book id> <gear id> [top-up]`.";
+const ENCHANT_USAGE: &str = "Usage: `g enchant <book id> <gear id> [top-up]` or `g enchant remove <gear id> <enchant> [recover] [confirm <fee>]`.";
 
 const SLOT_USAGE: &str = "Usage: `g slot <gear id> <normal|special> [money]`.";
 
@@ -3371,6 +3589,35 @@ fn parse_slot_request(args: &str) -> Option<(uuid::Uuid, graphite_services::Slot
 }
 
 const COMBINE_USAGE: &str = "Usage: `g combine <book id> <book id> [money fee]`.";
+
+fn enchant_payload(args: &str) -> CommandPayload {
+    match args.split_once(' ') {
+        Some((word, rest)) if word.eq_ignore_ascii_case("remove") => parse_enchant_removal(rest)
+            .map_or(CommandPayload::Enchant(None), CommandPayload::EnchantRemove),
+        _ => CommandPayload::Enchant(parse_enchant_request(args)),
+    }
+}
+
+fn parse_enchant_removal(args: &str) -> Option<EnchantRemoval> {
+    let lower = args.to_ascii_lowercase();
+    let mut words: Vec<&str> = lower.split_ascii_whitespace().collect();
+    let mut confirm = 0;
+    if let [.., "confirm", fee] = words.as_slice() {
+        confirm = fee.parse().ok().filter(|fee| *fee > 0)?;
+        words.truncate(words.len() - 2);
+    }
+    let recover = words.last() == Some(&"recover");
+    if recover {
+        words.pop();
+    }
+    let (item, enchant) = words.split_first()?;
+    Some(EnchantRemoval {
+        item_id: item.parse().ok()?,
+        enchant: graphite_services::parse_enchant_name(&enchant.join(" "))?,
+        recover,
+        confirm,
+    })
+}
 
 fn parse_enchant_request(args: &str) -> Option<(uuid::Uuid, uuid::Uuid, i64)> {
     match args.split_ascii_whitespace().collect::<Vec<_>>().as_slice() {
@@ -3405,7 +3652,7 @@ fn parse_repair_request(args: &str) -> Option<RepairAction> {
     }
 }
 
-const FORGE_USAGE: &str = "Usage: `g forge <wood|stone|copper|gold|iron|diamond|obsidian> <pickaxe|sword|rod|helmet|chest|legs|boots> [confirm <cost>]` or `g forge claim`. Nether: `g forge portal [confirm]`. Advanced: `g forge <netherite-billet|graphite-precursor|graphite-layer|graphite-billet> [confirm]`, `g forge promote <item id> [confirm]`, `g forge collect`.";
+const FORGE_USAGE: &str = "Usage: `g forge <wood|stone|copper|gold|iron|diamond|obsidian> <pickaxe|sword|rod|helmet|chest|legs|boots> [confirm <cost>]` or `g forge claim`. Alloys: `g forge alloy <bronze|brass|invar|electrum> [batches]`. Nether: `g forge portal [confirm]`. Advanced: `g forge <netherite-billet|graphite-precursor|graphite-layer|graphite-billet> [confirm]`, `g forge promote <item id> [confirm]`, `g forge collect`.";
 
 fn parse_advanced_forge(words: &[&str]) -> Option<AdvancedForgeAction> {
     use AdvancedForgeStackRecipe as R;
@@ -3443,6 +3690,16 @@ fn parse_forge_request(args: &str) -> Option<ForgeRequest> {
     }
     match words.as_slice() {
         ["claim"] if confirm.is_none() => Some(ForgeRequest::Claim),
+        ["alloy", name, batches @ ..] if confirm.is_none() => Some(ForgeRequest::Alloy {
+            name: ["bronze", "brass", "invar", "electrum"]
+                .into_iter()
+                .find(|alloy| alloy == name)?,
+            batches: match batches {
+                [] => 1,
+                [count] => count.parse().ok()?,
+                _ => return None,
+            },
+        }),
         ["portal"] if confirm.is_none() => Some(ForgeRequest::Portal { confirmed: false }),
         ["portal", "confirm"] => Some(ForgeRequest::Portal { confirmed: true }),
         [tier, slot] => Some(ForgeRequest::Craft {
@@ -4301,6 +4558,64 @@ fn parse_text_sell(args: &str) -> CommandPayload {
 }
 
 /// Domain refusals are shown; a database failure is only logged.
+/// Splits "bronze ingot 5" into a name and a quantity, which defaults to 1.
+fn name_and_quantity(args: &str) -> (&str, i64) {
+    let args = args.trim();
+    args.rsplit_once(' ')
+        .and_then(|(name, quantity)| Some((name.trim(), quantity.parse().ok()?)))
+        .unwrap_or((args, 1))
+}
+
+fn conversion_reply(
+    done: &str,
+    action: &str,
+    result: Result<
+        graphite_services::StackConversionReceiptV1,
+        graphite_services::StackConversionError,
+    >,
+) -> Reply {
+    use graphite_services::StackConversionError;
+    fn stacks(items: &[(String, i64)]) -> String {
+        let items: Vec<String> = items
+            .iter()
+            .map(|(key, quantity)| format!("{key} ×{quantity}"))
+            .collect();
+        items.join(", ")
+    }
+    match result {
+        Ok(receipt) => Reply::private(format!(
+            "{done} {}: you got {}.{}",
+            stacks(&receipt.consumed),
+            stacks(&receipt.received),
+            if receipt.pending {
+                " Your Item Bag is full, so some of it arrives once there is room."
+            } else {
+                ""
+            }
+        )),
+        Err(StackConversionError::Database(error)) => internal_error(action, error),
+        Err(error) => {
+            warn!(%error, "stack conversion rejected");
+            Reply::private(format!("That did not work: {error}."))
+        }
+    }
+}
+
+fn render_lottery(result: &graphite_services::LotteryResult) -> String {
+    let ticket = result.winning_slot + 1;
+    match result.winner_discord_user_id {
+        Some(user) => format!(
+            "Lottery round #{}: ticket #{ticket} wins {} Money. Congratulations <@{user}>!",
+            result.round_no,
+            graphite_services::LOTTERY_PRIZE
+        ),
+        None => format!(
+            "Lottery round #{}: ticket #{ticket} was a house ticket, so nobody wins this round.",
+            result.round_no
+        ),
+    }
+}
+
 fn trash_error(action: &str, error: graphite_services::TrashError) -> Reply {
     if let graphite_services::TrashError::Database(error) = error {
         return internal_error(action, error);
@@ -4788,6 +5103,7 @@ impl EventHandler for Handler {
                 discord_user_id: command.user.id.get(),
                 external_request_key: format!("discord:interaction:{}", command.id.get()),
                 guild_id: command.guild_id.map(|guild| guild.get()),
+                channel_id: command.channel_id.get(),
             };
             self.app.execute(request).await
         };
@@ -4900,6 +5216,7 @@ impl EventHandler for Handler {
             discord_user_id: message.author.id.get(),
             external_request_key: format!("discord:message:{}", message.id.get()),
             guild_id: message.guild_id.map(|guild| guild.get()),
+            channel_id: message.channel_id.get(),
         };
         let reply = self.app.execute(request).await;
         if let Err(error) = message.reply(&ctx.http, reply.content).await {
@@ -4936,6 +5253,15 @@ async fn bomb_party_sweeper(app: Arc<App>, http: Arc<serenity::http::Http>) {
                 Ok(purged) => info!(purged, "purged expired content-report evidence"),
                 Err(error) => warn!(%error, "content-report purge failed"),
             }
+        }
+        match graphite_services::lottery_sweep_v1(app.store.pool()).await {
+            Ok(Some(result)) => {
+                for channel in &result.channels {
+                    post_text(&http, *channel, Some(render_lottery(&result))).await;
+                }
+            }
+            Ok(None) => {}
+            Err(error) => warn!(%error, "Lottery draw failed"),
         }
         match graphite_services::relay_sweep_v1(app.store.pool()).await {
             Ok(posts) => {
@@ -7221,6 +7547,8 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
         CommandId::Storage => CommandPayload::Words(option_words(options, &["upgrade", "confirm"])),
         CommandId::Discard => CommandPayload::Words(option_words(options, &["item", "quantity"])),
         CommandId::Trash => CommandPayload::Words(option_words(options, &["restore"])),
+        CommandId::Open => CommandPayload::Words(option_words(options, &["item", "quantity"])),
+        CommandId::Lottery => CommandPayload::Words(option_words(options, &["tickets"])),
         CommandId::Equip | CommandId::Unequip | CommandId::Unbind => {
             let item_id = options.iter().find_map(|option| {
                 if option.name == "item_id"
@@ -7335,7 +7663,7 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
                 CommandDataOptionValue::String(value) => Some(value.as_str()),
                 _ => None,
             });
-            CommandPayload::Enchant(parse_enchant_request(request.unwrap_or_default()))
+            enchant_payload(request.unwrap_or_default())
         }
         CommandId::Repair => {
             let request = options.iter().find_map(|option| match &option.value {
@@ -7518,9 +7846,12 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
             }
         }
         CommandId::Bank => CommandPayload::Bank(parse_text_bank_request(args)),
-        CommandId::Item | CommandId::Storage | CommandId::Discard | CommandId::Trash => {
-            CommandPayload::Words(args.to_owned())
-        }
+        CommandId::Item
+        | CommandId::Storage
+        | CommandId::Discard
+        | CommandId::Trash
+        | CommandId::Open
+        | CommandId::Lottery => CommandPayload::Words(args.to_owned()),
         CommandId::Equip | CommandId::Unequip | CommandId::Unbind => {
             CommandPayload::ItemId(parse_single_uuid(args))
         }
@@ -7536,7 +7867,7 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
         CommandId::Clan => CommandPayload::Clan(parse_clan_request(args)),
         CommandId::Forge => CommandPayload::Forge(parse_forge_request(args)),
         CommandId::Repair => CommandPayload::Repair(parse_repair_request(args)),
-        CommandId::Enchant => CommandPayload::Enchant(parse_enchant_request(args)),
+        CommandId::Enchant => enchant_payload(args.trim()),
         CommandId::Combine => CommandPayload::Combine(parse_enchant_request(args)),
         CommandId::Slot => CommandPayload::Slot(parse_slot_request(args)),
         CommandId::Smelt => CommandPayload::Smelt(parse_smelt_request(args)),
@@ -7687,6 +8018,38 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                     .add_string_choice("Deep Sea", "deep_sea")
                     .add_string_choice("Abyss", "abyss"),
             ),
+        CreateCommand::new("open")
+            .description("Open sealed fishing bundles, crates, chests and caches")
+            .add_option(
+                CreateCommandOption::new(CommandOptionType::String, "item", "What to open")
+                    .add_string_choice("Common Bundle", "common bundle")
+                    .add_string_choice("Refined Bundle", "refined bundle")
+                    .add_string_choice("Deep Bundle", "deep bundle")
+                    .add_string_choice("Weathered Crate", "weathered crate")
+                    .add_string_choice("Ironbound Chest", "ironbound chest")
+                    .add_string_choice("Sunken Cache", "sunken cache")
+                    .required(true),
+            )
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::Integer,
+                    "quantity",
+                    "Quantity (default 1)",
+                )
+                .min_int_value(1)
+                .max_int_value(16),
+            ),
+        CreateCommand::new("lottery")
+            .description("Show the Lottery round or buy tickets")
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::Integer,
+                    "tickets",
+                    "Tickets to buy at 10,000 Money each",
+                )
+                .min_int_value(1)
+                .max_int_value(2),
+            ),
         CreateCommand::new("storage")
             .description("Show or buy Wallet, Item Bag and Catch Bag capacity")
             .add_option(
@@ -7777,7 +8140,7 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                 CreateCommandOption::new(
                     CommandOptionType::String,
                     "request",
-                    "`copper rod`, `copper rod confirm <cost>`, `claim` or `portal`",
+                    "`copper rod`, `copper rod confirm <cost>`, `claim`, `alloy bronze 5` or `portal`",
                 )
                 .required(true),
             ),
@@ -7812,12 +8175,12 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                 .required(true),
             ),
         CreateCommand::new("enchant")
-            .description("Apply an Enchanted Book to your gear")
+            .description("Apply an Enchanted Book to your gear, or remove an enchant")
             .add_option(
                 CreateCommandOption::new(
                     CommandOptionType::String,
                     "request",
-                    "`<book id> <gear id> [top-up]`",
+                    "`<book id> <gear id> [top-up]` or `remove <gear id> <enchant> [recover]`",
                 )
                 .required(true),
             ),
@@ -7977,8 +8340,7 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
         CreateCommand::new("buy")
             .description("Buy goods from the Shop")
             .add_option(
-                CreateCommandOption::new(CommandOptionType::String, "item", "Item name or key")
-                    .required(true),
+                CreateCommandOption::new(CommandOptionType::String, "item", "Item name; empty lists the Shop"),
             )
             .add_option(
                 CreateCommandOption::new(
@@ -8107,6 +8469,11 @@ fn spawn_bank_interest_worker(bank_interest: BankInterestService, store: PgStore
             }
             if let Err(error) = graphite_services::expire_trash_v1(store.pool()).await {
                 error!(%error, "trash expiry sweep failed");
+            }
+            match graphite_services::return_expired_listings_v1(store.pool()).await {
+                Ok(0) => {}
+                Ok(returned) => info!(returned, "returned expired Market listings"),
+                Err(error) => error!(%error, "Market expiry sweep failed"),
             }
             if let Err(error) = graphite_services::settle_due_clan_weeks(store.pool()).await {
                 error!(%error, "clan weekly settlement sweep failed");

@@ -21,6 +21,8 @@ pub enum CommandId {
     Storage,
     Discard,
     Trash,
+    Open,
+    Lottery,
     Mine,
     Pay,
     Sell,
@@ -120,6 +122,10 @@ impl CommandId {
             Some(Self::Discard)
         } else if token.eq_ignore_ascii_case("trash") {
             Some(Self::Trash)
+        } else if token.eq_ignore_ascii_case("open") {
+            Some(Self::Open)
+        } else if token.eq_ignore_ascii_case("lottery") || token.eq_ignore_ascii_case("lot") {
+            Some(Self::Lottery)
         } else if token.eq_ignore_ascii_case("bait") {
             Some(Self::Bait)
         } else if token.eq_ignore_ascii_case("mine") || token.eq_ignore_ascii_case("m") {
