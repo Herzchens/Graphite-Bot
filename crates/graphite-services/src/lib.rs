@@ -141,6 +141,7 @@ mod ordinary_forge;
 mod pay;
 mod pending_claim;
 mod percentage_fee;
+mod player_settings;
 mod player_stats;
 mod quest_board;
 mod quest_policy;
@@ -239,10 +240,11 @@ pub use combat_armor::{
     true_death_activity_exp_loss,
 };
 pub use combat_encounter::{
-    ArmorPieceState, EncounterError, EncounterState, EncounterStatus,
+    ArmorEffects, ArmorPieceState, EncounterError, EncounterState, EncounterStatus, Kill,
     MAX_CONSECUTIVE_DENIED_PLAYER_ATTACKS, MAX_CONSECUTIVE_SIDE_ACTIONS, MAX_ENCOUNTER_TURNS,
-    MobState, PlayerCombatProfile, SurvivalContext, SurvivalFamily, SurvivalResolution,
-    protection_chance_ppm, resolve_lethal_state,
+    MobLoadout, MobState, PlayerCombatProfile, SurvivalContext, SurvivalFamily, SurvivalResolution,
+    SwordEffects, apply_fall_damage, leave_single_integrity, protection_chance_ppm,
+    resolve_lethal_state,
 };
 pub use combat_monsters::{
     CombatTableError, EncounterPoolEntry, Monster, MonsterStatMultipliers, base_monster_money,
@@ -673,14 +675,15 @@ pub use manual_action_cooldown::{
     ManualActionCooldownError, ManualActionKind, enforce_and_arm_manual_action_cooldown,
 };
 pub use manual_mining::{
-    MANUAL_MINING_ACCOUNT_XP_REWARD, MANUAL_MINING_OPERATION_KIND,
+    MANUAL_MINING_ACCOUNT_XP_REWARD, MANUAL_MINING_NUKE_DOMAIN, MANUAL_MINING_OPERATION_KIND,
     MANUAL_MINING_OPERATION_POLICY_VERSION, ManualMiningDropV1, ManualMiningError,
-    ManualMiningReceiptV1, commit_manual_mining_request_v1, manual_mining_request_hash_v1,
+    ManualMiningReceiptV1, TOTEM_KEY, commit_manual_mining_request_v1,
+    manual_mining_request_hash_v1,
 };
 pub use manual_mining_combat::{
-    CHEST_AEXP_MONEY_PER_POINT, ExpeditionCombat, ExpeditionCombatError, KillRewardTotals,
-    KitInput, ManualMiningEncounterV1, ManualMiningOutcome, run_expedition_combat,
-    settle_kill_rewards,
+    CHEST_AEXP_MONEY_PER_POINT, EncounterBias, ExpeditionCombat, ExpeditionCombatError,
+    KillRewardTotals, KitInput, ManualMiningEncounterV1, ManualMiningOutcome, SurvivalKit,
+    SurvivalUse, run_expedition_combat, settle_kill_rewards,
 };
 pub use market::{
     MARKET_LISTING_DURATION_HOURS, MARKET_LISTING_FEE_BP, MARKET_MAX_ACTIVE_LISTINGS,
@@ -791,6 +794,10 @@ pub use pay::{
     pay_request_hash_v1,
 };
 pub use pending_claim::{PendingClaimError, claim_pending_deliveries_v1};
+pub use player_settings::{
+    PlayerSettings, PlayerSettingsError, TIMEZONE_COOLDOWN_DAYS, TotemPolicy, player_settings_v1,
+    set_timezone_v1, set_totem_policy_v1,
+};
 pub use player_stats::{
     LEADERBOARD_SIZE, Leaderboard, LeaderboardEntry, PlayerStats, PlayerStatsError,
     load_account_leaderboard, load_player_stats, set_leaderboard_hidden,

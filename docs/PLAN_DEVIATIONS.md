@@ -4113,3 +4113,19 @@ Migrations 0082 and 0083. `/forge portal` consumes 10 Obsidian and unlocks every
 - **Sealed loot**: `/open` draws once per unit from a fixed table per bundle or container. The tables are PROPOSED and give only existing, non-Nether items.
 - **Starter Leather repair**: PROPOSED one Leather per missing Integrity point, 100 Money and one minute.
 - **Expired Market listings** return to the seller by themselves on the maintenance tick, without a fee.
+
+## Combat enchants, survival layers and player settings
+
+- **What is composed**: every Sword and armor enchant of spec 77.7 that the mining fight can express, plus Pickaxe Treasure, Trench, Nuke and Mending. Still refused by `/enchant`: Stabilize, Sparkling, Empowering, Grinding, Mosaic, Carving and Master.
+- **Monster gear**: weapon, armor and enchant chances follow the depth table. PROPOSED numbers it does not give: a weapon adds 25% damage, armor removes 20%, an enchanted humanoid hits like a Strong Spider, and the Nether keeps the Obsidian Chasm row.
+- **Sword procs** happen only on the main hit of an action, so they never chain. PROPOSED: Burn backfires with 10%, Haste gives a 30% chance of one more hit and never adds to a Petrify hit, Strength adds 30%, absorption is half the enchant level rounded up. A new Burn or Bleed lengthens the current one without restarting its rhythm.
+- **Reinforce**: PROPOSED threshold of `16 - level` points, at most two points per hit.
+- **Slime and Magma Cube** split once into two halves with half the health and damage. **Silverfish** call one more with 20%. Neither extra monster gives a reward, so splitting cannot be farmed.
+- **Endless fights**: after 400 turns the monsters leave without a reward. Before, the whole trip failed.
+- **Survival order**: Nine Life or Phoenix, then Totem, then Guardian, then death. Wearing two of Guardian, Nine Life and Phoenix is refused before anything is charged. PROPOSED: Phoenix restores the armor the fight began with.
+- **Totem** (migration 0089): used from the Item Bag, 50,000 Money, weekly limited; the price is PROPOSED. `/settings totem:` chooses between leaving at once (default, the trip's loot is lost) and fighting on.
+- **Guardian** also voids the trip's loot, breaks the equipped gear and removes Activity Levels exactly as the spec says.
+- **Mending** spends only Activity EXP earned by the same trip.
+- **Day and Night Walker** use `/settings timezone:`. PROPOSED: Asia/Bangkok by default, day from 06:00 to 17:59, one change per 30 days. An action uses the setting it started with.
+- **Pickaxe Treasure** and the Gold Pickaxe raise the weight of gems and Ancient Debris; the percentages add up (PROPOSED reading of the special pool).
+- **Trench and Nuke**: their blocks draw from the same table, add pressure, cannot trigger another proc and give no Activity EXP. PROPOSED for Nuke: it never goes off on the Surface, the fall costs one Integrity per ten blocks, and after a collapse the fights and their rewards belong to the deeper depth. The Pickaxe is Broken and Mending cannot repair it on that trip.

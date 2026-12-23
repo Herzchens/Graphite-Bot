@@ -63,11 +63,56 @@ impl From<sqlx::Error> for EnchantBookError {
 pub(crate) fn enchant_is_composed(category: &str, enchant: CanonicalEnchant) -> bool {
     use CanonicalEnchant as E;
     match category {
-        "ARMOR" => matches!(enchant, E::Protection | E::Unbreaking),
-        "SWORD" => matches!(enchant, E::Sharpness | E::Unbreaking),
+        "ARMOR" => matches!(
+            enchant,
+            E::Protection
+                | E::Unbreaking
+                | E::Thorn
+                | E::Mending
+                | E::NineLife
+                | E::Cat
+                | E::Dog
+                | E::Dodge
+                | E::Guardian
+                | E::ShadowWalker
+                | E::NightWalker
+                | E::DayWalker
+                | E::Angel
+                | E::Evil
+                | E::Reinforce
+                | E::Phoenix
+                | E::SoulGrind
+        ),
+        "SWORD" => matches!(
+            enchant,
+            E::Sharpness
+                | E::Smite
+                | E::BaneOfArthropods
+                | E::SweepingEdge
+                | E::FireAspect
+                | E::Unbreaking
+                | E::Mending
+                | E::Looting
+                | E::Knockback
+                | E::Devour
+                | E::Execution
+                | E::Bleeding
+                | E::BloodFrenzy
+                | E::ArmorPiercing
+                | E::Piercing
+                | E::Freezing
+                | E::Annihilation
+        ),
         "PICKAXE" => matches!(
             enchant,
-            E::Efficiency | E::Fortune | E::Smelt | E::Unbreaking
+            E::Efficiency
+                | E::Fortune
+                | E::PickaxeTreasure
+                | E::Smelt
+                | E::Trench
+                | E::Nuke
+                | E::Unbreaking
+                | E::Mending
         ),
         "FISHING_ROD" => matches!(
             enchant,

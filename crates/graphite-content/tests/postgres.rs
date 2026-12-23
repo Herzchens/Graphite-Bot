@@ -14,13 +14,13 @@ async fn frozen_price_registry_matches_authoritative_lattice() {
     let registry = ContentRegistryService::new(store.clone());
 
     let policy = registry.active_policy().await.unwrap();
-    assert_eq!(policy.version, 5);
+    assert_eq!(policy.version, 6);
 
     let prices = registry.all_prices().await.unwrap();
-    assert_eq!(prices.len(), 100);
+    assert_eq!(prices.len(), 101);
 
     let shop = registry.shop_catalog().await.unwrap();
-    assert_eq!(shop.len(), 39);
+    assert_eq!(shop.len(), 40);
     assert!(shop.iter().all(|entry| entry.normal_shop_allowed));
 
     let bait = registry

@@ -24,7 +24,7 @@ async fn a_shop_book_is_bought_once_a_week_applied_and_taken_off_again() {
         let tx = pool.begin().await.unwrap();
         commit_shop_buy_request_v1(tx, user, &key(), name, quantity).await
     };
-    for refused in ["Efficiency VI", "Mending I", "Bait Rack IV", "Knockback I"] {
+    for refused in ["Efficiency VI", "Mending I", "Bait Rack IV", "Stabilize I"] {
         assert!(
             matches!(buy(refused, 1).await, Err(ShopBuyError::NotForSale)),
             "{refused}"
