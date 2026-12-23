@@ -108,6 +108,7 @@ pub async fn commit_catch_sale_request_v1(
         "SELECT i.id, i.state FROM item_instances i \
            JOIN item_definition_versions d ON d.key = i.definition_key AND d.version = i.definition_version \
           WHERE i.owner_player_id = $1 AND i.location = 'CATCH_BAG' AND d.category = 'FISH' \
+            AND NOT i.is_favorite AND NOT i.is_protected \
           ORDER BY i.id FOR UPDATE OF i",
     )
     .bind(player_id)

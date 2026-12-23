@@ -241,7 +241,7 @@ async fn shop_item(store: &PgStore) -> (String, i64) {
            JOIN npc_price_entries p ON p.policy_version = a.version \
            JOIN item_definition_versions d ON d.key = p.content_key AND d.version = 1 AND d.stackable \
           WHERE p.normal_shop_allowed AND p.shop_stock_policy = 'WIDE_OR_PER_USER' \
-            AND p.canonical_appraisal > 0 ORDER BY p.content_key LIMIT 1",
+            AND p.canonical_appraisal > 0 ORDER BY p.canonical_appraisal, p.content_key LIMIT 1",
     )
     .fetch_one(store.pool())
     .await

@@ -2,9 +2,15 @@ mod action_speed;
 mod advanced_forge_jobs;
 mod automation;
 mod automation_fisher;
+mod chat_xp;
+mod enchant_remove;
 mod guessr_room;
 mod guessr_solo;
 mod guessr_streak;
+mod lottery;
+mod stack_conversion;
+mod storage_upgrade;
+mod trash;
 mod trivia_ambient;
 mod trivia_room;
 mod trivia_solo;
@@ -207,6 +213,9 @@ pub use catch_sale::{
     CATCH_SALE_OPERATION_KIND, CATCH_SALE_OPERATION_POLICY_VERSION, CatchSaleError,
     CatchSaleReceiptV1, catch_sale_request_hash_v1, commit_catch_sale_request_v1,
 };
+pub use chat_xp::{
+    ChatXpError, ChatXpReceiptV1, commit_chat_xp_v1, eligible_chat_text, set_chat_xp_channel_v1,
+};
 pub use clan::{
     ClanAction, ClanError, ClanJoinMode, ClanMemberView, ClanQuestView, ClanReceiptV1, ClanView,
     commit_clan_request_v1, load_clan,
@@ -295,6 +304,10 @@ pub use enchant_conflict::{
 pub use enchant_placement::{
     EnchantEquipmentMask, EnchantPlacementPolicy, EnchantSlotFamily, MAX_ENCHANT_SLOTS_PER_FAMILY,
     NORMAL_CLASS_NATIVE_SLOTS, SPECIAL_UNIVERSAL_NATIVE_SLOTS, enchant_placement_policy,
+};
+pub use enchant_remove::{
+    EnchantRemovalError, EnchantRemovalReceiptV1, commit_enchant_removal_request_v1,
+    enchant_removal_fee,
 };
 pub use enchant_remove_recovery::{
     BlankEnchantBookDisposition, EnchantRecoveryTerminalOutcome, EnchantRemovalMode,
@@ -651,6 +664,11 @@ pub use integrity_policy::{
     EscalationEvidence, RiskDimension, VERDICT_FLAVOR_LINE, Verdict, render_verdict_lines,
     validate_escalation, verdict_label, verify_challenge,
 };
+pub use lottery::{
+    LOTTERY_PRIZE, LOTTERY_SLOTS, LOTTERY_TICKET_PRICE, LOTTERY_TICKETS_PER_PLAYER, LotteryError,
+    LotteryResult, LotteryTicketReceiptV1, LotteryView, commit_lottery_ticket_request_v1,
+    lottery_sweep_v1, lottery_view_v1,
+};
 pub use manual_action_cooldown::{
     ManualActionCooldownError, ManualActionKind, enforce_and_arm_manual_action_cooldown,
 };
@@ -669,7 +687,7 @@ pub use market::{
     MARKET_MAX_PRICE_APPRAISAL_MULTIPLE, MARKET_OPERATION_POLICY_VERSION, MarketBuyReceiptV1,
     MarketCancelReceiptV1, MarketError, MarketListReceiptV1, MarketListingView, browse_market,
     commit_market_buy_request_v1, commit_market_cancel_request_v1, commit_market_list_request_v1,
-    market_cancel_fee_bp,
+    market_cancel_fee_bp, return_expired_listings_v1,
 };
 pub use master_enchant::{
     MASTER_I_PURCHASE_AEXP, MASTER_II_UPGRADE_AEXP, MasterAcquisitionSource,
@@ -807,9 +825,10 @@ pub use shadow_walker_mutation::{
     ShadowWalkerMutationPolicyError, shadow_walker_mutation_base_policy,
 };
 pub use shop_buy::{
-    SHOP_BUY_MAX_QUANTITY, SHOP_BUY_OPERATION_KIND, SHOP_BUY_OPERATION_POLICY_VERSION,
-    SHOP_WEEKLY_ITEM_BUDGET, ShopBuyError, ShopBuyReceiptV1, commit_shop_buy_request_v1,
-    shop_buy_request_hash_v1,
+    BLANK_ENCHANT_BOOK_KEY, SHOP_BUY_MAX_QUANTITY, SHOP_BUY_OPERATION_KIND,
+    SHOP_BUY_OPERATION_POLICY_VERSION, SHOP_WEEKLY_ITEM_BUDGET, ShopBuyError, ShopBuyReceiptV1,
+    commit_shop_buy_request_v1, parse_enchant_name, shop_book_names, shop_book_price,
+    shop_buy_request_hash_v1, shop_goods_v1,
 };
 pub use slot_orb::{
     SlotOrbAttemptPreview, SlotOrbFailurePolicy, SlotOrbFamily, SlotOrbPolicy, SlotOrbPolicyError,
@@ -869,10 +888,22 @@ pub use soulbind_unbind_preflight::{
     OrdinarySoulBindUnbindPreflight, OrdinarySoulBindUnbindPreflightError,
     lock_preview_soulbind_unbind_for_owned_ordinary_equipment,
 };
+pub use stack_conversion::{
+    StackConversionError, StackConversionReceiptV1, commit_alloy_request_v1, commit_open_request_v1,
+};
+pub use storage_upgrade::{
+    StorageTrack, StorageUpgradeError, StorageUpgradeQuote, StorageUpgradeReceiptV1, WalletRoom,
+    commit_storage_upgrade_request_v1, storage_upgrade_quotes_v1, wallet_room_v1,
+};
 pub use trade::{
     TRADE_FEE_BP, TRADE_MAX_ITEM_KINDS, TRADE_TIMEOUT_SECONDS, TradeAction, TradeError,
     TradeReceiptV1, TradeSideView, TradeView, commit_trade_request_v1, expire_trades, load_trade,
     trade_fee_split,
+};
+pub use trash::{
+    DiscardReceiptV1, DiscardTarget, ItemMark, RestoreReceiptV1, TRASH_LIMIT, TrashEntry,
+    TrashError, commit_discard_request_v1, commit_trash_restore_request_v1, expire_trash_v1,
+    set_item_mark_v1, trash_entries_v1,
 };
 pub use trivia_ambient::{
     AmbientError, AmbientEvent, AmbientLanguage, AmbientOutcome, commit_trivia_ambient_answer_v1,

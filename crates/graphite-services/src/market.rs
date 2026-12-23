@@ -17,12 +17,13 @@ use graphite_items::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow};
 use thiserror::Error;
 use uuid::Uuid;
 
 use crate::request_operation::{
-    RequestOperationError, RequestResolution, finalize_request_operation, lock_request_operation,
+    RequestOperationError, RequestResolution, child_operation, close_child_operation,
+    finalize_request_operation, lock_request_operation,
 };
 
 pub const MARKET_OPERATION_POLICY_VERSION: i32 = 1;
@@ -609,26 +610,13 @@ pub async fn commit_market_cancel_request_v1(
         )
         .await?;
     }
-    sqlx::query(
-        "UPDATE market_listings SET quantity_remaining = 0, state = $2, closed_at = clock_timestamp() \
-          WHERE id = $1",
-    )
-    .bind(listing.try_get::<Uuid, _>("id")?)
-    .bind(if expired { "RETURNED" } else { "CANCELLED" })
-    .execute(&mut *tx)
-    .await?;
-    apply_stack_delivery_mutation(
+    return_listing(
         &mut tx,
-        &StackDeliveryMutationRequest {
-            operation_id,
-            player_id,
-            mutation_key: "market:return".to_owned(),
-            definition_key: content_key.clone(),
-            definition_version: listing.try_get("definition_version")?,
-            quantity,
-            source: "MARKET_RETURN".to_owned(),
-            provenance: json!({"listing": number}),
-        },
+        operation_id,
+        player_id,
+        number,
+        if expired { "RETURNED" } else { "CANCELLED" },
+        &listing,
     )
     .await?;
     let receipt = MarketCancelReceiptV1 {
@@ -650,6 +638,96 @@ pub async fn commit_market_cancel_request_v1(
     .await?;
     tx.commit().await?;
     Ok(receipt)
+}
+
+/// Closes a locked listing and hands its remaining stock back to the seller.
+async fn return_listing(
+    tx: &mut Transaction<'_, Postgres>,
+    operation_id: Uuid,
+    seller_id: Uuid,
+    number: i64,
+    state: &str,
+    listing: &PgRow,
+) -> Result<(), MarketError> {
+    sqlx::query(
+        "UPDATE market_listings SET quantity_remaining = 0, state = $2, closed_at = clock_timestamp() \
+          WHERE id = $1",
+    )
+    .bind(listing.try_get::<Uuid, _>("id")?)
+    .bind(state)
+    .execute(&mut **tx)
+    .await?;
+    apply_stack_delivery_mutation(
+        tx,
+        &StackDeliveryMutationRequest {
+            operation_id,
+            player_id: seller_id,
+            mutation_key: "market:return".to_owned(),
+            definition_key: listing.try_get("definition_key")?,
+            definition_version: listing.try_get("definition_version")?,
+            quantity: listing.try_get("quantity_remaining")?,
+            source: "MARKET_RETURN".to_owned(),
+            provenance: json!({"listing": number}),
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+/// Returns the stock of every expired listing to its seller without a fee. One listing that cannot
+/// be returned does not hold up the others; the first error is reported at the end.
+pub async fn return_expired_listings_v1(pool: &PgPool) -> Result<u32, MarketError> {
+    let due: Vec<(i64, Uuid)> = sqlx::query_as(
+        "SELECT number, seller_id FROM market_listings \
+          WHERE state = 'ACTIVE' AND expires_at <= clock_timestamp() ORDER BY number",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut returned = 0;
+    let mut failure = None;
+    for (number, seller_id) in due {
+        match return_expired_listing(pool, number, seller_id).await {
+            Ok(done) => returned += u32::from(done),
+            Err(error) => {
+                failure.get_or_insert(error);
+            }
+        }
+    }
+    failure.map_or(Ok(returned), Err)
+}
+
+async fn return_expired_listing(
+    pool: &PgPool,
+    number: i64,
+    seller_id: Uuid,
+) -> Result<bool, MarketError> {
+    let mut tx = pool.begin().await?;
+    // Balance before listing, as every other Market request.
+    lock_balances(&mut tx, &[seller_id]).await?;
+    let listing = sqlx::query(
+        "SELECT id, definition_key, definition_version, quantity_remaining FROM market_listings \
+          WHERE number = $1 AND state = 'ACTIVE' AND expires_at <= clock_timestamp() FOR UPDATE",
+    )
+    .bind(number)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(listing) = listing else {
+        return Ok(false);
+    };
+    let key = format!("market:expired:{number}");
+    let operation_id = child_operation(&mut tx, seller_id, "MARKET_RETURN", &key).await?;
+    return_listing(
+        &mut tx,
+        operation_id,
+        seller_id,
+        number,
+        "RETURNED",
+        &listing,
+    )
+    .await?;
+    close_child_operation(&mut tx, operation_id, seller_id, "market.returned").await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// Without an item: the caller's own open listings. With one: the cheapest buyable listings of it.

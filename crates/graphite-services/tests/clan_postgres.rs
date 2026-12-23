@@ -1,6 +1,6 @@
 use graphite_services::{
-    ClanAction, ClanError, ClanJoinMode, ClanReceiptV1, MiningDepth, commit_clan_request_v1,
-    commit_manual_mining_request_v1, load_clan,
+    ClanAction, ClanError, ClanJoinMode, ClanReceiptV1, MiningDepth, commit_chat_xp_v1,
+    commit_clan_request_v1, commit_manual_mining_request_v1, load_clan,
 };
 use graphite_store::{PgStore, TosDocument};
 use uuid::Uuid;
@@ -94,6 +94,29 @@ async fn creation_costs_are_atomic_and_membership_follows_roles_and_cooldowns() 
     let view = load_clan(store.pool(), owner).await.unwrap().unwrap();
     assert_eq!(view.members.len(), 3);
     assert!(view.weekly_xp > 0, "{view:?}");
+    // Chat counts for a third of its Account XP, rounded down: go on until the sum leaves 2.
+    let mut chat_xp = 0;
+    while chat_xp % 3 != 2 {
+        sqlx::query("UPDATE chat_xp_state SET last_award_at = now() - interval '1 hour' WHERE player_id = (SELECT id FROM players WHERE discord_user_id = $1)")
+            .bind(i64::try_from(other).unwrap())
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let message = format!("good morning clan {}", key());
+        chat_xp += commit_chat_xp_v1(
+            store.pool(),
+            other,
+            1,
+            Uuid::now_v7().as_u64_pair().0 >> 1,
+            &message,
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .rolled_xp;
+        let after = load_clan(store.pool(), owner).await.unwrap().unwrap();
+        assert_eq!(after.weekly_xp, view.weekly_xp + chat_xp / 3);
+    }
 
     // Kicking removes contribution without a cooldown; leaving starts one.
     act(&store, owner, ClanAction::Kick(other)).await.unwrap();

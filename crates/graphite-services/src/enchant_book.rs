@@ -58,6 +58,35 @@ impl From<sqlx::Error> for EnchantBookError {
     }
 }
 
+/// Whether the live activities use this enchant on gear of `category`. Anything else would make the
+/// gear unusable, so it is neither applied nor sold.
+pub(crate) fn enchant_is_composed(category: &str, enchant: CanonicalEnchant) -> bool {
+    use CanonicalEnchant as E;
+    match category {
+        "ARMOR" => matches!(enchant, E::Protection | E::Unbreaking),
+        "SWORD" => matches!(enchant, E::Sharpness | E::Unbreaking),
+        "PICKAXE" => matches!(
+            enchant,
+            E::Efficiency | E::Fortune | E::Smelt | E::Unbreaking
+        ),
+        "FISHING_ROD" => matches!(
+            enchant,
+            E::Strengthen
+                | E::SharpHook
+                | E::Multicatch
+                | E::MultiTreasure
+                | E::BaitRack
+                | E::FishingRodTreasure
+                | E::LuckOfTheSea
+                | E::Luck
+                | E::Mending
+                | E::Unbreaking
+                | E::Lure
+        ),
+        _ => false,
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct EnchantBookReceiptV1 {
     pub operation_id: Uuid,
@@ -144,17 +173,7 @@ pub async fn commit_enchant_book_request_v1(
     .bind(item_id)
     .fetch_one(&mut *tx)
     .await?;
-    use CanonicalEnchant as E;
-    let composed = match category.as_str() {
-        "ARMOR" => matches!(enchant, E::Protection | E::Unbreaking),
-        "SWORD" => matches!(enchant, E::Sharpness | E::Unbreaking),
-        "PICKAXE" => matches!(
-            enchant,
-            E::Efficiency | E::Fortune | E::Smelt | E::Unbreaking
-        ),
-        _ => true,
-    };
-    if !composed {
+    if !enchant_is_composed(&category, enchant) {
         return Err(EnchantBookError::TargetUnsupported);
     }
     let level = u8::try_from(stored_level).map_err(|_| EnchantBookError::BookUnavailable)?;

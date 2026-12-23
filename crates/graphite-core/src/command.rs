@@ -17,6 +17,12 @@ pub enum CommandId {
     Unbind,
     Fish,
     Bait,
+    ChatXp,
+    Storage,
+    Discard,
+    Trash,
+    Open,
+    Lottery,
     Mine,
     Pay,
     Sell,
@@ -108,6 +114,18 @@ impl CommandId {
             Some(Self::Unbind)
         } else if token.eq_ignore_ascii_case("fish") || token.eq_ignore_ascii_case("f") {
             Some(Self::Fish)
+        } else if token.eq_ignore_ascii_case("chatxp") {
+            Some(Self::ChatXp)
+        } else if token.eq_ignore_ascii_case("storage") {
+            Some(Self::Storage)
+        } else if token.eq_ignore_ascii_case("discard") {
+            Some(Self::Discard)
+        } else if token.eq_ignore_ascii_case("trash") {
+            Some(Self::Trash)
+        } else if token.eq_ignore_ascii_case("open") {
+            Some(Self::Open)
+        } else if token.eq_ignore_ascii_case("lottery") || token.eq_ignore_ascii_case("lot") {
+            Some(Self::Lottery)
         } else if token.eq_ignore_ascii_case("bait") {
             Some(Self::Bait)
         } else if token.eq_ignore_ascii_case("mine") || token.eq_ignore_ascii_case("m") {

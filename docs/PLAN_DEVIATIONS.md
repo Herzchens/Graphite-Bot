@@ -4093,3 +4093,23 @@ Migrations 0082 and 0083. `/forge portal` consumes 10 Obsidian and unlocks every
 - A WordChain channel cannot also run Ambient Trivia; turning WordChain on turns Ambient off there.
 - English WordChain still accepts the broad word list, but only entries of the 12dicts common list and their regular inflections pay Money. That list has no names or acronyms (spec: excluded from the profitable lexicon). The Vietnamese list already leaves them out.
 - Commands are limited per person to one a second on average with bursts of ten (PROPOSED numbers for the spec's GCRA requirement). A slash command over the limit gets a private notice; a text command is dropped silently. The limiter is per process and in memory.
+
+## Chat XP, storage capacity and Trash Recovery
+
+- **Chat XP** (migration 0084): 15-25 Account XP for an eligible server message, once per player per 60 seconds across all servers. Links, mentions, emoji and custom emoji are not words. PROPOSED floor for "obvious spam": at least three letters, not all the same. The five latest rewarded messages cannot be rewarded again. `/chatxp off` (Manage Channels) blocks a channel. The owner-controlled partner modifier is not built. Clan contribution adds `floor(chat Account XP / 3)` over the week; dividing the weekly sum keeps every remainder, so there is no 30-minute job. Players at the Level cap still contribute, because the message was still eligible.
+- **Storage capacity** (migration 0086): `/storage` sells Wallet, Item Bag and Catch Bag levels on the §77.2 curves, one level per confirmed exact price. The Aquarium track waits for the Aquarium.
+- **Wallet limit**: Money above the capacity is deposited in the Bank by an ordinary deposit before and after each of the player's commands. Every credit path stays unchanged and nothing is lost, but a Wallet can hold more than its capacity between commands. A withdrawal that would not fit is refused before any fee.
+- **Trash Recovery** (migration 0085): `/discard` takes Item Bag stacks and equipment in the Tool Locker; `/trash` lists and restores for 24 hours. PROPOSED limit: 10 entries, and an eleventh removes the oldest for good, so the trash cannot serve as storage. Fish are sold instead. Enchant Books stay undiscardable, as they are issued.
+- **Favorite and Protected**: `/item mark:` sets or clears them. A marked item cannot be discarded, sold with the catch, consumed by an Anvil or unbound.
+
+## Lottery, Shop books, enchant removal and loot outlets
+
+- **Lottery** (migration 0087): one round at a time across all servers, following spec 4.6 exactly. The random root is fixed when the round opens, so retrying a settlement cannot draw again. Stakes leave through the ordinary Wallet-spend ledger; the prize is one ledger transaction with separate `LOTTERY_STAKES` and `LOTTERY_HOUSE_SUBSIDY` postings. The 90,000 reserve is a compile-time check, because the worst case is fixed at 88,000. PROPOSED: a round also ends as soon as the tenth ticket is sold.
+- **Shop books**: `/buy` sells Levels I-V at the canonical book appraisal, which equals the 60,000 anchor times the spec multipliers. Only enchants that a live activity uses are sold. PROPOSED: one of each enchant and level per player per week, by the same rule as other limited stock, instead of a global rotation.
+- **Enchant removal**: PROPOSED fee of 20% of the canonical book appraisal and a 50% recovery chance. Every embedded enchant is removable, one per request. A Blank Enchant Book costs 50,000 Money.
+- **Rods refuse unsupported enchants**: `/enchant` used to accept books such as Grinding on a Fishing Rod, and that Rod could then no longer cast. The accepted set now equals the composed set on every kind of gear.
+- **Alloys**: `/forge alloy` uses the registry recipes. PROPOSED: no fee and no duration, since the spec gives neither and the NPC does not buy alloys.
+- **Registry v5** (migration 0088) prices fishing junk (10-25), relics (500-5,000) and monster loot (30 common, 90 uncommon, 250 rare and above). All of them are PROPOSED. The NPC buys junk and relics; monster loot stays a crafting input the NPC does not buy, and its price only lets players trade it on the Market.
+- **Sealed loot**: `/open` draws once per unit from a fixed table per bundle or container. The tables are PROPOSED and give only existing, non-Nether items.
+- **Starter Leather repair**: PROPOSED one Leather per missing Integrity point, 100 Money and one minute.
+- **Expired Market listings** return to the seller by themselves on the maintenance tick, without a fee.
