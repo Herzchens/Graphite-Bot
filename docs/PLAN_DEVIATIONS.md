@@ -4078,3 +4078,7 @@ Rewards that did not fit are now moved into the Item Bag or Catch Bag whenever t
 ## End-to-end tests against a local Discord
 
 `apps/graphite-bot/tests/discord_e2e.rs` runs the real bot binary against an in-process HTTP and gateway stand-in and a database of its own. It needs the `e2e` feature, which is off in normal builds; the variable that redirects the bot does nothing without it, and with it the bot refuses any gateway that is not on 127.0.0.1. The stand-in models only the parts of Discord the bot uses, so it does not replace a smoke test on real Discord.
+
+## Nether portal and bait shop
+
+Migrations 0082 and 0083. `/forge portal` consumes 10 Obsidian and unlocks every Nether depth for the account, once and permanently (spec §28). The five baits are sold in the Normal Shop at the §77.13 prices through content registry v4; the NPC does not buy them back, which the spec does not say either way. `/bait` is a proposed command: the spec defines the rules of active bait but no command for choosing it. The Starter Rod now takes bait through the composed cast route, because §19 gives a basic Rod three bait slots; it still never wears, never breaks and only fishes the Starter Pool.

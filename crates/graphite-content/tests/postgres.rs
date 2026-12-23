@@ -14,14 +14,22 @@ async fn frozen_price_registry_matches_authoritative_lattice() {
     let registry = ContentRegistryService::new(store.clone());
 
     let policy = registry.active_policy().await.unwrap();
-    assert_eq!(policy.version, 3);
+    assert_eq!(policy.version, 4);
 
     let prices = registry.all_prices().await.unwrap();
-    assert_eq!(prices.len(), 57);
+    assert_eq!(prices.len(), 62);
 
     let shop = registry.shop_catalog().await.unwrap();
-    assert_eq!(shop.len(), 33);
+    assert_eq!(shop.len(), 38);
     assert!(shop.iter().all(|entry| entry.normal_shop_allowed));
+
+    let bait = registry
+        .price("fishing.bait.treasure")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(bait.shop_sell_price, Some(100));
+    assert_eq!(bait.npc_buy_price, None);
 
     let tin = registry.price("resource.ingot.tin").await.unwrap().unwrap();
     assert_eq!(tin.appraisal_mode, AppraisalMode::Fixed);

@@ -18,6 +18,7 @@ pub use automation_trip::{
     MinerCollectReceiptV1, MinerTripReceiptV1, commit_automation_start_v1, commit_miner_collect_v1,
     issue_miner_challenge,
 };
+mod bait_selection;
 mod bomb_party;
 mod clan;
 mod clan_policy;
@@ -128,6 +129,7 @@ mod mining_pressure_state;
 mod mining_special_proc;
 mod modifier_registry;
 mod mosaic;
+mod nether_portal;
 mod npc_sale;
 mod ordinary_forge;
 mod pay;
@@ -191,6 +193,10 @@ pub use automation::{
     AutomationQuote, AutomationReceiptV1, AutomationToolReceiptV1, AutomationTrack, Machine,
     MachineView, commit_automation_fuel_request_v1, commit_automation_purchase_v1,
     commit_automation_tool_request_v1, load_machine, quote_purchase,
+};
+pub use bait_selection::{
+    ALL_FISHING_BAITS, BaitSelectionError, BaitSelectionReceiptV1, BaitStatus, bait_status_v1,
+    commit_bait_selection_request_v1, detached_baits_v1,
 };
 pub use bomb_party::{
     BombError, BombEvent, bomb_party_channel_active, bomb_party_create_v1, bomb_party_join_v1,
@@ -747,6 +753,10 @@ pub use modifier_registry::{
 pub use mosaic::{
     MOSAIC_DRAW_SCALE_PPM, MOSAIC_MAX_LEVEL, MOSAIC_MAX_REFUND_PPM, MOSAIC_REFUND_PPM_PER_LEVEL,
     MosaicPolicyError, MosaicRefundPolicy, mosaic_refund_policy, resolve_mosaic_refund_units,
+};
+pub use nether_portal::{
+    NETHER_PORTAL_OBSIDIAN, NetherPortalError, NetherPortalReceiptV1,
+    commit_nether_portal_request_v1,
 };
 pub use npc_sale::{
     NPC_SALE_OPERATION_KIND, NPC_SALE_OPERATION_POLICY_VERSION, NpcSaleError, NpcSaleReceiptV1,

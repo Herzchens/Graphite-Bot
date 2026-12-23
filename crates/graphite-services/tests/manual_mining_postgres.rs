@@ -105,6 +105,64 @@ async fn surface_expedition_commits_replays_and_enforces_cooldown() {
 }
 
 #[tokio::test]
+async fn ten_obsidian_open_the_nether_once_and_for_good() {
+    use graphite_services::{NetherPortalError, commit_nether_portal_request_v1};
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (discord, player) = register(&store).await;
+    let hold = async |quantity: i64| {
+        sqlx::query(
+            "INSERT INTO item_stacks (player_id, definition_key, definition_version, location, \
+             quantity) VALUES ($1, 'resource.obsidian', 1, 'ITEM_BAG', $2) \
+             ON CONFLICT (player_id, definition_key, definition_version, location) \
+             DO UPDATE SET quantity = EXCLUDED.quantity",
+        )
+        .bind(player)
+        .bind(quantity)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    };
+    let portal = async |key: &str| {
+        commit_nether_portal_request_v1(store.pool().begin().await.unwrap(), discord, key).await
+    };
+    let mine = async || {
+        let key = format!("test:manual-mining:{}", Uuid::now_v7());
+        let tx = store.pool().begin().await.unwrap();
+        commit_manual_mining_request_v1(tx, discord, &key, MiningDepth::NetherFringe).await
+    };
+    let key = format!("test:portal:{}", Uuid::now_v7());
+    hold(9).await;
+    assert!(matches!(
+        portal(&key).await,
+        Err(NetherPortalError::Obsidian(_))
+    ));
+    assert!(matches!(mine().await, Err(ManualMiningError::NetherLocked)));
+    hold(12).await;
+    let receipt = portal(&key).await.unwrap();
+    assert_eq!(portal(&key).await.unwrap(), receipt, "a retry pays once");
+    assert!(matches!(
+        portal(&format!("test:portal:{}", Uuid::now_v7())).await,
+        Err(NetherPortalError::AlreadyUnlocked)
+    ));
+    let left: i64 = sqlx::query_scalar(
+        "SELECT quantity FROM item_stacks WHERE player_id = $1 \
+            AND definition_key = 'resource.obsidian'",
+    )
+    .bind(player)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(left, 2);
+    // A new account cannot pay the expedition yet, but the Nether is no longer the reason.
+    assert!(matches!(
+        mine().await,
+        Err(ManualMiningError::InsufficientOperatingCost { .. })
+    ));
+}
+
+#[tokio::test]
 async fn nether_depths_stay_locked_and_unfunded_players_are_rejected_without_mutation() {
     let Some(store) = test_store().await else {
         return;

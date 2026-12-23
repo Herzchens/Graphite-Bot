@@ -21,7 +21,7 @@ pub const FISHING_BAIT_ITEM_DEFINITION_VERSION: i32 = 1;
 
 const SELECTION_MUTATION_KEY: &str = "fishing:bait:selection";
 const SELECTION_EVENT_KIND: &str = "FISHING_BAIT_SELECTION_REPLACED";
-const CAST_SETTLEMENT_MUTATION_KEY: &str = "fishing:bait:cast";
+pub(crate) const CAST_SETTLEMENT_MUTATION_KEY: &str = "fishing:bait:cast";
 const CAST_SETTLEMENT_EVENT_KIND: &str = "FISHING_BAIT_CAST_SETTLED";
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

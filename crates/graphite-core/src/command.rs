@@ -16,6 +16,7 @@ pub enum CommandId {
     Item,
     Unbind,
     Fish,
+    Bait,
     Mine,
     Pay,
     Sell,
@@ -107,6 +108,8 @@ impl CommandId {
             Some(Self::Unbind)
         } else if token.eq_ignore_ascii_case("fish") || token.eq_ignore_ascii_case("f") {
             Some(Self::Fish)
+        } else if token.eq_ignore_ascii_case("bait") {
+            Some(Self::Bait)
         } else if token.eq_ignore_ascii_case("mine") || token.eq_ignore_ascii_case("m") {
             Some(Self::Mine)
         } else if token.eq_ignore_ascii_case("pay") {
