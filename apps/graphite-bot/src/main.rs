@@ -875,7 +875,7 @@ impl App {
         }
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /storage, /discard, /trash, /open, /lottery, /chatxp, /fish, /bait, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher, /clan, /minigame (`g mg`), /forge, /repair, /smelt, /upgrade, /bind, /rebirth, /enchant, /combine, /slot, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; unfinished gameplay systems remain unavailable.",
+                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /storage, /discard, /trash, /open, /lottery, /settings, /chatxp, /fish, /bait, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher, /clan, /minigame (`g mg`), /forge, /repair, /smelt, /upgrade, /bind, /rebirth, /enchant, /combine, /slot, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; unfinished gameplay systems remain unavailable.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -955,6 +955,10 @@ impl App {
                     request.payload,
                 )
                 .await
+            }
+            CommandId::Settings => {
+                self.settings_reply(request.discord_user_id, request.payload)
+                    .await
             }
             CommandId::Lottery => {
                 self.lottery_reply(
@@ -1826,6 +1830,53 @@ impl App {
         )
         .await;
         conversion_reply("Opened", "open that", result)
+    }
+
+    async fn settings_reply(&self, discord_user_id: u64, payload: CommandPayload) -> Reply {
+        use graphite_services::{PlayerSettingsError, TotemPolicy};
+        const USAGE: &str =
+            "Usage: `/settings timezone:<Area/City>` or `/settings totem:<escape|continue>`.";
+        let CommandPayload::Words(args) = payload else {
+            return Reply::private(USAGE);
+        };
+        let pool = self.store.pool();
+        let words: Vec<&str> = args.split_whitespace().collect();
+        let result = match words.as_slice() {
+            [] => graphite_services::player_settings_v1(pool, discord_user_id)
+                .await
+                .map(|settings| {
+                    let half = if settings.is_day { "day" } else { "night" };
+                    let totem = match settings.totem_policy {
+                        TotemPolicy::Escape => "leave the mine without the trip's loot",
+                        TotemPolicy::Continue => "fight on",
+                    };
+                    format!(
+                        "Timezone: {} (it is {half} for Day Walker and Night Walker).\nAfter a Totem saves you: {totem}.\n{USAGE}",
+                        settings.timezone
+                    )
+                }),
+            ["totem", policy] => {
+                let policy = match policy.to_ascii_lowercase().as_str() {
+                    "escape" => TotemPolicy::Escape,
+                    "continue" => TotemPolicy::Continue,
+                    _ => return Reply::private(USAGE),
+                };
+                graphite_services::set_totem_policy_v1(pool, discord_user_id, policy)
+                    .await
+                    .map(|()| "Saved.".to_owned())
+            }
+            ["timezone", name] => graphite_services::set_timezone_v1(pool, discord_user_id, name)
+                .await
+                .map(|name| format!("Your timezone is {name}.")),
+            _ => return Reply::private(USAGE),
+        };
+        match result {
+            Ok(text) => Reply::private(text),
+            Err(PlayerSettingsError::Database(error)) => {
+                internal_error("read your settings", error)
+            }
+            Err(error) => Reply::private(format!("Settings: {error}.")),
+        }
     }
 
     async fn lottery_reply(
@@ -3441,6 +3492,19 @@ fn render_mine_receipt(receipt: &ManualMiningReceiptV1) -> String {
         .expect("writing to a String cannot fail");
         return text;
     }
+    let next = f64::from(receipt.cooldown_millis) / 1000.0;
+    if receipt.outcome == ManualMiningOutcome::Escaped {
+        return format!(
+            "A Totem saved you in the mine ({fights}) and you left at once: {} Totem(s) used, the trip's loot is lost and your armor has 1 Integrity left. Operating cost {} Money. Next mine in {next:.1}s.",
+            receipt.survival.totems, receipt.operating_cost
+        );
+    }
+    if receipt.outcome == ManualMiningOutcome::GuardianSaved {
+        return format!(
+            "Guardian brought you home from the mine ({fights}). Your bags and gear are safe, but the trip's loot is lost, all equipped gear is Broken, {} Mining EXP is gone and Guardian lost one level. Operating cost {} Money. Next mine in {next:.1}s.",
+            receipt.activity_xp_lost, receipt.operating_cost
+        );
+    }
     let drops = receipt
         .drops
         .iter()
@@ -3459,6 +3523,52 @@ fn render_mine_receipt(receipt: &ManualMiningReceiptV1) -> String {
     if !fights.is_empty() {
         write!(text, " Fought {fights}; +{} Money.", receipt.kill_money)
             .expect("writing to a String cannot fail");
+    }
+    if receipt.trench_blocks > 0 {
+        write!(
+            text,
+            " Trench opened {} more blocks.",
+            receipt.trench_blocks
+        )
+        .expect("writing to a String cannot fail");
+    }
+    if let Some(blocks) = receipt.nuke_blast {
+        write!(
+            text,
+            " Your Nuke blew up {blocks} blocks and broke the Pickaxe."
+        )
+        .expect("writing to a String cannot fail");
+    }
+    if receipt.collapsed_to.is_some() {
+        text.push_str(" The cave collapsed and dropped you one depth deeper.");
+    }
+    let survival = receipt.survival;
+    for (used, note) in [
+        (
+            survival.nine_life,
+            " Nine Life saved you and lost one level.",
+        ),
+        (survival.phoenix, " Phoenix saved you and is used up."),
+    ] {
+        if used {
+            text.push_str(note);
+        }
+    }
+    if survival.totems > 0 {
+        write!(
+            text,
+            " You used {} Totem(s) to stay alive.",
+            survival.totems
+        )
+        .expect("writing to a String cannot fail");
+    }
+    if receipt.mending_xp > 0 {
+        write!(
+            text,
+            " Mending spent {} of the Mining EXP on your gear.",
+            receipt.mending_xp
+        )
+        .expect("writing to a String cannot fail");
     }
     if receipt.operating_cost > 0 {
         write!(text, " Operating cost {} Money.", receipt.operating_cost)
@@ -7549,6 +7659,18 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
         CommandId::Trash => CommandPayload::Words(option_words(options, &["restore"])),
         CommandId::Open => CommandPayload::Words(option_words(options, &["item", "quantity"])),
         CommandId::Lottery => CommandPayload::Words(option_words(options, &["tickets"])),
+        CommandId::Settings => CommandPayload::Words(
+            options
+                .iter()
+                .filter_map(|option| match &option.value {
+                    CommandDataOptionValue::String(value) => {
+                        Some(format!("{} {value}", option.name))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join(" "),
+        ),
         CommandId::Equip | CommandId::Unequip | CommandId::Unbind => {
             let item_id = options.iter().find_map(|option| {
                 if option.name == "item_id"
@@ -7851,7 +7973,8 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
         | CommandId::Discard
         | CommandId::Trash
         | CommandId::Open
-        | CommandId::Lottery => CommandPayload::Words(args.to_owned()),
+        | CommandId::Lottery
+        | CommandId::Settings => CommandPayload::Words(args.to_owned()),
         CommandId::Equip | CommandId::Unequip | CommandId::Unbind => {
             CommandPayload::ItemId(parse_single_uuid(args))
         }
@@ -8049,6 +8172,22 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                 )
                 .min_int_value(1)
                 .max_int_value(2),
+            ),
+        CreateCommand::new("settings")
+            .description("Show or change your gameplay settings")
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::String,
+                "timezone",
+                "Your timezone, such as Asia/Bangkok",
+            ))
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "totem",
+                    "What to do after a Totem saves you",
+                )
+                .add_string_choice("Leave the mine", "escape")
+                .add_string_choice("Fight on", "continue"),
             ),
         CreateCommand::new("storage")
             .description("Show or buy Wallet, Item Bag and Catch Bag capacity")

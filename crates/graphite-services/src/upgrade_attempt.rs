@@ -2,8 +2,8 @@
 //!
 //! One confirmed attempt consumes Money, Activity EXP and reinforcement material whether it succeeds
 //! or not, draws success and then downgrade from the operation RNG root, and never destroys the item.
-//! Protection Orb has no acquisition source and enchanted gear is not accepted, so neither Orbs,
-//! Sparkling nor Stabilize are composed.
+//! Protection Orb has no acquisition source and `/enchant` refuses Sparkling and Stabilize, so none
+//! of them is composed.
 
 use blake3::Hasher;
 use graphite_economy::{
@@ -59,9 +59,7 @@ pub enum UpgradeAttemptError {
         units: u64,
         material: &'static str,
     },
-    #[error(
-        "only an ordinary Sword or Pickaxe with supported enchants in the Tool Locker can be upgraded"
-    )]
+    #[error("only an ordinary Sword or Pickaxe in the Tool Locker can be upgraded")]
     ItemUnavailable,
     #[error("you need {needed} Money in your Wallet")]
     InsufficientMoney { needed: i64 },
@@ -175,9 +173,6 @@ async fn attempt(
         "SELECT 1 FROM item_instances i \
           WHERE i.id = $1 AND i.owner_player_id = $2 AND i.location = 'TOOL_LOCKER' \
             AND NOT i.is_starter \
-            AND NOT EXISTS (SELECT 1 FROM item_instance_embedded_enchants e \
-                             WHERE e.item_instance_id = i.id \
-                               AND e.enchant_key NOT IN ('SHARPNESS', 'EFFICIENCY', 'FORTUNE', 'SMELT', 'UNBREAKING')) \
           FOR UPDATE OF i",
     )
     .bind(item_id)

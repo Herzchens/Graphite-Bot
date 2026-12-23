@@ -11,11 +11,13 @@ use blake3::Hasher;
 use graphite_core::{DomainRng, OperationId, RngError, RootSeed};
 use graphite_economy::{LockedWalletSpendContext, WalletSpendError, lock_new_wallet_spend_context};
 use graphite_items::{
-    StackDeliveryMutationError, StackDeliveryMutationRequest, apply_stack_delivery_mutation,
+    StackConsumptionMutationError, StackConsumptionMutationRequest, StackDeliveryMutationError,
+    StackDeliveryMutationRequest, apply_stack_consumption_mutation, apply_stack_delivery_mutation,
 };
 use graphite_progression::{
     AccountXpSettlementError, AccountXpSettlementRequest, ActivityXpError, ActivityXpMutationKind,
-    ActivityXpMutationRequest, apply_account_xp_settlement,
+    ActivityXpMutationRequest, ProgressionMathError, activity_progress,
+    activity_total_xp_for_level, activity_xp_to_next, apply_account_xp_settlement,
     apply_account_xp_settlement_with_deferred_ledger, apply_activity_xp_mutation,
     lock_account_xp_settlement_context, lock_activity_xp_settlement_context,
 };
@@ -25,18 +27,25 @@ use sqlx::{Postgres, Row, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::enchant_book::enchant_is_composed;
 use crate::manual_mining_combat::SOULBIND_RUNE_KEY;
+use crate::player_settings::{TotemPolicy, player_settings};
 use crate::{ActionSpeedBonus, CanonicalEnchant};
 use crate::{
-    ArmorPieceState, EquipmentTier, ExpeditionCombatError, KillRewardTotals, KitInput,
-    MAX_LIVE_UPGRADE_LEVEL, ManualActionCooldownError, ManualActionKind, ManualMiningEncounterV1,
-    ManualMiningOutcome, MiningCapabilityError, MiningDeathError, MiningDepth, MiningGeologyError,
-    MiningPressureStateError, apply_mining_disturbance, enforce_and_arm_manual_action_cooldown,
+    ArmorEffects, ArmorPieceState, EncounterBias, EquipmentTier, ExpeditionCombatError,
+    KillRewardTotals, KitInput, MAX_LIVE_UPGRADE_LEVEL, MENDING_MANUAL_AEXP_PER_DURABILITY,
+    MINING_SPECIAL_PROC_PROBABILITY_SCALE_PPM, ManualActionCooldownError, ManualActionKind,
+    ManualMiningEncounterV1, ManualMiningOutcome, MiningCapabilityError, MiningDeathError,
+    MiningDepth, MiningGeologyError, MiningPressurePolicyError, MiningPressureStateError,
+    MiningSpecialProcPolicyError, NUKE_MAX_BLAST_PHYSICAL_BLOCKS, SurvivalKit, SurvivalUse,
+    SwordEffects, apply_mining_disturbance, enforce_and_arm_manual_action_cooldown,
+    fortune_extra_material_pressure_contribution, guardian_activity_level_loss,
     lock_recovered_mining_pressure, manual_mine_fish_cooldown_policy, manual_mining_base_aexp,
-    mining_operating_cost_policy, mining_pickaxe_allows_resource,
-    mining_pressure_weighted_natural_rows, physical_block_pressure_contribution,
-    run_expedition_combat, settle_kill_rewards, settle_true_death_inventory, true_death_aexp_loss,
-    true_death_wallet_burn, upgrade_appraisal_factors,
+    mining_nuke_proc_policy, mining_operating_cost_policy, mining_pickaxe_allows_resource,
+    mining_pressure_weighted_natural_rows, mining_trench_proc_policy,
+    physical_block_pressure_contribution, run_expedition_combat, settle_kill_rewards,
+    settle_true_death_inventory, true_death_aexp_loss, true_death_wallet_burn,
+    upgrade_appraisal_factors,
 };
 
 pub const MANUAL_MINING_OPERATION_KIND: &str = "MANUAL_MINING";
@@ -44,6 +53,9 @@ pub const MANUAL_MINING_OPERATION_POLICY_VERSION: i32 = 1;
 pub const MANUAL_MINING_ACCOUNT_XP_REWARD: i64 = 2;
 const STARTER_PICKAXE_KEY: &str = "equipment.pickaxe.wood.starter";
 const STACK_DEFINITION_VERSION: i32 = 1;
+/// The random stream that decides whether a Nuke goes off.
+pub const MANUAL_MINING_NUKE_DOMAIN: &str = "mining.manual.v1.nuke";
+pub const TOTEM_KEY: &str = "utility.totem";
 const TERMINAL_MUTATION_KEY: &str = "manual_mining:terminal";
 const TERMINAL_EVENT_KIND: &str = "MANUAL_MINING_EXPEDITION_COMMITTED";
 const TERMINAL_OUTBOX_TOPIC: &str = "manual_mining.expedition.committed";
@@ -90,6 +102,19 @@ pub struct ManualMiningReceiptV1 {
     pub destroyed_item_stacks: u32,
     #[serde(default)]
     pub destroyed_catch_lots: u32,
+    #[serde(default)]
+    pub survival: SurvivalUse,
+    /// Activity EXP that Mending turned into durability.
+    #[serde(default)]
+    pub mending_xp: i64,
+    #[serde(default)]
+    pub trench_blocks: u32,
+    /// Blocks a Nuke blew up; the Pickaxe is Broken afterwards.
+    #[serde(default)]
+    pub nuke_blast: Option<u32>,
+    /// The deeper depth a cave collapse moved the trip to.
+    #[serde(default)]
+    pub collapsed_to: Option<u8>,
 }
 
 #[derive(Debug, Error)]
@@ -106,6 +131,8 @@ pub enum ManualMiningError {
     UnsupportedSword,
     #[error("enchanted or +N armor is not supported by Mining yet")]
     UnsupportedArmor,
+    #[error("Guardian, Nine Life and Phoenix cannot be worn together; take one of them off")]
+    ConflictingSurvival,
     #[error("this Pickaxe (Gold, enchanted or +N) is not supported by Mining yet")]
     UnsupportedPickaxe,
     #[error("manual mining requires an equipped {0}")]
@@ -146,6 +173,14 @@ pub enum ManualMiningError {
     InsufficientOperatingCost { available: i64, required: i64 },
     #[error(transparent)]
     Stack(#[from] StackDeliveryMutationError),
+    #[error(transparent)]
+    Totem(#[from] StackConsumptionMutationError),
+    #[error(transparent)]
+    Level(#[from] ProgressionMathError),
+    #[error(transparent)]
+    SpecialProc(#[from] MiningSpecialProcPolicyError),
+    #[error(transparent)]
+    PressurePolicy(#[from] MiningPressurePolicyError),
     #[error(transparent)]
     AccountXp(#[from] AccountXpSettlementError),
     #[error(transparent)]
@@ -249,6 +284,15 @@ pub async fn commit_manual_mining_request_v1(
         // Gold Pickaxe: +10% mining action speed.
         speed.push(ActionSpeedBonus::new(1, 10).map_err(|_| ManualMiningError::ActionSpeed)?);
     }
+    let settings = player_settings(&mut tx, player_id).await?;
+    let walker = kit.walker_level(settings.is_day);
+    if walker > 0 {
+        // Day Walker X / Night Walker X: +5% mining speed during that half of the local day.
+        speed.push(
+            ActionSpeedBonus::new(u64::from(walker), 200)
+                .map_err(|_| ManualMiningError::ActionSpeed)?,
+        );
+    }
     if kit.efficiency > 0 {
         // Efficiency X: +15% mining action-speed rating.
         speed.push(
@@ -286,6 +330,16 @@ pub async fn commit_manual_mining_request_v1(
                 .sample_uniform_below(span)?,
     )
     .map_err(|_| ManualMiningError::EquipmentIntegrityMismatch)?;
+    // Day Walker X / Night Walker X: +10% rolls; the fraction becomes one more roll by chance.
+    let roll_count = if walker > 0 {
+        let extra = u64::from(roll_count) * u64::from(walker);
+        let chance = DomainRng::derive(root, operation, "mining.manual.v1.walker")
+            .sample_uniform_below(100)?;
+        u8::try_from(u64::from(roll_count) + extra / 100 + u64::from(chance < extra % 100))
+            .map_err(|_| ManualMiningError::EquipmentIntegrityMismatch)?
+    } else {
+        roll_count
+    };
 
     let rows: Vec<_> = mining_pressure_weighted_natural_rows(depth, pressure)?
         .into_iter()
@@ -300,51 +354,73 @@ pub async fn commit_manual_mining_request_v1(
     if rows.is_empty() {
         return Err(ManualMiningError::NoEligibleResource);
     }
-    // Gold Pickaxe: +20% relative rare-find weight (PROPOSED: gems and Ancient Debris).
+    // Gold Pickaxe: +20% relative rare-find weight; Treasure X: +60%. They add up (PROPOSED: gems and
+    // Ancient Debris are the special pool).
+    let rare_percent = 100 + 20 * u64::from(gold_pickaxe) + 6 * u64::from(kit.treasure);
     let weights: Vec<u64> = rows
         .iter()
         .map(|row| {
-            if !gold_pickaxe {
-                return row.weight;
-            }
             let rare = row.content_key.starts_with("resource.gem.")
                 || row.content_key == "resource.ancient_debris";
-            row.weight.saturating_mul(if rare { 6 } else { 5 })
+            row.weight
+                .saturating_mul(if rare { rare_percent } else { 100 })
         })
         .collect();
+    // Extra blocks draw from the same table but never trigger Trench or Nuke themselves, and give
+    // no Activity EXP (PROPOSED).
+    let trench_blocks = kit.trench_blocks(root, operation, roll_count)?;
+    // PROPOSED: Surface stays the guaranteed safe tutorial area, so a Nuke never goes off there.
+    let nuke_blast = if combat_enabled {
+        kit.nuke_blast(root, operation)?
+    } else {
+        None
+    };
+    let blocks = u32::from(roll_count) + trench_blocks + nuke_blast.unwrap_or(0);
     let mut totals: std::collections::BTreeMap<&'static str, i64> =
         std::collections::BTreeMap::new();
-    for roll in 0..roll_count {
+    for roll in 0..blocks {
         let domain = format!("mining.manual.v1.roll.{roll}.resource");
         let index = DomainRng::derive(root, operation, &domain).sample_weighted(&weights)?;
         *totals.entry(rows[index].content_key).or_insert(0) += 1;
     }
 
     apply_fortune(&mut totals, kit.fortune, root, operation)?;
+    let fortune_units = totals.values().sum::<i64>() - i64::from(blocks);
 
     let after = apply_mining_disturbance(
         &mut tx,
         player_id,
         depth,
-        physical_block_pressure_contribution(u64::from(roll_count)),
+        physical_block_pressure_contribution(u64::from(blocks)).checked_add(
+            fortune_extra_material_pressure_contribution(fortune_units.unsigned_abs()),
+        )?,
     )
     .await?;
 
     let combat = if combat_enabled {
+        let totems = lock_totems(&mut tx, player_id).await?;
+        let escape = settings.totem_policy == TotemPolicy::Escape;
         Some(run_expedition_combat(
             root,
             operation_id,
             depth,
-            kit.combat_input(),
+            kit.combat_input(totems, escape, nuke_blast),
         )?)
     } else {
         None
     };
-    let died = combat
+    // After a cave collapse the fights and their rewards belong to the deeper depth.
+    let combat_depth = combat.as_ref().map_or(depth, |combat| combat.depth);
+    let outcome = combat
         .as_ref()
-        .is_some_and(|combat| combat.outcome == ManualMiningOutcome::TrueDeath);
-    let rewards = match (&combat, died) {
-        (Some(combat), false) => settle_kill_rewards(root, operation_id, depth, &combat.kills)?,
+        .map_or(ManualMiningOutcome::Settled, |combat| combat.outcome);
+    let died = outcome == ManualMiningOutcome::TrueDeath;
+    // Only a normal return keeps the trip's ore, EXP and monster rewards.
+    let returned = outcome == ManualMiningOutcome::Settled;
+    let rewards = match (&combat, returned) {
+        (Some(combat), true) => {
+            settle_kill_rewards(root, operation_id, combat_depth, kit.looting, &combat.kills)?
+        }
         _ => KillRewardTotals::default(),
     };
 
@@ -360,9 +436,36 @@ pub async fn commit_manual_mining_request_v1(
     if let Some(combat) = &combat {
         kit.persist_armor(&mut tx, player_id, &combat.armor_after)
             .await?;
+        if combat.survival.totems > 0 {
+            apply_stack_consumption_mutation(
+                &mut tx,
+                &StackConsumptionMutationRequest {
+                    operation_id,
+                    player_id,
+                    mutation_key: "mining:totem".to_owned(),
+                    definition_key: TOTEM_KEY.to_owned(),
+                    definition_version: STACK_DEFINITION_VERSION,
+                    quantity: i64::from(combat.survival.totems),
+                    source: "MANUAL_MINING_TOTEM".to_owned(),
+                    provenance: json!({"activity": "MINING", "depth": depth.index()}),
+                },
+            )
+            .await?;
+        }
+        if nuke_blast.is_some() {
+            kit.destroy_pickaxe(&mut tx).await?;
+        }
+        kit.persist_survival(&mut tx, combat.survival).await?;
+        if returned {
+            kit.soul_grind(&mut tx, combat.kills.len(), root, operation)
+                .await?;
+        }
+        if outcome == ManualMiningOutcome::GuardianSaved {
+            break_equipped_gear(&mut tx, player_id).await?;
+        }
     }
 
-    let mut drops: Vec<ManualMiningDropV1> = if died {
+    let mut drops: Vec<ManualMiningDropV1> = if !returned {
         Vec::new()
     } else {
         totals
@@ -421,10 +524,11 @@ pub async fn commit_manual_mining_request_v1(
         .await?;
     }
 
+    let mut mending_xp = 0;
     let mut wallet_burn = 0;
     let mut level_money = 0;
     let (mut activity_xp_lost, mut destroyed_item_stacks, mut destroyed_catch_lots) = (0, 0, 0);
-    let base_activity_xp = if died {
+    let base_activity_xp = if !returned {
         0
     } else {
         manual_mining_base_aexp(depth, u64::from(roll_count))
@@ -452,7 +556,24 @@ pub async fn commit_manual_mining_request_v1(
         let loss = settle_true_death_inventory(&mut tx, operation_id, player_id, root).await?;
         destroyed_item_stacks = u32::try_from(loss.destroyed_stacks.len()).unwrap_or(u32::MAX);
         destroyed_catch_lots = loss.destroyed_catch_lots;
-    } else {
+    } else if outcome == ManualMiningOutcome::GuardianSaved {
+        activity_xp_lost = guardian_aexp_loss(activity_context.activity_xp_points)?;
+        if activity_xp_lost > 0 {
+            apply_activity_xp_mutation(
+                &mut tx,
+                &ActivityXpMutationRequest {
+                    operation_id,
+                    player_id,
+                    mutation_key: "mining:guardian:aexp".to_owned(),
+                    kind: ActivityXpMutationKind::Loss,
+                    amount: activity_xp_lost,
+                    source: "MANUAL_MINING_GUARDIAN".to_owned(),
+                    provenance: provenance.clone(),
+                },
+            )
+            .await?;
+        }
+    } else if returned {
         let request = AccountXpSettlementRequest {
             operation_id,
             player_id,
@@ -469,6 +590,10 @@ pub async fn commit_manual_mining_request_v1(
             apply_account_xp_settlement(&mut tx, &request).await?;
         }
         let aexp_event = crate::events::activity_xp_gain_bonus(&mut tx, player_id).await?;
+        let earned = crate::apply_modifier_bonus(
+            base_activity_xp + rewards.activity_xp,
+            aexp_event.applied_bp,
+        )?;
         apply_activity_xp_mutation(
             &mut tx,
             &ActivityXpMutationRequest {
@@ -476,15 +601,28 @@ pub async fn commit_manual_mining_request_v1(
                 player_id,
                 mutation_key: AEXP_MUTATION_KEY.to_owned(),
                 kind: ActivityXpMutationKind::Grant,
-                amount: crate::apply_modifier_bonus(
-                    base_activity_xp + rewards.activity_xp,
-                    aexp_event.applied_bp,
-                )?,
+                amount: earned,
                 source: "MANUAL_MINING".to_owned(),
                 provenance: provenance.clone(),
             },
         )
         .await?;
+        mending_xp = kit.mend(&mut tx, earned).await?;
+        if mending_xp > 0 {
+            apply_activity_xp_mutation(
+                &mut tx,
+                &ActivityXpMutationRequest {
+                    operation_id,
+                    player_id,
+                    mutation_key: "mining:mending:aexp".to_owned(),
+                    kind: ActivityXpMutationKind::Spend,
+                    amount: mending_xp,
+                    source: "MANUAL_MINING_MENDING".to_owned(),
+                    provenance: provenance.clone(),
+                },
+            )
+            .await?;
+        }
     }
     if combat_enabled {
         settle_wallet_leg(
@@ -508,9 +646,15 @@ pub async fn commit_manual_mining_request_v1(
         drops,
         base_activity_xp,
         cooldown_millis: cooldown.cooldown_millis,
-        outcome: combat
+        outcome,
+        survival: combat
             .as_ref()
-            .map_or(ManualMiningOutcome::Settled, |combat| combat.outcome),
+            .map(|combat| combat.survival)
+            .unwrap_or_default(),
+        mending_xp,
+        trench_blocks,
+        nuke_blast,
+        collapsed_to: (combat_depth != depth).then(|| combat_depth.index()),
         operating_cost,
         encounters: combat.map(|combat| combat.encounters).unwrap_or_default(),
         kill_money: rewards.money,
@@ -632,50 +776,81 @@ fn upgraded_roll(base: u8, level: u64) -> Result<u8, ManualMiningError> {
         .map_err(|_| ManualMiningError::EquipmentIntegrityMismatch)
 }
 
-/// `(Protection, Unbreaking)` levels, or `None` when the piece carries an uncomposed enchant.
-fn armor_enchants(enchants: Option<&serde_json::Value>) -> Option<(u8, u8)> {
-    let mut levels = (0, 0);
-    let Some(enchants) = enchants else {
-        return Some(levels);
-    };
-    for (key, level) in enchants.as_object()? {
-        let level = u8::try_from(level.as_u64()?).ok()?;
-        match CanonicalEnchant::from_persisted_key(key)? {
-            CanonicalEnchant::Protection => levels.0 = level,
-            CanonicalEnchant::Unbreaking => levels.1 = level,
-            _ => return None,
-        }
+/// The enchants of one item, or `None` when Mining does not compose one of them.
+#[derive(Clone, Debug, Default)]
+struct EnchantLevels(Vec<(CanonicalEnchant, u8)>);
+
+impl EnchantLevels {
+    fn read(category: &str, enchants: Option<&serde_json::Value>) -> Option<Self> {
+        let Some(enchants) = enchants else {
+            return Some(Self::default());
+        };
+        enchants
+            .as_object()?
+            .iter()
+            .map(|(key, level)| {
+                let enchant = CanonicalEnchant::from_persisted_key(key)
+                    .filter(|enchant| enchant_is_composed(category, *enchant))?;
+                let level = u8::try_from(level.as_u64()?)
+                    .ok()
+                    .filter(|level| *level <= 10)?;
+                Some((enchant, level))
+            })
+            .collect::<Option<_>>()
+            .map(Self)
     }
-    Some(levels)
+
+    fn get(&self, enchant: CanonicalEnchant) -> u8 {
+        self.0
+            .iter()
+            .find(|(key, _)| *key == enchant)
+            .map_or(0, |(_, level)| *level)
+    }
 }
 
-/// `(Sharpness or Efficiency, Unbreaking, Fortune, Smelt)` levels of a Sword (`primary` = Sharpness) or
-/// Pickaxe (`primary` = Efficiency), or `None` when the tool carries an uncomposed enchant.
-fn tool_enchants(
-    enchants: Option<&serde_json::Value>,
-    primary: CanonicalEnchant,
-) -> Option<(u8, u8, u8, u8)> {
-    let mut levels = (0, 0, 0, 0);
-    let Some(enchants) = enchants else {
-        return Some(levels);
-    };
-    for (key, level) in enchants.as_object()? {
-        let level = u8::try_from(level.as_u64()?)
-            .ok()
-            .filter(|level| *level <= 10)?;
-        match CanonicalEnchant::from_persisted_key(key)? {
-            CanonicalEnchant::Unbreaking => levels.1 = level,
-            CanonicalEnchant::Fortune if primary == CanonicalEnchant::Efficiency => {
-                levels.2 = level;
-            }
-            CanonicalEnchant::Smelt if primary == CanonicalEnchant::Efficiency => {
-                levels.3 = level;
-            }
-            enchant if enchant == primary => levels.0 = level,
-            _ => return None,
-        }
-    }
-    Some(levels)
+/// Activity EXP that Guardian takes: the points down to the lower level with the same share of
+/// progress inside the level.
+fn guardian_aexp_loss(points: i64) -> Result<i64, ProgressionMathError> {
+    let progress = activity_progress(points)?;
+    let level = u32::try_from(progress.level).unwrap_or(u32::MAX);
+    let target = progress.level - u64::from(guardian_activity_level_loss(level));
+    let into = i128::from(progress.points_into_level) * i128::from(activity_xp_to_next(target)?)
+        / i128::from(progress.points_for_next_level);
+    let into = i64::try_from(into).map_err(|_| ProgressionMathError::ArithmeticOverflow)?;
+    Ok(points - activity_total_xp_for_level(target)? - into)
+}
+
+/// Totems in the Item Bag, locked until the expedition commits.
+async fn lock_totems(
+    tx: &mut Transaction<'_, Postgres>,
+    player_id: Uuid,
+) -> Result<u32, sqlx::Error> {
+    let quantity: Option<i64> = sqlx::query_scalar(
+        "SELECT quantity FROM item_stacks WHERE player_id = $1 AND definition_key = $2 \
+            AND definition_version = $3 AND location = 'ITEM_BAG' FOR UPDATE",
+    )
+    .bind(player_id)
+    .bind(TOTEM_KEY)
+    .bind(STACK_DEFINITION_VERSION)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(u32::try_from(quantity.unwrap_or(0)).unwrap_or(0))
+}
+
+/// Guardian keeps every equipped item, Broken.
+async fn break_equipped_gear(
+    tx: &mut Transaction<'_, Postgres>,
+    player_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE item_instances SET current_durability = 0, is_broken = TRUE \
+          WHERE owner_player_id = $1 AND location = 'EQUIPPED' AND NOT is_unbreakable \
+            AND max_durability IS NOT NULL",
+    )
+    .bind(player_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// Fortune X: +20% expected quantity of ordinary ore, without extra wear, pressure or EXP.
@@ -774,7 +949,7 @@ fn enchanted_stat(value: u32, level: u8, step: u32, denominator: u32) -> u32 {
 
 /// Equipment facts the expedition needs, captured while the slots are locked.
 /// Ordinary tiers composed by this slice: `(tier, Pickaxe rolls, Sword damage)`. Gold side-grade
-/// effects are composed below; only the enchants read by `tool_enchants` are composed.
+/// effects are composed below; only the enchants in `enchant_is_composed` are composed.
 fn ordinary_tool_stats(tier: &str) -> Option<(EquipmentTier, (u8, u8), u32)> {
     use EquipmentTier as T;
     Some(match tier {
@@ -831,28 +1006,20 @@ pub(crate) async fn automation_pickaxe(
         .try_get::<Option<i64>, _>("upgrade_level")?
         .and_then(|level| u64::try_from(level).ok())
         .filter(|level| *level <= MAX_LIVE_UPGRADE_LEVEL);
-    // Mending is handled by the machine; the rest follows the manual rules.
-    let mut without_mending = enchants;
-    let mending = without_mending
-        .as_mut()
-        .and_then(serde_json::Value::as_object_mut)
-        .is_some_and(|map| {
-            map.remove(CanonicalEnchant::Mending.persisted_key())
-                .is_some()
-        });
     let data: serde_json::Value = row.try_get("data")?;
     let durability: Option<i64> = row.try_get("current_durability")?;
     let stats = data
         .get("tier")
         .and_then(serde_json::Value::as_str)
         .and_then(ordinary_tool_stats);
-    let (Some((efficiency, unbreaking, fortune, smelt)), Some(level), Some((tier, rolls, _))) = (
-        tool_enchants(without_mending.as_ref(), CanonicalEnchant::Efficiency),
+    let (Some(enchants), Some(level), Some((tier, rolls, _))) = (
+        EnchantLevels::read("PICKAXE", enchants.as_ref()),
         level,
         stats,
     ) else {
         return Ok(None);
     };
+    let efficiency = enchants.get(CanonicalEnchant::Efficiency);
     let Some(durability) = durability.filter(|left| *left > 0) else {
         return Ok(None);
     };
@@ -869,11 +1036,11 @@ pub(crate) async fn automation_pickaxe(
         .map(|rolls| AutomationPickaxe {
             tier,
             rolls,
-            fortune,
-            smelt,
-            unbreaking,
+            fortune: enchants.get(CanonicalEnchant::Fortune),
+            smelt: enchants.get(CanonicalEnchant::Smelt),
+            unbreaking: enchants.get(CanonicalEnchant::Unbreaking),
             durability,
-            mending,
+            mending: enchants.get(CanonicalEnchant::Mending) > 0,
         }))
 }
 
@@ -891,8 +1058,23 @@ struct ExpeditionKit {
     smelt: u8,
     pickaxe_unbreaking: u8,
     sword_unbreaking: u8,
-    protection_levels: u32,
-    armor: [Option<(Uuid, ArmorPieceState)>; 4],
+    treasure: u8,
+    trench: u8,
+    nuke: u8,
+    pickaxe_durability: u32,
+    looting: u8,
+    sword: SwordEffects,
+    armor: [Option<ArmorPiece>; 4],
+    /// Items with Mending I, in the order they are mended (PROPOSED: tools first).
+    mending: Vec<Uuid>,
+}
+
+#[derive(Clone, Debug)]
+struct ArmorPiece {
+    id: Uuid,
+    state: ArmorPieceState,
+    /// Empty for a Broken piece, which gives nothing (§24).
+    enchants: EnchantLevels,
 }
 
 impl ExpeditionKit {
@@ -935,14 +1117,234 @@ impl ExpeditionKit {
         Ok(())
     }
 
-    fn combat_input(&self) -> KitInput {
+    fn armor_sum(&self, enchant: CanonicalEnchant) -> u8 {
+        self.armor
+            .iter()
+            .flatten()
+            .map(|piece| piece.enchants.get(enchant))
+            .sum()
+    }
+
+    fn armor_best(&self, enchant: CanonicalEnchant) -> u8 {
+        self.armor
+            .iter()
+            .flatten()
+            .map(|piece| piece.enchants.get(enchant))
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn walker_level(&self, is_day: bool) -> u8 {
+        self.armor_best(if is_day {
+            CanonicalEnchant::DayWalker
+        } else {
+            CanonicalEnchant::NightWalker
+        })
+    }
+
+    /// Trench: each natural roll may add eight blocks, at most once per trip.
+    fn trench_blocks(
+        &self,
+        root: RootSeed,
+        operation: OperationId,
+        rolls: u8,
+    ) -> Result<u32, ManualMiningError> {
+        if self.trench == 0 {
+            return Ok(0);
+        }
+        let policy = mining_trench_proc_policy(self.trench)?;
+        let mut rng = DomainRng::derive(root, operation, "mining.manual.v1.trench");
+        for _ in 0..rolls {
+            if rng.sample_uniform_below(u64::from(MINING_SPECIAL_PROC_PROBABILITY_SCALE_PPM))?
+                < u64::from(policy.proc_probability_ppm_per_natural_roll)
+            {
+                return Ok(u32::from(policy.extra_physical_blocks_on_proc));
+            }
+        }
+        Ok(0)
+    }
+
+    /// Nuke: one check per trip. The blast is as large as the Pickaxe's remaining durability, up
+    /// to 100 blocks.
+    fn nuke_blast(
+        &self,
+        root: RootSeed,
+        operation: OperationId,
+    ) -> Result<Option<u32>, ManualMiningError> {
+        if self.nuke == 0 {
+            return Ok(None);
+        }
+        let policy = mining_nuke_proc_policy(self.nuke)?;
+        let fired = DomainRng::derive(root, operation, MANUAL_MINING_NUKE_DOMAIN)
+            .sample_uniform_below(u64::from(MINING_SPECIAL_PROC_PROBABILITY_SCALE_PPM))?
+            < u64::from(policy.proc_probability_ppm_per_manual_mine);
+        Ok(fired.then(|| self.pickaxe_durability.min(NUKE_MAX_BLAST_PHYSICAL_BLOCKS)))
+    }
+
+    /// A Nuke ignores Unbreaking. The Broken Pickaxe is also out of reach of Mending this trip.
+    async fn destroy_pickaxe(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> Result<(), ManualMiningError> {
+        sqlx::query(
+            "UPDATE item_instances SET current_durability = 0, is_broken = TRUE \
+              WHERE id = $1 AND location = 'EQUIPPED'",
+        )
+        .bind(self.worn_pickaxe)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+
+    fn combat_input(
+        &self,
+        totems: u32,
+        escape_after_totem: bool,
+        nuke_blast: Option<u32>,
+    ) -> KitInput {
+        use CanonicalEnchant as E;
         KitInput {
             sword_damage: self.sword_damage,
             sword_level: self.sword_level,
             petrify: self.petrify,
-            protection_levels: self.protection_levels,
-            armor: self.armor.map(|piece| piece.map(|(_, state)| state)),
+            protection_levels: u32::from(self.armor_sum(E::Protection)),
+            dodge_level: self.armor_best(E::Dodge),
+            sword: self.sword,
+            set: ArmorEffects {
+                thorn: self.armor_sum(E::Thorn),
+                reinforce: self.armor_best(E::Reinforce),
+                angel: self.armor_best(E::Angel),
+                evil: self.armor_best(E::Evil),
+            },
+            bias: EncounterBias {
+                cat: self.armor_best(E::Cat),
+                dog: self.armor_best(E::Dog),
+                shadow_walker: self.armor_best(E::ShadowWalker),
+            },
+            survival: SurvivalKit {
+                nine_life: self.armor_sum(E::NineLife),
+                phoenix: self.armor_best(E::Phoenix) > 0,
+                guardian: self.armor_best(E::Guardian),
+                totems,
+                escape_after_totem,
+            },
+            nuke_blast,
+            armor: [0, 1, 2, 3].map(|index| self.armor[index].as_ref().map(|piece| piece.state)),
         }
+    }
+
+    /// A survival enchant loses one level when it saves the player; at level 0 it is gone.
+    async fn persist_survival(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        used: SurvivalUse,
+    ) -> Result<(), ManualMiningError> {
+        for (used, enchant) in [
+            (used.nine_life, CanonicalEnchant::NineLife),
+            (used.phoenix, CanonicalEnchant::Phoenix),
+            (used.guardian, CanonicalEnchant::Guardian),
+        ] {
+            if !used {
+                continue;
+            }
+            // Nine Life is a set total: the piece with the highest level pays (PROPOSED).
+            let best = self.armor_best(enchant);
+            let piece = self
+                .armor
+                .iter()
+                .flatten()
+                .find(|piece| piece.enchants.get(enchant) == best)
+                .ok_or(ManualMiningError::EquipmentIntegrityMismatch)?;
+            let changed = sqlx::query(if best > 1 {
+                "UPDATE item_instance_embedded_enchants SET level = level - 1 \
+                  WHERE item_instance_id = $1 AND enchant_key = $2"
+            } else {
+                "DELETE FROM item_instance_embedded_enchants \
+                  WHERE item_instance_id = $1 AND enchant_key = $2"
+            })
+            .bind(piece.id)
+            .bind(enchant.persisted_key())
+            .execute(&mut **tx)
+            .await?;
+            if changed.rows_affected() != 1 {
+                return Err(ManualMiningError::EquipmentIntegrityMismatch);
+            }
+        }
+        Ok(())
+    }
+
+    /// SoulGrind: every defeated monster may restore half of a worn piece, once per trip.
+    async fn soul_grind(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        souls: usize,
+        root: RootSeed,
+        operation: OperationId,
+    ) -> Result<(), ManualMiningError> {
+        for piece in self.armor.iter().flatten() {
+            let level = piece.enchants.get(CanonicalEnchant::SoulGrind);
+            if level == 0 || souls == 0 {
+                continue;
+            }
+            let (current, max): (i64, i64) = sqlx::query_as(
+                "SELECT COALESCE(current_durability, 0), COALESCE(max_durability, 0) \
+                   FROM item_instances WHERE id = $1",
+            )
+            .bind(piece.id)
+            .fetch_one(&mut **tx)
+            .await?;
+            let missing = u64::try_from(max - current).unwrap_or(0);
+            if current == 0 || missing == 0 {
+                continue;
+            }
+            // 0.05% per level, times the missing share of durability.
+            let range = 2_000 * u64::try_from(max).unwrap_or(1);
+            let domain = format!("mining.manual.v1.soulgrind.{}", piece.state.piece_index);
+            let mut rng = DomainRng::derive(root, operation, &domain);
+            for _ in 0..souls {
+                if rng.sample_uniform_below(range)? < u64::from(level) * missing {
+                    sqlx::query(
+                        "UPDATE item_instances SET current_durability = \
+                                LEAST(max_durability, current_durability + max_durability / 2) \
+                          WHERE id = $1",
+                    )
+                    .bind(piece.id)
+                    .execute(&mut **tx)
+                    .await?;
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Mending I turns newly earned Activity EXP into durability and returns what it spent.
+    async fn mend(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        earned: i64,
+    ) -> Result<i64, ManualMiningError> {
+        let mut spent = 0;
+        for item in &self.mending {
+            let affordable = (earned - spent) / MENDING_MANUAL_AEXP_PER_DURABILITY;
+            if affordable == 0 {
+                break;
+            }
+            let restored: Option<i64> = sqlx::query_scalar(
+                "UPDATE item_instances i \
+                    SET current_durability = LEAST(i.max_durability, i.current_durability + $2) \
+                   FROM (SELECT id, current_durability FROM item_instances WHERE id = $1) before \
+                  WHERE i.id = before.id AND NOT i.is_broken \
+                    AND i.current_durability < i.max_durability \
+                 RETURNING i.current_durability - before.current_durability",
+            )
+            .bind(item)
+            .bind(affordable)
+            .fetch_optional(&mut **tx)
+            .await?;
+            spent += restored.unwrap_or(0) * MENDING_MANUAL_AEXP_PER_DURABILITY;
+        }
+        Ok(spent)
     }
 
     /// Writes post-fight integrity back; a piece at 0 is Broken (it keeps its slot).
@@ -952,7 +1354,12 @@ impl ExpeditionKit {
         player_id: Uuid,
         after: &[ArmorPieceState],
     ) -> Result<(), ManualMiningError> {
-        for (item_id, before) in self.armor.iter().flatten() {
+        for ArmorPiece {
+            id: item_id,
+            state: before,
+            ..
+        } in self.armor.iter().flatten()
+        {
             let Some(state) = after
                 .iter()
                 .find(|piece| piece.piece_index == before.piece_index)
@@ -981,8 +1388,8 @@ const ARMOR_SLOTS: [&str; 4] = ["ARMOR_HELMET", "ARMOR_CHEST", "ARMOR_LEGS", "AR
 /// Locks the required equipment slots and captures the Pickaxe roll range and combat kit.
 ///
 /// PROPOSED: the "Armor" requirement is satisfied by at least one equipped armor piece; broken
-/// armor is accepted (spec §24: it provides 0 protection and never auto-falls back). With
-/// `combat` set, only the Starter Sword and Starter armor are accepted (fail closed).
+/// armor is accepted (spec §24: it provides 0 protection and never auto-falls back). Gear with an
+/// enchant Mining does not compose is refused (fail closed).
 async fn preflight_equipment(
     tx: &mut Transaction<'_, Postgres>,
     player_id: Uuid,
@@ -1011,14 +1418,20 @@ async fn preflight_equipment(
     let mut sword_damage = None;
     let mut sword_level = 0;
     let mut petrify = false;
-    let mut protection_levels = 0_u32;
+    let mut treasure = 0;
+    let mut trench = 0;
+    let mut nuke = 0;
+    let mut pickaxe_durability = 0;
+    let mut looting = 0;
+    let mut sword = SwordEffects::default();
+    let mut mending = Vec::new();
     let mut efficiency = 0;
     let mut fortune = 0;
     let mut smelt = 0;
     let mut pickaxe_unbreaking = 0;
     let mut sword_unbreaking = 0;
     let mut rod = false;
-    let mut armor: [Option<(Uuid, ArmorPieceState)>; 4] = [None; 4];
+    let mut armor: [Option<ArmorPiece>; 4] = [const { None }; 4];
     let mut armor_seen = false;
     for row in &rows {
         let slot: String = row.try_get("slot")?;
@@ -1034,18 +1447,16 @@ async fn preflight_equipment(
         let level: Option<i64> = row.try_get("upgrade_level")?;
         // Swords and Pickaxes compose +N up to the live ceiling; armor +N is not composed.
         let level = level.and_then(|level| u64::try_from(level).ok());
-        let composed_tool = tool_enchants(
-            enchants.as_ref(),
-            if slot == "PICKAXE" {
-                CanonicalEnchant::Efficiency
-            } else {
-                CanonicalEnchant::Sharpness
-            },
-        );
-        let tool_level = level.filter(|level| {
-            is_ordinary && composed_tool.is_some() && *level <= MAX_LIVE_UPGRADE_LEVEL
-        });
-        let (primary, unbreaking, fortune_level, smelt_level) = composed_tool.unwrap_or_default();
+        let category = match slot.as_str() {
+            "PICKAXE" | "SWORD" => slot.as_str(),
+            _ => "ARMOR",
+        };
+        let composed = EnchantLevels::read(category, enchants.as_ref());
+        let tool_level = level
+            .filter(|level| is_ordinary && composed.is_some() && *level <= MAX_LIVE_UPGRADE_LEVEL);
+        let item_id: Uuid = row.try_get("id")?;
+        let supported = composed.is_some();
+        let levels = composed.unwrap_or_default();
 
         let data: serde_json::Value = row.try_get("data")?;
         let ordinary = data
@@ -1060,16 +1471,26 @@ async fn preflight_equipment(
                     if is_broken {
                         return Err(ManualMiningError::BrokenEquipment("Pickaxe"));
                     }
-                    worn_pickaxe = Some(row.try_get("id")?);
+                    worn_pickaxe = Some(item_id);
                     let level = tool_level.unwrap_or(0);
-                    efficiency = primary;
-                    fortune = fortune_level;
-                    smelt = smelt_level;
-                    pickaxe_unbreaking = unbreaking;
+                    efficiency = levels.get(CanonicalEnchant::Efficiency);
+                    fortune = levels.get(CanonicalEnchant::Fortune);
+                    smelt = levels.get(CanonicalEnchant::Smelt);
+                    treasure = levels.get(CanonicalEnchant::PickaxeTreasure);
+                    trench = levels.get(CanonicalEnchant::Trench);
+                    nuke = levels.get(CanonicalEnchant::Nuke);
+                    pickaxe_durability = row
+                        .try_get::<Option<i64>, _>("current_durability")?
+                        .and_then(|left| u32::try_from(left).ok())
+                        .ok_or(ManualMiningError::EquipmentIntegrityMismatch)?;
+                    pickaxe_unbreaking = levels.get(CanonicalEnchant::Unbreaking);
+                    if levels.get(CanonicalEnchant::Mending) > 0 {
+                        mending.push((0, item_id));
+                    }
                     // Efficiency X: +50% roll range, applied after +N.
                     let roll = |base: u8| {
                         let upgraded = u32::from(upgraded_roll(base, level)?);
-                        u8::try_from(enchanted_stat(upgraded, primary, 5, 100))
+                        u8::try_from(enchanted_stat(upgraded, efficiency, 5, 100))
                             .map_err(|_| ManualMiningError::EquipmentIntegrityMismatch)
                     };
                     pickaxe = Some((tier, (roll(rolls.0)?, roll(rolls.1)?)));
@@ -1095,13 +1516,32 @@ async fn preflight_equipment(
                 }
                 if let Some((tier, _, damage)) = ordinary {
                     petrify = tier == EquipmentTier::Gold;
-                    worn_sword = Some(row.try_get("id")?);
+                    worn_sword = Some(item_id);
                     sword_level = tool_level.unwrap_or(0);
-                    sword_unbreaking = unbreaking;
+                    sword_unbreaking = levels.get(CanonicalEnchant::Unbreaking);
+                    looting = levels.get(CanonicalEnchant::Looting);
+                    sword = SwordEffects {
+                        smite: levels.get(CanonicalEnchant::Smite),
+                        bane: levels.get(CanonicalEnchant::BaneOfArthropods),
+                        sweeping: levels.get(CanonicalEnchant::SweepingEdge),
+                        fire: levels.get(CanonicalEnchant::FireAspect),
+                        freezing: levels.get(CanonicalEnchant::Freezing),
+                        bleeding: levels.get(CanonicalEnchant::Bleeding),
+                        knockback: levels.get(CanonicalEnchant::Knockback),
+                        devour: levels.get(CanonicalEnchant::Devour),
+                        execution: levels.get(CanonicalEnchant::Execution),
+                        annihilation: levels.get(CanonicalEnchant::Annihilation),
+                        blood_frenzy: levels.get(CanonicalEnchant::BloodFrenzy),
+                        armor_piercing: levels.get(CanonicalEnchant::ArmorPiercing),
+                        piercing: levels.get(CanonicalEnchant::Piercing),
+                    };
+                    if levels.get(CanonicalEnchant::Mending) > 0 {
+                        mending.push((1, item_id));
+                    }
                     // Sharpness X: +25% direct main damage, applied after +N.
                     sword_damage = Some(enchanted_stat(
                         upgraded_stat(damage, sword_level)?,
-                        primary,
+                        levels.get(CanonicalEnchant::Sharpness),
                         25,
                         1000,
                     ));
@@ -1127,17 +1567,8 @@ async fn preflight_equipment(
             other => {
                 if let Some(index) = ARMOR_SLOTS.iter().position(|name| *name == other) {
                     armor_seen = true;
-                    let composed = armor_enchants(enchants.as_ref());
-                    if combat
-                        && !starter
-                        && !(is_ordinary && level == Some(0) && composed.is_some())
-                    {
+                    if combat && !starter && !(is_ordinary && level == Some(0) && supported) {
                         return Err(ManualMiningError::UnsupportedArmor);
-                    }
-                    let (protection, unbreaking) = composed.unwrap_or_default();
-                    // A Broken piece gives no protection (§24).
-                    if !is_broken {
-                        protection_levels += u32::from(protection);
                     }
                     let durability: Option<i64> = row.try_get("current_durability")?;
                     let integrity = if is_broken {
@@ -1146,16 +1577,23 @@ async fn preflight_equipment(
                         u32::try_from(durability.unwrap_or(0))
                             .map_err(|_| ManualMiningError::EquipmentIntegrityMismatch)?
                     };
-                    let item_id: Uuid = row.try_get("id")?;
-                    armor[index] = Some((
-                        item_id,
-                        ArmorPieceState {
+                    if levels.get(CanonicalEnchant::Mending) > 0 {
+                        mending.push((2 + index, item_id));
+                    }
+                    armor[index] = Some(ArmorPiece {
+                        id: item_id,
+                        state: ArmorPieceState {
                             piece_index: u8::try_from(index).expect("four slots"),
                             integrity,
-                            unbreaking_level: unbreaking,
+                            unbreaking_level: levels.get(CanonicalEnchant::Unbreaking),
                             carry_ppm: 0,
                         },
-                    ));
+                        enchants: if is_broken {
+                            EnchantLevels::default()
+                        } else {
+                            levels
+                        },
+                    });
                 }
             }
         }
@@ -1169,6 +1607,27 @@ async fn preflight_equipment(
     }
     let (pickaxe_tier, roll_range) =
         pickaxe.ok_or(ManualMiningError::MissingEquipment("Pickaxe"))?;
+    let worn = |enchant| {
+        armor
+            .iter()
+            .flatten()
+            .any(|piece| piece.enchants.get(enchant) > 0)
+    };
+    let survival_families = [
+        CanonicalEnchant::NineLife,
+        CanonicalEnchant::Phoenix,
+        CanonicalEnchant::Guardian,
+    ];
+    if combat
+        && survival_families
+            .into_iter()
+            .filter(|&enchant| worn(enchant))
+            .count()
+            > 1
+    {
+        return Err(ManualMiningError::ConflictingSurvival);
+    }
+    mending.sort_unstable();
     Ok(ExpeditionKit {
         pickaxe_tier,
         worn_pickaxe,
@@ -1182,8 +1641,14 @@ async fn preflight_equipment(
         smelt,
         pickaxe_unbreaking,
         sword_unbreaking,
-        protection_levels,
+        treasure,
+        trench,
+        nuke,
+        pickaxe_durability,
+        looting,
+        sword,
         armor,
+        mending: mending.into_iter().map(|(_, item)| item).collect(),
     })
 }
 
@@ -1369,5 +1834,26 @@ mod enchanted_stat_tests {
         assert_eq!(enchanted_stat(25, 10, 25, 1000), 31);
         assert_eq!(enchanted_stat(7, 0, 25, 1000), 7);
         assert_eq!(enchanted_stat(9, 10, 5, 100), 14);
+    }
+}
+
+#[cfg(test)]
+mod guardian_tests {
+    use super::*;
+
+    #[test]
+    fn guardian_takes_a_fifth_of_the_levels_and_keeps_the_progress_inside_one() {
+        assert_eq!(guardian_aexp_loss(0).unwrap(), 0);
+        // Level 50 with half of the next level done drops to level 40, still half done.
+        let half = activity_xp_to_next(50).unwrap() / 2;
+        let points = activity_total_xp_for_level(50).unwrap() + half;
+        let after = activity_progress(points - guardian_aexp_loss(points).unwrap()).unwrap();
+        assert_eq!(after.level, 40);
+        let share = after.points_into_level * 100 / after.points_for_next_level;
+        assert!((49..=50).contains(&share), "{share}");
+        // Never more than 50 levels.
+        let points = activity_total_xp_for_level(1_000).unwrap();
+        let after = activity_progress(points - guardian_aexp_loss(points).unwrap()).unwrap();
+        assert_eq!(after.level, 950);
     }
 }

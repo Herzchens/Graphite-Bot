@@ -13,11 +13,14 @@ use uuid::Uuid;
 
 use crate::protection_chance_ppm;
 use crate::{
-    ArmorPieceState, ChestFamily, ChestGrade, CombatTableError, EncounterError, EncounterState,
-    EncounterStatus, KillRewardError, LootDrop, MONSTER_KILL_ACCOUNT_XP_CAP_PER_EXPEDITION,
-    MiningDepth, Monster, PlayerCombatProfile, SurvivalContext, SurvivalFamily, SurvivalResolution,
-    encounter_pool, mining_depth_risk_policy, monster_kill_aexp, pack_budget_hundredths,
-    resolve_lethal_state, roll_kill_reward,
+    ArmorEffects, ArmorPieceState, ChestFamily, ChestGrade, CombatTableError, EncounterError,
+    EncounterState, EncounterStatus, Kill, KillRewardError, LootDrop,
+    MINING_NUKE_COLLAPSE_PROBABILITY_DENOMINATOR, MINING_NUKE_COLLAPSE_PROBABILITY_NUMERATOR,
+    MONSTER_KILL_ACCOUNT_XP_CAP_PER_EXPEDITION, MiningDepth, MobLoadout, Monster,
+    PlayerCombatProfile, SurvivalContext, SurvivalFamily, SurvivalResolution, SwordEffects,
+    apply_fall_damage, encounter_pool, leave_single_integrity, mining_depth_risk_policy,
+    mining_nuke_collapse_policy, monster_kill_aexp, pack_budget_hundredths, resolve_lethal_state,
+    roll_kill_reward,
 };
 
 /// PROPOSED conversion of an Activity-EXP chest budget (Money-equivalent units) into AEXP.
@@ -43,6 +46,10 @@ pub enum ManualMiningOutcome {
     #[default]
     Settled,
     TrueDeath,
+    /// A Totem saved the player, who left at once: alive, but without the trip's loot.
+    Escaped,
+    /// Guardian kept gear and bags, but the trip's loot is lost and all equipped gear is Broken.
+    GuardianSaved,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -70,6 +77,36 @@ fn crit_damage_hundredths(level: u64) -> u32 {
 
 pub(crate) const SOULBIND_RUNE_KEY: &str = "rune.soulbind";
 
+/// Survival sources the player brought. At most one enchant family is active (Spec §35).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SurvivalKit {
+    /// Nine Life levels summed over unbroken armor.
+    pub nine_life: u8,
+    pub phoenix: bool,
+    pub guardian: u8,
+    /// Totems in the Item Bag.
+    pub totems: u32,
+    /// Leave the mine after a Totem save instead of fighting on.
+    pub escape_after_totem: bool,
+}
+
+/// What the survival layers used up.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SurvivalUse {
+    pub nine_life: bool,
+    pub phoenix: bool,
+    pub guardian: bool,
+    pub totems: u32,
+}
+
+/// Enchants that change which monsters appear.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EncounterBias {
+    pub cat: u8,
+    pub dog: u8,
+    pub shadow_walker: u8,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct KitInput {
     pub sword_damage: u32,
@@ -79,6 +116,14 @@ pub struct KitInput {
     pub petrify: bool,
     /// Protection levels summed over unbroken armor at expedition start.
     pub protection_levels: u32,
+    /// Dodge X on Leggings: +15 percentage points.
+    pub dodge_level: u8,
+    pub sword: SwordEffects,
+    pub set: ArmorEffects,
+    pub bias: EncounterBias,
+    pub survival: SurvivalKit,
+    /// Blocks a Nuke blew up at the start of this trip.
+    pub nuke_blast: Option<u32>,
     pub armor: [Option<ArmorPieceState>; 4],
 }
 
@@ -87,7 +132,10 @@ pub struct ExpeditionCombat {
     pub outcome: ManualMiningOutcome,
     pub encounters: Vec<ManualMiningEncounterV1>,
     /// Killed monsters with their pack size, in kill order.
-    pub kills: Vec<(Monster, u8)>,
+    pub kills: Vec<(Kill, u8)>,
+    pub survival: SurvivalUse,
+    /// Where the fights took place: one depth deeper after a cave collapse.
+    pub depth: MiningDepth,
     /// Final armor integrity per piece index.
     pub armor_after: Vec<ArmorPieceState>,
 }
@@ -100,13 +148,73 @@ fn solo_only(monster: Monster) -> bool {
     matches!(monster, Monster::Witch | Monster::Ghast)
 }
 
+/// Weapon, armor and enchant/affix chances in percent by depth. The spec has no Nether rows, so
+/// the Nether keeps the Obsidian Chasm row (PROPOSED).
+const fn gear_chances(depth: MiningDepth) -> (u64, u64, u64) {
+    match depth.index() {
+        0 => (0, 0, 0),
+        1 => (2, 0, 0),
+        2 | 3 => (6, 2, 1),
+        4 | 5 => (12, 6, 2),
+        6 | 7 => (20, 12, 5),
+        8 | 9 => (30, 22, 9),
+        _ => (45, 35, 15),
+    }
+}
+
+/// PROPOSED: humanoid monsters can hold a weapon and wear armor, and an enchanted one hits 25%
+/// harder. Spiders roll each of their four affixes on its own.
+fn roll_loadout(
+    rng: &mut DomainRng,
+    depth: MiningDepth,
+    monster: Monster,
+) -> Result<MobLoadout, RngError> {
+    let (weapon, armor, affix) = gear_chances(depth);
+    let mut roll = |percent: u64| Ok::<_, RngError>(rng.sample_uniform_below(100)? < percent);
+    Ok(match monster {
+        Monster::Spider => MobLoadout {
+            agile: roll(affix)?,
+            strong: roll(affix)?,
+            invisible: roll(affix)?,
+            high_jump: roll(affix)?,
+            ..MobLoadout::default()
+        },
+        Monster::Zombie
+        | Monster::Skeleton
+        | Monster::Drowned
+        | Monster::ZombifiedPiglin
+        | Monster::Piglin
+        | Monster::WitherSkeleton
+        | Monster::PiglinBrute => MobLoadout {
+            weapon: roll(weapon)?,
+            armor: roll(armor)?,
+            strong: roll(affix)?,
+            ..MobLoadout::default()
+        },
+        _ => MobLoadout::default(),
+    })
+}
+
 fn draw_pack(
     rng: &mut DomainRng,
     depth: MiningDepth,
     pack_two_plus_bps: u16,
+    bias: EncounterBias,
 ) -> Result<Vec<Monster>, ExpeditionCombatError> {
     let pool = encounter_pool(depth).ok_or(CombatTableError::SurfaceHasNoMonsters)?;
-    let weights: Vec<u64> = pool.iter().map(|row| u64::from(row.percent)).collect();
+    // Cat X and Dog X halve the relative weight of Creepers and Skeletons.
+    let weight = |monster: Monster, percent: u8| {
+        let level = match monster {
+            Monster::Creeper => bias.cat,
+            Monster::Skeleton => bias.dog,
+            _ => 0,
+        };
+        u64::from(percent) * (100 - 5 * u64::from(level))
+    };
+    let weights: Vec<u64> = pool
+        .iter()
+        .map(|row| weight(row.monster, row.percent))
+        .collect();
     let primary = pool[rng.sample_weighted(&weights)?].monster;
     let mut pack = vec![primary];
     if !solo_only(primary) && chance_bps(rng, pack_two_plus_bps)? {
@@ -119,7 +227,7 @@ fn draw_pack(
         let extras: Vec<(Monster, u64)> = pool
             .iter()
             .filter(|row| !solo_only(row.monster))
-            .map(|row| (row.monster, u64::from(row.percent)))
+            .map(|row| (row.monster, weight(row.monster, row.percent)))
             .collect();
         let extra_weights: Vec<u64> = extras.iter().map(|row| row.1).collect();
         for _ in 1..size {
@@ -127,6 +235,80 @@ fn draw_pack(
         }
     }
     Ok(pack)
+}
+
+/// PROPOSED fall damage of a Nuke: one point per ten blocks blown up, at most ten.
+pub const NUKE_BLOCKS_PER_FALL_DAMAGE: u32 = 10;
+
+enum Save {
+    /// The trip goes on with one point of armor.
+    SingleIntegrity,
+    /// The trip goes on with the armor from before the danger.
+    StartingArmor,
+    Ended(ManualMiningOutcome),
+}
+
+/// The survival layers of one trip and what they have used so far.
+struct SurvivalLayers {
+    kit: SurvivalKit,
+    used: SurvivalUse,
+    totem_saves: u8,
+}
+
+impl SurvivalLayers {
+    fn new(kit: SurvivalKit) -> Self {
+        Self {
+            kit,
+            used: SurvivalUse::default(),
+            totem_saves: 0,
+        }
+    }
+
+    fn save(&mut self, rng: &mut DomainRng) -> Result<Save, ExpeditionCombatError> {
+        let family = if self.kit.nine_life > 0 {
+            SurvivalFamily::NineLife {
+                level: self.kit.nine_life,
+                used_this_expedition: self.used.nine_life,
+            }
+        } else if self.kit.phoenix && !self.used.phoenix {
+            SurvivalFamily::Phoenix
+        } else if self.kit.guardian > 0 {
+            SurvivalFamily::Guardian {
+                level: self.kit.guardian,
+            }
+        } else {
+            SurvivalFamily::None
+        };
+        let context = SurvivalContext {
+            family,
+            totems_in_bag: self.kit.totems - self.used.totems,
+            totem_saves_used: self.totem_saves,
+        };
+        Ok(match resolve_lethal_state(context, rng)? {
+            SurvivalResolution::NineLifeSaved => {
+                self.used.nine_life = true;
+                Save::SingleIntegrity
+            }
+            SurvivalResolution::PhoenixConsumed => {
+                self.used.phoenix = true;
+                Save::StartingArmor
+            }
+            SurvivalResolution::TotemSaved { totems_consumed } => {
+                self.used.totems += u32::from(totems_consumed);
+                self.totem_saves += 1;
+                if self.kit.escape_after_totem {
+                    Save::Ended(ManualMiningOutcome::Escaped)
+                } else {
+                    Save::SingleIntegrity
+                }
+            }
+            SurvivalResolution::GuardianFallback => {
+                self.used.guardian = true;
+                Save::Ended(ManualMiningOutcome::GuardianSaved)
+            }
+            SurvivalResolution::TrueDeath => Save::Ended(ManualMiningOutcome::TrueDeath),
+        })
+    }
 }
 
 /// Runs the whole encounter phase for a non-Surface expedition.
@@ -137,10 +319,46 @@ pub fn run_expedition_combat(
     kit: KitInput,
 ) -> Result<ExpeditionCombat, ExpeditionCombatError> {
     let operation = OperationId::from_uuid(operation_id);
-    let policy = mining_depth_risk_policy(depth);
     let mut armor: Vec<ArmorPieceState> = kit.armor.iter().flatten().copied().collect();
     let mut encounters = Vec::new();
     let mut kills = Vec::new();
+    let mut survival = SurvivalLayers::new(kit.survival);
+    let mut depth = depth;
+
+    // A Nuke resolves first: blast, fall, then a possible collapse one depth deeper.
+    if let Some(blast_blocks) = kit.nuke_blast {
+        let before = armor.clone();
+        let fall = u64::from(blast_blocks.div_ceil(NUKE_BLOCKS_PER_FALL_DAMAGE));
+        if apply_fall_damage(operation_id, &mut armor, fall)? {
+            let mut rng = DomainRng::derive(root, operation, "mining.manual.v1.nuke.survival");
+            match survival.save(&mut rng)? {
+                Save::SingleIntegrity => leave_single_integrity(&mut armor),
+                Save::StartingArmor => armor = before,
+                Save::Ended(outcome) => {
+                    if outcome == ManualMiningOutcome::Escaped {
+                        leave_single_integrity(&mut armor);
+                    }
+                    return Ok(ExpeditionCombat {
+                        outcome,
+                        encounters,
+                        kills,
+                        survival: survival.used,
+                        depth,
+                        armor_after: armor,
+                    });
+                }
+            }
+        }
+        if let Some(next) = mining_nuke_collapse_policy(depth).next_depth {
+            let mut rng = DomainRng::derive(root, operation, "mining.manual.v1.nuke.collapse");
+            if rng.sample_uniform_below(u64::from(MINING_NUKE_COLLAPSE_PROBABILITY_DENOMINATOR))?
+                < u64::from(MINING_NUKE_COLLAPSE_PROBABILITY_NUMERATOR)
+            {
+                depth = next;
+            }
+        }
+    }
+    let policy = mining_depth_risk_policy(depth);
     let mut outcome = ManualMiningOutcome::Settled;
 
     for event in 0_u32..2 {
@@ -154,6 +372,9 @@ pub fn run_expedition_combat(
         } else {
             policy.second_event_chance_given_first_bps
         };
+        // Shadow Walker X: 20% fewer encounters.
+        let bps = u32::from(bps) * (100 - 2 * u32::from(kit.bias.shadow_walker)) / 100;
+        let bps = u16::try_from(bps).expect("a reduced u16");
         if !chance_bps(&mut chance_rng, bps)? {
             break;
         }
@@ -166,22 +387,34 @@ pub fn run_expedition_combat(
             &mut pack_rng,
             depth,
             policy.pack_two_plus_chance_given_event_bps,
+            kit.bias,
         )?;
+        let mut gear_rng = DomainRng::derive(
+            root,
+            operation,
+            &format!("mining.manual.v1.event.{event}.gear"),
+        );
+        let geared = pack
+            .iter()
+            .map(|&monster| Ok((monster, roll_loadout(&mut gear_rng, depth, monster)?)))
+            .collect::<Result<Vec<_>, RngError>>()?;
         let pack_size = u8::try_from(pack.len()).expect("pack of at most three");
         let profile = PlayerCombatProfile {
             sword_damage: kit.sword_damage,
             crit_rate_ppm: crit_rate_ppm(kit.sword_level),
             crit_damage_hundredths: crit_damage_hundredths(kit.sword_level),
             protection_ppm: protection_chance_ppm(kit.protection_levels),
-            dodge_ppm: 0,
+            dodge_ppm: 15_000 * u32::from(kit.dodge_level),
             petrify_ppm: if kit.petrify { 80_000 } else { 0 },
             armor: armor.clone(),
+            sword: kit.sword,
+            set: kit.set,
         };
-        let mut state = EncounterState::new(
+        let mut state = EncounterState::with_loadouts(
             Uuid::from_u128(operation_id.as_u128() ^ u128::from(event + 1)),
             depth,
             profile,
-            &pack,
+            &geared,
         )?;
         let mut fight_rng = DomainRng::derive(
             root,
@@ -193,42 +426,41 @@ pub fn run_expedition_combat(
             operation,
             &format!("mining.manual.v1.event.{event}.survival"),
         );
-        let mut died = false;
+        let mut ended = None;
         loop {
             match state.run(&mut fight_rng)? {
                 EncounterStatus::Victory => break,
-                EncounterStatus::Lethal => {
-                    // Totem/Nine Life/Phoenix/Guardian need gear that is not supported yet, so the
-                    // resolver is consulted with no survival source and returns true death.
-                    let context = SurvivalContext {
-                        family: SurvivalFamily::None,
-                        totems_in_bag: 0,
-                        totem_saves_used: 0,
-                    };
-                    match resolve_lethal_state(context, &mut survival_rng)? {
-                        SurvivalResolution::TrueDeath => {
-                            died = true;
-                            break;
+                EncounterStatus::Lethal => match survival.save(&mut survival_rng)? {
+                    Save::SingleIntegrity => state.restore_single_integrity()?,
+                    Save::StartingArmor => state.restore_starting_armor()?,
+                    Save::Ended(outcome) => {
+                        if outcome == ManualMiningOutcome::Escaped {
+                            state.restore_single_integrity()?;
                         }
-                        _ => state.restore_single_integrity()?,
+                        ended = Some(outcome);
+                        break;
                     }
-                }
+                },
             }
         }
         armor = state.player.armor.clone();
         let killed = u8::try_from(state.kills.len()).unwrap_or(u8::MAX);
-        for monster in &state.kills {
-            kills.push((*monster, pack_size));
-        }
+        kills.extend(state.kills.iter().map(|&kill| (kill, pack_size)));
         encounters.push(ManualMiningEncounterV1 {
-            monsters: pack.iter().map(|monster| format!("{monster:?}")).collect(),
+            monsters: geared
+                .iter()
+                .map(|(monster, loadout)| {
+                    let elite = if loadout.is_elite() { "Elite " } else { "" };
+                    format!("{elite}{monster:?}")
+                })
+                .collect(),
             kills: killed,
             turns: state.turn(),
             bonus_hits: state.bonus_hits(),
-            player_died: died,
+            player_died: ended == Some(ManualMiningOutcome::TrueDeath),
         });
-        if died {
-            outcome = ManualMiningOutcome::TrueDeath;
+        if let Some(ended) = ended {
+            outcome = ended;
             break;
         }
     }
@@ -236,6 +468,8 @@ pub fn run_expedition_combat(
         outcome,
         encounters,
         kills,
+        survival: survival.used,
+        depth,
         armor_after: armor,
     })
 }
@@ -256,18 +490,19 @@ pub fn settle_kill_rewards(
     root: RootSeed,
     operation_id: Uuid,
     depth: MiningDepth,
-    kills: &[(Monster, u8)],
+    looting_level: u8,
+    kills: &[(Kill, u8)],
 ) -> Result<KillRewardTotals, ExpeditionCombatError> {
     let operation = OperationId::from_uuid(operation_id);
     let mut totals = KillRewardTotals::default();
     let mut drops: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
-    for (index, &(monster, pack_size)) in kills.iter().enumerate() {
+    for (index, &(Kill { monster, elite }, pack_size)) in kills.iter().enumerate() {
         let mut rng = DomainRng::derive(
             root,
             operation,
             &format!("mining.manual.v1.kill.{index}.reward"),
         );
-        let reward = roll_kill_reward(&mut rng, monster, depth, pack_size, 0, false)?;
+        let reward = roll_kill_reward(&mut rng, monster, depth, pack_size, looting_level, elite)?;
         totals.money += i64::try_from(reward.money).unwrap_or(i64::MAX);
         // Pack dilution applies to kill AEXP exactly like Money/loot (PROPOSED reading of §77.9).
         let budget = i64::from(pack_budget_hundredths(pack_size).unwrap_or(100));
@@ -338,6 +573,12 @@ mod tests {
             sword_level: 0,
             petrify: false,
             protection_levels: 0,
+            dodge_level: 0,
+            sword: SwordEffects::default(),
+            set: ArmorEffects::default(),
+            bias: EncounterBias::default(),
+            survival: SurvivalKit::default(),
+            nuke_blast: None,
             armor: [
                 piece(0, armor_each),
                 piece(1, armor_each),
@@ -387,35 +628,57 @@ mod tests {
     fn event_rate_matches_the_depth_table_and_unarmored_players_die_more() {
         let policy = mining_depth_risk_policy(MiningDepth::Shallow);
         let n = 4_000_u32;
-        let (mut events, mut deaths_weak, mut deaths_strong) = (0_u32, 0_u32, 0_u32);
+        let mut events = 0_u32;
         for i in 0..n {
             let seed = (i % 251) as u8;
             let id = Uuid::from_u128(u128::from(i) + 99);
             let root = RootSeed::from_bytes([seed; 32]);
-            let weak = run_expedition_combat(root, id, MiningDepth::Shallow, kit(1)).unwrap();
-            let strong = run_expedition_combat(root, id, MiningDepth::Shallow, kit(40)).unwrap();
-            events += u32::from(!weak.encounters.is_empty());
-            deaths_weak += u32::from(weak.outcome == ManualMiningOutcome::TrueDeath);
-            deaths_strong += u32::from(strong.outcome == ManualMiningOutcome::TrueDeath);
+            let trip = run_expedition_combat(root, id, MiningDepth::Shallow, kit(1)).unwrap();
+            events += u32::from(!trip.encounters.is_empty());
         }
         let rate = f64::from(events) / f64::from(n) * 10_000.0;
         assert!(
             (rate - f64::from(policy.first_event_chance_bps)).abs() < 300.0,
             "{rate}"
         );
-        assert!(
-            deaths_weak > deaths_strong,
-            "{deaths_weak} vs {deaths_strong}"
-        );
+        // Fights are rare and short in the Shallow, so armor is compared where they are common.
+        let deaths = |armor| {
+            (0..2_000)
+                .filter(|&i| {
+                    let id = Uuid::from_u128(i + 99);
+                    run_expedition_combat(
+                        RootSeed::from_bytes([(i % 251) as u8; 32]),
+                        id,
+                        MiningDepth::Cavern,
+                        kit(armor),
+                    )
+                    .unwrap()
+                    .outcome
+                        == ManualMiningOutcome::TrueDeath
+                })
+                .count()
+        };
+        let (weak, strong) = (deaths(1), deaths(200));
+        assert!(weak > strong + 10, "{weak} vs {strong}");
     }
 
     #[test]
     fn kill_rewards_cap_account_xp_and_replay() {
-        let kills = vec![(Monster::Zombie, 3); 5];
+        let kills = vec![
+            (
+                Kill {
+                    monster: Monster::Zombie,
+                    elite: false
+                },
+                3
+            );
+            5
+        ];
         let a = settle_kill_rewards(
             RootSeed::from_bytes([3; 32]),
             Uuid::nil(),
             MiningDepth::Shallow,
+            0,
             &kills,
         )
         .unwrap();
@@ -423,6 +686,7 @@ mod tests {
             RootSeed::from_bytes([3; 32]),
             Uuid::nil(),
             MiningDepth::Shallow,
+            0,
             &kills,
         )
         .unwrap();
@@ -433,9 +697,53 @@ mod tests {
             RootSeed::from_bytes([3; 32]),
             Uuid::nil(),
             MiningDepth::Shallow,
+            0,
             &[],
         )
         .unwrap();
         assert_eq!(none, KillRewardTotals::default());
+    }
+
+    #[test]
+    fn a_nuke_hurts_and_sometimes_drops_the_player_one_depth() {
+        let mut deeper = 0;
+        for seed in 0..60 {
+            let mut input = kit(100);
+            input.nuke_blast = Some(100);
+            let result = run_expedition_combat(
+                RootSeed::from_bytes([seed; 32]),
+                Uuid::from_u128(u128::from(seed) + 1),
+                MiningDepth::Shallow,
+                input,
+            )
+            .unwrap();
+            let armor: u32 = result.armor_after.iter().map(|piece| piece.integrity).sum();
+            assert!(armor <= 390, "{armor}");
+            deeper += usize::from(result.depth == MiningDepth::UpperCavern);
+        }
+        assert!((15..45).contains(&deeper), "{deeper}");
+        // The deepest Overworld depth never collapses into the Nether, and a lethal fall never
+        // moves the player.
+        let mut input = kit(1);
+        input.nuke_blast = Some(100);
+        let lethal = |depth, input| {
+            run_expedition_combat(RootSeed::from_bytes([1; 32]), Uuid::nil(), depth, input).unwrap()
+        };
+        let dead = lethal(MiningDepth::Shallow, input);
+        assert_eq!(dead.outcome, ManualMiningOutcome::TrueDeath);
+        assert_eq!(dead.depth, MiningDepth::Shallow);
+        assert!(dead.encounters.is_empty());
+        input.survival.totems = 1;
+        input.survival.escape_after_totem = true;
+        let saved = lethal(MiningDepth::Shallow, input);
+        assert_eq!(saved.outcome, ManualMiningOutcome::Escaped);
+        assert_eq!(
+            saved.armor_after.iter().map(|p| p.integrity).sum::<u32>(),
+            1
+        );
+        let mut input = kit(100);
+        input.nuke_blast = Some(100);
+        let deepest = lethal(MiningDepth::ObsidianChasm, input);
+        assert_eq!(deepest.depth, MiningDepth::ObsidianChasm);
     }
 }

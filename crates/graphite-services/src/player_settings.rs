@@ -1,0 +1,164 @@
+//! Personal gameplay settings: the timezone that Day/Night Walker reads (Spec §66) and what to do
+//! after a Totem save (Spec §36). A player without a row has the defaults.
+
+use sqlx::{PgPool, Postgres, Transaction};
+use thiserror::Error;
+use uuid::Uuid;
+
+/// PROPOSED, so that a timezone cannot be switched to stay in the better half of the day.
+pub const TIMEZONE_COOLDOWN_DAYS: i64 = 30;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TotemPolicy {
+    /// Leave the mine alive and without the trip's loot (PROPOSED default: it cannot kill).
+    Escape,
+    /// Fight on with one point of armor.
+    Continue,
+}
+
+impl TotemPolicy {
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Escape => "ESCAPE",
+            Self::Continue => "CONTINUE",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PlayerSettings {
+    pub timezone: String,
+    /// 06:00-17:59 in the player's timezone (PROPOSED).
+    pub is_day: bool,
+    pub totem_policy: TotemPolicy,
+}
+
+#[derive(Debug, Error)]
+pub enum PlayerSettingsError {
+    #[error("your account does not exist")]
+    PlayerNotFound,
+    #[error("unknown timezone; use a name such as Asia/Bangkok or Europe/Paris")]
+    UnknownTimezone,
+    #[error("your timezone can change again <t:{0}:R>")]
+    TimezoneCooldown(i64),
+    #[error("Discord snowflake is outside the signed database range")]
+    SnowflakeOutOfRange,
+    #[error("database error: {0}")]
+    Database(#[from] sqlx::Error),
+}
+
+/// The settings as of the start of this transaction, so a later change cannot affect it.
+pub(crate) async fn player_settings(
+    tx: &mut Transaction<'_, Postgres>,
+    player_id: Uuid,
+) -> Result<PlayerSettings, sqlx::Error> {
+    let (timezone, is_day, policy): (String, bool, String) = sqlx::query_as(
+        "SELECT z.timezone, EXTRACT(HOUR FROM now() AT TIME ZONE z.timezone) BETWEEN 6 AND 17, \
+                z.totem_policy \
+           FROM (SELECT COALESCE(s.timezone, 'Asia/Bangkok') AS timezone, \
+                        COALESCE(s.totem_policy, 'ESCAPE') AS totem_policy \
+                   FROM players p LEFT JOIN player_settings s ON s.player_id = p.id \
+                  WHERE p.id = $1) z",
+    )
+    .bind(player_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(PlayerSettings {
+        timezone,
+        is_day,
+        totem_policy: if policy == "CONTINUE" {
+            TotemPolicy::Continue
+        } else {
+            TotemPolicy::Escape
+        },
+    })
+}
+
+async fn player(
+    tx: &mut Transaction<'_, Postgres>,
+    discord_user_id: u64,
+) -> Result<Uuid, PlayerSettingsError> {
+    let actor =
+        i64::try_from(discord_user_id).map_err(|_| PlayerSettingsError::SnowflakeOutOfRange)?;
+    sqlx::query_scalar(
+        "SELECT id FROM players WHERE discord_user_id = $1 AND status <> 'DELETED' FOR NO KEY UPDATE",
+    )
+    .bind(actor)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(PlayerSettingsError::PlayerNotFound)
+}
+
+pub async fn player_settings_v1(
+    pool: &PgPool,
+    discord_user_id: u64,
+) -> Result<PlayerSettings, PlayerSettingsError> {
+    let mut tx = pool.begin().await?;
+    let player_id = player(&mut tx, discord_user_id).await?;
+    Ok(player_settings(&mut tx, player_id).await?)
+}
+
+pub async fn set_totem_policy_v1(
+    pool: &PgPool,
+    discord_user_id: u64,
+    policy: TotemPolicy,
+) -> Result<(), PlayerSettingsError> {
+    let mut tx = pool.begin().await?;
+    let player_id = player(&mut tx, discord_user_id).await?;
+    sqlx::query(
+        "INSERT INTO player_settings (player_id, totem_policy) VALUES ($1, $2) \
+         ON CONFLICT (player_id) DO UPDATE SET totem_policy = EXCLUDED.totem_policy",
+    )
+    .bind(player_id)
+    .bind(policy.key())
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Sets the gameplay timezone and returns its canonical name. Setting the current one again is not
+/// a change and starts no cooldown.
+pub async fn set_timezone_v1(
+    pool: &PgPool,
+    discord_user_id: u64,
+    timezone: &str,
+) -> Result<String, PlayerSettingsError> {
+    let mut tx = pool.begin().await?;
+    let player_id = player(&mut tx, discord_user_id).await?;
+    let timezone: String = sqlx::query_scalar(
+        "SELECT name FROM pg_timezone_names \
+          WHERE lower(name) = lower($1) AND (name LIKE '%/%' OR name = 'UTC') \
+            AND name NOT LIKE 'posix/%' LIMIT 1",
+    )
+    .bind(timezone.trim())
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(PlayerSettingsError::UnknownTimezone)?;
+    if player_settings(&mut tx, player_id).await?.timezone == timezone {
+        return Ok(timezone);
+    }
+    let ready_at: Option<i64> = sqlx::query_scalar(
+        "SELECT EXTRACT(EPOCH FROM timezone_changed_at + make_interval(days => $2::INT))::BIGINT \
+           FROM player_settings \
+          WHERE player_id = $1 AND timezone_changed_at + make_interval(days => $2::INT) > now()",
+    )
+    .bind(player_id)
+    .bind(TIMEZONE_COOLDOWN_DAYS)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(ready_at) = ready_at {
+        return Err(PlayerSettingsError::TimezoneCooldown(ready_at));
+    }
+    sqlx::query(
+        "INSERT INTO player_settings (player_id, timezone, timezone_changed_at) \
+         VALUES ($1, $2, now()) ON CONFLICT (player_id) DO UPDATE \
+            SET timezone = EXCLUDED.timezone, timezone_changed_at = EXCLUDED.timezone_changed_at",
+    )
+    .bind(player_id)
+    .bind(&timezone)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(timezone)
+}

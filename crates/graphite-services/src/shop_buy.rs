@@ -347,7 +347,7 @@ mod tests {
         assert_eq!(shop_book_price(E::Mending, 1), None);
         assert_eq!(shop_book_price(E::Master, 1), None);
         // Sold by the spec, but no live activity uses it yet.
-        assert_eq!(shop_book_price(E::Knockback, 1), None);
+        assert_eq!(shop_book_price(E::Stabilize, 1), None);
         assert_eq!(
             parse_shop_book("luck of the sea iii"),
             Some((E::LuckOfTheSea, 3))

@@ -58,11 +58,12 @@ async fn tools_take_only_composed_enchants() {
     let (discord, player) = register(&store).await;
     for (definition, enchant, accepted) in [
         ("equipment.sword.iron", "SHARPNESS", true),
-        ("equipment.sword.iron", "SMITE", false),
+        ("equipment.sword.iron", "SMITE", true),
         ("equipment.pickaxe.iron", "EFFICIENCY", true),
         ("equipment.pickaxe.iron", "FORTUNE", true),
         ("equipment.pickaxe.iron", "SMELT", true),
-        ("equipment.pickaxe.iron", "TREASURE", false),
+        ("equipment.pickaxe.iron", "PICKAXE_TREASURE", true),
+        ("equipment.pickaxe.iron", "STABILIZE", false),
     ] {
         let target = item(&store, player, definition, "TOOL_LOCKER").await;
         let book = book(&store, player, enchant, 3).await;

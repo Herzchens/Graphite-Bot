@@ -23,6 +23,7 @@ pub enum CommandId {
     Trash,
     Open,
     Lottery,
+    Settings,
     Mine,
     Pay,
     Sell,
@@ -126,6 +127,8 @@ impl CommandId {
             Some(Self::Open)
         } else if token.eq_ignore_ascii_case("lottery") || token.eq_ignore_ascii_case("lot") {
             Some(Self::Lottery)
+        } else if token.eq_ignore_ascii_case("settings") || token.eq_ignore_ascii_case("set") {
+            Some(Self::Settings)
         } else if token.eq_ignore_ascii_case("bait") {
             Some(Self::Bait)
         } else if token.eq_ignore_ascii_case("mine") || token.eq_ignore_ascii_case("m") {

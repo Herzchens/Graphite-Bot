@@ -293,6 +293,7 @@ async fn obsidian_chasm_expeditions_settle_or_die_with_one_balanced_ledger_leg()
                 .unwrap();
                 assert_eq!(broken, 4);
             }
+            other => panic!("starter gear has no survival source: {other:?}"),
         }
         // One ledger transaction per operation, balanced, absent only when the net is zero.
         let (legs, sum): (i64, Option<i64>) = sqlx::query_as(
@@ -656,7 +657,7 @@ async fn protection_armor_is_composed_and_other_armor_enchants_fail_closed() {
     };
     enchant("PROTECTION").await;
     mine().await.unwrap();
-    enchant("THORN").await;
+    enchant("STABILIZE").await;
     sqlx::query("DELETE FROM player_manual_action_cooldowns WHERE player_id = $1")
         .bind(player)
         .execute(store.pool())
@@ -721,7 +722,7 @@ async fn tool_enchants_are_composed_and_others_fail_closed() {
         .execute(store.pool())
         .await
         .unwrap();
-    enchant("TREASURE").await;
+    enchant("STABILIZE").await;
     assert!(matches!(
         mine().await,
         Err(ManualMiningError::UnsupportedPickaxe)
