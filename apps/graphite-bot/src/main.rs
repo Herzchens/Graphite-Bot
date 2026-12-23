@@ -47,6 +47,7 @@ const BANK_INTEREST_SCAN_INTERVAL: Duration = Duration::from_secs(300);
 const BANK_INTEREST_BATCH_SIZE: u32 = 250;
 const BANK_INTEREST_MAX_BATCHES_PER_TICK: u8 = 8;
 const DISPLAY_ITEM_LIMIT: usize = 10;
+const NO_ACCOUNT: &str = "No Graphite account exists yet. Use /register after reading /tos.";
 
 #[derive(Clone)]
 struct App {
@@ -774,6 +775,37 @@ impl App {
                 return reply;
             }
         }
+        let open_to_everyone = matches!(
+            request.id,
+            CommandId::Help
+                | CommandId::Tos
+                | CommandId::Register
+                | CommandId::Leaderboard
+                | CommandId::Minigame
+        );
+        if !open_to_everyone {
+            match self
+                .store
+                .profile_for_discord(request.discord_user_id)
+                .await
+            {
+                Ok(Some(_)) => {}
+                Ok(None) => return Reply::private(NO_ACCOUNT),
+                Err(error) => return internal_error("load your account", error),
+            }
+        }
+        if matches!(
+            request.id,
+            CommandId::ItemBag | CommandId::CatchBag | CommandId::Fish | CommandId::Sell
+        ) && let Err(error) = graphite_services::claim_pending_deliveries_v1(
+            self.store.pool(),
+            request.discord_user_id,
+        )
+        .await
+        {
+            // The command itself still works; the deliveries stay pending for the next attempt.
+            warn!(%error, "pending deliveries could not be claimed");
+        }
         match request.id {
             CommandId::Help => Reply::private(
                 "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /fish, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher, /clan, /minigame (`g mg`), /forge, /repair, /smelt, /upgrade, /bind, /rebirth, /enchant, /combine, /slot, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; discard/Trash Recovery and unfinished gameplay systems remain unavailable.",
@@ -1104,9 +1136,7 @@ impl App {
                     render_stats(&stats) + &render_achievements(&stats)
                 ))
             }
-            Ok(None) => {
-                Reply::private("No Graphite account exists yet. Use /register after reading /tos.")
-            }
+            Ok(None) => Reply::private(NO_ACCOUNT),
             Err(error) => internal_error("load profile", error),
         }
     }
@@ -1122,9 +1152,7 @@ impl App {
                 profile.bank.get(),
                 profile.liability.get()
             )),
-            Ok(None) => {
-                Reply::private("No Graphite account exists yet. Use /register after reading /tos.")
-            }
+            Ok(None) => Reply::private(NO_ACCOUNT),
             Err(error) => internal_error("load balance", error),
         }
     }
@@ -1240,8 +1268,16 @@ impl App {
                     )
                     .expect("writing to a String cannot fail");
                 }
-                if snapshot.stacks.is_empty() {
-                    content.push_str("\nNo stack commodities stored.");
+                for item in snapshot.unique_items.iter().take(DISPLAY_ITEM_LIMIT) {
+                    append_item_line(&mut content, item);
+                    if let Some((enchant, level)) = snapshot.books.get(&item.item_instance_id) {
+                        use std::fmt::Write as _;
+                        write!(content, " — {enchant} {level}")
+                            .expect("writing to a String cannot fail");
+                    }
+                }
+                if snapshot.stacks.is_empty() && snapshot.unique_items.is_empty() {
+                    content.push_str("\nThe Item Bag is empty.");
                 }
                 Reply::private(content)
             }
@@ -4041,9 +4077,7 @@ fn item_error_reply(error: ItemError) -> Reply {
 
 fn soulbind_unbind_error_reply(error: SoulBindUnbindLifecycleError) -> Reply {
     match &error {
-        SoulBindUnbindLifecycleError::PlayerNotFound => {
-            Reply::private("No Graphite account exists yet. Use /register after reading /tos.")
-        }
+        SoulBindUnbindLifecycleError::PlayerNotFound => Reply::private(NO_ACCOUNT),
         SoulBindUnbindLifecycleError::Settlement(
             OrdinarySoulBindUnbindPreflightError::NotSoulBound,
         ) => Reply::private("That item is not currently SoulBound."),

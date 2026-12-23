@@ -10,6 +10,8 @@ const MAX_MUTATION_KEY_BYTES: usize = 128;
 const MAX_SOURCE_BYTES: usize = 128;
 const DELIVERED_EVENT_KIND: &str = "STACK_SUBDELIVERY_DELIVERED";
 const PENDING_EVENT_KIND: &str = "STACK_SUBDELIVERY_PENDING";
+const CLAIMED_EVENT_KIND: &str = "STACK_PENDING_CLAIMED";
+const CLAIM_MUTATION_KEY: &str = "item-bag:stack-pending-claim";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct StackDeliveryMutationRequest {
@@ -295,6 +297,155 @@ pub async fn apply_stack_delivery_mutation(
     .await?;
 
     Ok(receipt)
+}
+
+/// Moves pending stacks into the Item Bag, oldest first, as far as its slots allow.
+///
+/// A stack that only partly fits is split: the part that fits moves and the row keeps the rest, so
+/// a delivery larger than the free space is never stuck. Stacks that need no new slot may pass a
+/// blocked older one. Pending rows are the source of truth, so running this again cannot deliver a
+/// quantity twice. Returns how many units moved. Lock order: operation -> player/storage -> stacks.
+pub async fn claim_pending_stack_deliveries(
+    tx: &mut Transaction<'_, Postgres>,
+    operation_id: Uuid,
+    player_id: Uuid,
+) -> Result<i64, StackDeliveryMutationError> {
+    let operation = sqlx::query("SELECT player_id, state FROM operations WHERE id = $1 FOR UPDATE")
+        .bind(operation_id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(StackDeliveryMutationError::OperationNotFound)?;
+    if operation.try_get::<Option<Uuid>, _>("player_id")? != Some(player_id) {
+        return Err(StackDeliveryMutationError::OperationPlayerMismatch);
+    }
+    let operation_state: String = operation.try_get("state")?;
+    if operation_state != "PENDING" {
+        return Err(StackDeliveryMutationError::OperationTerminal(
+            operation_state,
+        ));
+    }
+    let player = sqlx::query(
+        "SELECT p.status, s.item_bag_level FROM players p \
+           JOIN player_storage_profiles s ON s.player_id = p.id \
+          WHERE p.id = $1 AND p.status <> 'DELETED' FOR UPDATE OF p, s",
+    )
+    .bind(player_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(StackDeliveryMutationError::PlayerNotFound)?;
+    let status: String = player.try_get("status")?;
+    if status != "ACTIVE" {
+        return Err(StackDeliveryMutationError::AccountFrozen(status));
+    }
+    let capacity = item_bag_capacity_slots(player.try_get("item_bag_level")?)?;
+    let mut used = item_bag_used_slots(tx, player_id).await?;
+
+    let rows = sqlx::query(
+        "SELECT p.id, p.definition_key, p.definition_version, p.quantity, d.stack_limit \
+           FROM pending_asset_deliveries p \
+           JOIN item_definition_versions d \
+             ON d.key = p.definition_key AND d.version = p.definition_version \
+          WHERE p.player_id = $1 AND p.state = 'PENDING' AND p.desired_location = 'ITEM_BAG' \
+            AND p.item_instance_id IS NULL \
+          ORDER BY p.created_at, p.id FOR UPDATE OF p",
+    )
+    .bind(player_id)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    let mut moved_total = 0_i64;
+    let mut moves = Vec::new();
+    for row in rows {
+        let pending_id: Uuid = row.try_get("id")?;
+        let key: String = row.try_get("definition_key")?;
+        let version: i32 = row.try_get("definition_version")?;
+        let quantity: i64 = row.try_get("quantity")?;
+        let stack_limit = row
+            .try_get::<Option<i64>, _>("stack_limit")?
+            .filter(|limit| *limit > 0)
+            .ok_or(StackDeliveryMutationError::InvalidStackDefinition)?;
+        let held: i64 = sqlx::query_scalar(
+            "SELECT quantity FROM item_stacks WHERE player_id = $1 AND definition_key = $2 \
+                AND definition_version = $3 AND location = 'ITEM_BAG'",
+        )
+        .bind(player_id)
+        .bind(&key)
+        .bind(version)
+        .fetch_optional(&mut **tx)
+        .await?
+        .unwrap_or(0);
+        let held_slots = slots_for_quantity(held, stack_limit)?;
+        // The bag may already be over its capacity; then only space inside held slots is free.
+        let slots = held_slots + capacity.saturating_sub(used);
+        let room = i128::from(slots) * i128::from(stack_limit) - i128::from(held);
+        let moved = i64::try_from(room.clamp(0, i128::from(quantity)))
+            .map_err(|_| ItemError::ArithmeticOverflow)?;
+        if moved == 0 {
+            continue;
+        }
+        let after = held
+            .checked_add(moved)
+            .ok_or(ItemError::ArithmeticOverflow)?;
+        sqlx::query(
+            "INSERT INTO item_stacks (player_id, definition_key, definition_version, location, \
+             quantity) VALUES ($1, $2, $3, 'ITEM_BAG', $4) \
+             ON CONFLICT (player_id, definition_key, definition_version, location) \
+             DO UPDATE SET quantity = item_stacks.quantity + EXCLUDED.quantity, updated_at = now()",
+        )
+        .bind(player_id)
+        .bind(&key)
+        .bind(version)
+        .bind(moved)
+        .execute(&mut **tx)
+        .await?;
+        let resolved = if moved == quantity {
+            sqlx::query(
+                "UPDATE pending_asset_deliveries SET state = 'CLAIMED', resolved_at = now() \
+                  WHERE id = $1 AND state = 'PENDING'",
+            )
+            .bind(pending_id)
+            .execute(&mut **tx)
+            .await?
+        } else {
+            sqlx::query(
+                "UPDATE pending_asset_deliveries SET quantity = quantity - $2 \
+                  WHERE id = $1 AND state = 'PENDING'",
+            )
+            .bind(pending_id)
+            .bind(moved)
+            .execute(&mut **tx)
+            .await?
+        };
+        if resolved.rows_affected() != 1 {
+            return Err(StackDeliveryMutationError::MutationConflict);
+        }
+        used = used - held_slots + slots_for_quantity(after, stack_limit)?;
+        moved_total = moved_total
+            .checked_add(moved)
+            .ok_or(ItemError::ArithmeticOverflow)?;
+        moves.push(serde_json::json!({
+            "pending_delivery_id": pending_id,
+            "definition_key": key,
+            "definition_version": version,
+            "moved": moved,
+            "left_pending": quantity - moved,
+        }));
+    }
+    if !moves.is_empty() {
+        sqlx::query(
+            "INSERT INTO asset_events (id, operation_id, mutation_key, player_id, event_kind, \
+             payload) VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(OperationId::new().as_uuid())
+        .bind(operation_id)
+        .bind(CLAIM_MUTATION_KEY)
+        .bind(player_id)
+        .bind(CLAIMED_EVENT_KIND)
+        .bind(serde_json::json!({ "moves": moves }))
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(moved_total)
 }
 
 fn validate_input(

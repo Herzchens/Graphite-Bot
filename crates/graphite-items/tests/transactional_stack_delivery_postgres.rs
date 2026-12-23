@@ -1,5 +1,6 @@
 use graphite_items::{
     StackDeliveryMutationError, StackDeliveryMutationRequest, apply_stack_delivery_mutation,
+    claim_pending_stack_deliveries,
 };
 use graphite_store::PgStore;
 use serde_json::json;
@@ -444,6 +445,82 @@ fn request(
 fn positive_snowflake(nonce: Uuid) -> i64 {
     let raw = u64::from_be_bytes(nonce.as_bytes()[..8].try_into().unwrap());
     i64::try_from((raw % 8_000_000_000_000_000_000_u64).max(1)).unwrap()
+}
+
+#[tokio::test]
+async fn pending_stacks_move_as_far_as_they_fit_and_never_twice() {
+    let Ok(database_url) = std::env::var("DATABASE_URL") else {
+        eprintln!("DATABASE_URL is not set; skipping PostgreSQL integration test");
+        return;
+    };
+    let store = PgStore::connect(&database_url).await.unwrap();
+    store.migrate().await.unwrap();
+    let nonce = Uuid::now_v7();
+    let discord_user_id = positive_snowflake(nonce);
+    let player_id = Uuid::now_v7();
+    sqlx::query("INSERT INTO players (id, discord_user_id) VALUES ($1, $2)")
+        .bind(player_id)
+        .bind(discord_user_id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let filler = format!("test.stack.claim.filler.{nonce}");
+    seed_single_version_definition(&store, &filler, 1).await;
+    let ore = format!("test.stack.claim.ore.{nonce}");
+    seed_single_version_definition(&store, &ore, 10).await;
+    let set_filler = async |quantity: i64| {
+        sqlx::query(
+            "INSERT INTO item_stacks (player_id, definition_key, definition_version, location, \
+             quantity) VALUES ($1, $2, 1, 'ITEM_BAG', $3) \
+             ON CONFLICT (player_id, definition_key, definition_version, location) \
+             DO UPDATE SET quantity = EXCLUDED.quantity",
+        )
+        .bind(player_id)
+        .bind(&filler)
+        .bind(quantity)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    };
+    // The bag has 36 slots; all of them are taken, so 25 ore must wait.
+    set_filler(36).await;
+    let operation = seed_pending_operation(&store, player_id, discord_user_id, &nonce).await;
+    let mut tx = store.pool().begin().await.unwrap();
+    let delivery = request(operation, player_id, "test:ore", &ore, 1, 25, "TEST");
+    assert!(
+        apply_stack_delivery_mutation(&mut tx, &delivery)
+            .await
+            .unwrap()
+            .pending
+    );
+    tx.commit().await.unwrap();
+
+    let claim = async || {
+        let operation =
+            seed_pending_operation(&store, player_id, discord_user_id, &Uuid::now_v7()).await;
+        let mut tx = store.pool().begin().await.unwrap();
+        let moved = claim_pending_stack_deliveries(&mut tx, operation, player_id)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        moved
+    };
+    assert_eq!(claim().await, 0, "no slot is free");
+    set_filler(34).await;
+    assert_eq!(claim().await, 20, "two free slots hold twenty");
+    assert_eq!(claim().await, 0);
+    set_filler(1).await;
+    assert_eq!(claim().await, 5, "the rest was kept, not lost");
+    assert_eq!(claim().await, 0);
+    let held: i64 = sqlx::query_scalar(
+        "SELECT quantity FROM item_stacks WHERE player_id = $1 AND definition_key = $2",
+    )
+    .bind(player_id)
+    .bind(&ore)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(held, 25);
 }
 
 async fn seed_single_version_definition(store: &PgStore, key: &str, stack_limit: i64) {
