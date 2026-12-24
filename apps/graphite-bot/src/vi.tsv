@@ -22,6 +22,7 @@
 **Trade, revision {}**{}	**Trade, bản sửa đổi {}**{}
 **Trivia** ({}, {} Money, {} s): {}	**Trivia** ({}, {} Money, {} s): {}
 **World weekly goal**: {}/{} manual actions by everyone. Ends <t:{}:R>.	**Mục tiêu tuần của thế giới**: {}/{} thao tác thủ công của mọi người. Kết thúc <t:{}:R>.
+**Your Minigame records**	**Kỷ lục Minigame của bạn**
 **Your listings**	**Tin đăng của bạn**
 **Your party** `{}` ({}): [{}] {}	**Nhóm của bạn** `{}` ({}): [{}] {}
 **[{}] {}** Lv {} ({} progress) | {} | {}/40 members | Weekly XP: {}	**[{}] {}** Lv {} (tiến độ {}) | {} | {}/40 thành viên | XP tuần: {}
@@ -127,6 +128,16 @@ Case number	Số vụ việc
 Cast in {}:	Quăng câu tại {}:
 Cast your equipped Fishing Rod	Quăng Fishing Rod đang trang bị
 CatchBag Lv{} — {}/{} kg	CatchBag Lv{} — {}/{} kg
+Category: Animals	Chủ đề: Động vật
+Category: At home	Chủ đề: Trong nhà
+Category: Common words	Chủ đề: Từ thông dụng
+Category: Food	Chủ đề: Món ăn
+Category: Jobs	Chủ đề: Nghề nghiệp
+Category: Nature	Chủ đề: Thiên nhiên
+Category: Sayings	Chủ đề: Thành ngữ
+Category: Science	Chủ đề: Khoa học
+Category: Sports	Chủ đề: Thể thao
+Category: Tools and travel	Chủ đề: Dụng cụ và đi lại
 Category: {} | Rarity: {}	Loại: {} | Độ hiếm: {}
 Chain finished! New word: **{}**	Đã hoàn thành chuỗi! Từ mới: **{}**
 Changing chat XP needs the Manage Channels permission.	Đổi chat XP cần quyền Manage Channels.
@@ -262,6 +273,8 @@ Hangman multiplayer (2-8 players, no rewards): `g mg hroom create [coop|race]`, 
 Hangman {} lobby open (2-8 players)! `g mg hroom join`, then the owner runs `g mg hroom start`.	Phòng chờ Hangman {} đã mở (2-8 người chơi)! `g mg hroom join`, rồi chủ phòng chạy `g mg hroom start`.
 Hangman: a letter, `daily`, or `room` for a group	Hangman: một chữ cái, `daily`, hoặc `room` để chơi nhóm
 Hangman: {}	Hangman: {}
+Hard Mode: letter {} must stay {} (no guess used)	Hard Mode: chữ thứ {} phải giữ là {} (không mất lượt đoán)
+Hard Mode: your guess must contain {} (no guess used)	Hard Mode: từ đoán phải có chữ {} (không mất lượt đoán)
 Hide me	Ẩn tôi
 Hide one profile section	Ẩn một mục trong hồ sơ
 Hint ({} reveal(s)): {}	Gợi ý ({} lần mở): {}
@@ -271,6 +284,7 @@ Inbox only	Chỉ hộp thư
 Inspect or mark one owned item instance	Xem hoặc đánh dấu một item bạn sở hữu
 Install or remove tool	Lắp hoặc gỡ công cụ
 Installed `{}`.	Đã lắp `{}`.
+Internal error; please try again in a moment.	Lỗi nội bộ; bạn thử lại sau ít phút nhé.
 Invalid Bank request.	Yêu cầu Bank không hợp lệ.
 Invalid Bank syntax. Use `/bank`, `/bank deposit:<amount>`, `/bank withdraw:<amount>`, `g bank`, `g bank deposit <amount>`, or `g bank withdraw <amount>`.	Cú pháp Bank không hợp lệ. Hãy dùng `/bank`, `/bank deposit:<amount>`, `/bank withdraw:<amount>`, `g bank`, `g bank deposit <amount>`, hoặc `g bank withdraw <amount>`.
 Invalid registration request.	Yêu cầu đăng ký không hợp lệ.
@@ -324,7 +338,7 @@ Math Rush {} lobby open ({}s)! `g mg mrush join`, then the owner runs `g mg mrus
 Math Rush {} starts ({}s)! Play privately: `/minigame input:mrush show`, then `mrush answer <n>` or `mrush skip`.	Math Rush {} bắt đầu ({}s)! Chơi riêng: `/minigame input:mrush show`, rồi `mrush answer <n>` hoặc `mrush skip`.
 Math Rush {} starts ({}s)! Post the answer as a number; `g mg mrush skip` votes to skip.	Math Rush {} bắt đầu ({}s)! Gửi đáp án dạng số; `g mg mrush skip` để bỏ phiếu bỏ qua.
 Math Rush, Wordle and Hangman	Math Rush, Wordle và Hangman
-Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Daily Guessr (once a day, up to 4,000 Money): `g mg daily guessr [en|vi]`, then `g mg daily guess <country>` x5. Guessr Streak: `g mg streak [en|vi]`, then `g mg sguess <country>` until the first miss (10 min cooldown). Guessr flags: `g mg guessr [en|vi] [easy|normal|hard|expert]`, then `g mg guess <country>` (one guess) or `g mg guessr reveal`. Trivia practice (no rewards): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20]`, then `g mg answer <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room), `g mg werewolf` (Voice Werewolf in Vietnamese), `g mg troom` (Trivia Co-op/Room), `g mg groom` (Guessr Co-op/Room). No AI, solver or macro in rewarded games.	Math Rush: `g mg math`, rồi `g mg <number>` hoặc `g mg skip`. Wordle: `g mg wordle`, rồi `g mg <word>`. Wordle hằng ngày (mỗi ngày một lần, 2,500 Money): `g mg daily`, rồi `g mg daily <word>`. Hangman hằng ngày: `g mg daily hangman`, rồi `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, rồi `g mg <letter>` hoặc `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, rồi `g mg type <text>`. Guessr hằng ngày (mỗi ngày một lần, tối đa 4,000 Money): `g mg daily guessr [en|vi]`, rồi `g mg daily guess <country>` x5. Guessr Streak: `g mg streak [en|vi]`, rồi `g mg sguess <country>` cho đến khi đoán sai lần đầu (thời gian chờ 10 phút). Cờ Guessr: `g mg guessr [en|vi] [easy|normal|hard|expert]`, rồi `g mg guess <country>` (đoán một lần) hoặc `g mg guessr reveal`. Luyện Trivia (không có thưởng): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20]`, rồi `g mg answer <text>`. Bomb Party, Two Truths and a Lie và Typing Race (nhiều người chơi, không có thưởng): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room), `g mg werewolf` (Voice Werewolf bằng tiếng Việt), `g mg troom` (Trivia Co-op/Room), `g mg groom` (Guessr Co-op/Room). Không dùng AI, công cụ giải hay macro trong các trò có thưởng.
+Math Rush: `g mg math [profile]`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle [hard]`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Daily Guessr (once a day, up to 4,000 Money): `g mg daily guessr [en|vi]`, then `g mg daily guess <country>` x5. Guessr Streak: `g mg streak [en|vi]`, then `g mg sguess <country>` until the first miss (10 min cooldown). Guessr flags: `g mg guessr [en|vi] [easy|normal|hard|expert]`, then `g mg guess <country>` (one guess) or `g mg guessr reveal`. Trivia practice (no rewards): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20]`, then `g mg answer <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room), `g mg werewolf` (Voice Werewolf in Vietnamese), `g mg troom` (Trivia Co-op/Room), `g mg groom` (Guessr Co-op/Room). Your records: `g mg records`. No AI, solver or macro in rewarded games.	Math Rush: `g mg math [profile]`, rồi `g mg <number>` hoặc `g mg skip`. Wordle: `g mg wordle [hard]`, rồi `g mg <word>`. Wordle hằng ngày (mỗi ngày một lần, 2,500 Money): `g mg daily`, rồi `g mg daily <word>`. Hangman hằng ngày: `g mg daily hangman`, rồi `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, rồi `g mg <letter>` hoặc `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, rồi `g mg type <text>`. Guessr hằng ngày (mỗi ngày một lần, tối đa 4,000 Money): `g mg daily guessr [en|vi]`, rồi `g mg daily guess <country>` x5. Guessr Streak: `g mg streak [en|vi]`, rồi `g mg sguess <country>` cho đến khi đoán sai lần đầu (thời gian chờ 10 phút). Cờ Guessr: `g mg guessr [en|vi] [easy|normal|hard|expert]`, rồi `g mg guess <country>` (đoán một lần) hoặc `g mg guessr reveal`. Luyện Trivia (không có thưởng): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20]`, rồi `g mg answer <text>`. Bomb Party, Two Truths and a Lie và Typing Race (nhiều người chơi, không có thưởng): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room), `g mg werewolf` (Voice Werewolf bằng tiếng Việt), `g mg troom` (Trivia Co-op/Room), `g mg groom` (Guessr Co-op/Room). Không dùng AI, công cụ giải hay macro trong các trò có thưởng. Kỷ lục của bạn: `g mg records`.
 Math Rush: a number, or `room` for a group	Math Rush: một số, hoặc `room` để chơi nhóm
 Math Rush: {}	Math Rush: {}
 Mending Activity EXP arithmetic exceeded supported integer bounds	phép tính Activity EXP của Mending vượt quá giới hạn số nguyên được hỗ trợ
@@ -369,6 +383,7 @@ No current Terms of Service has been configured by the operator. Registration is
 No equipment is currently equipped.	Hiện chưa trang bị gì.
 No event is running.	Không có sự kiện nào đang diễn ra.
 No findings.	Không có phát hiện nào.
+No finished rewarded games yet.	Bạn chưa hoàn thành ván có thưởng nào.
 No listings for that item.	Không có tin đăng nào cho item đó.
 No notifications yet.	Chưa có thông báo nào.
 No open appeals.	Không có kháng nghị nào đang chờ.
@@ -711,10 +726,12 @@ Usage: `g master buy` (a Master I book, 250,000 Activity EXP), `g master upgrade
 Usage: `g mg bomb create [en|vi]`.	Cách dùng: `g mg bomb create [en|vi]`.
 Usage: `g mg groom create [coop|room] [en|vi] [easy|normal|hard|expert]`.	Cách dùng: `g mg groom create [coop|room] [en|vi] [easy|normal|hard|expert]`.
 Usage: `g mg hroom create [coop|race]`.	Cách dùng: `g mg hroom create [coop|race]`.
+Usage: `g mg mrush create [coop|room] [30-180 seconds] [profile]`.	Cách dùng: `g mg mrush create [coop|room] [30-180 seconds] [profile]`.
 Usage: `g mg mrush create [coop|room] [30-180 seconds]`.	Cách dùng: `g mg mrush create [coop|room] [30-180 seconds]`.
 Usage: `g mg race create [en|vi] [sprint|standard|endurance]`.	Cách dùng: `g mg race create [en|vi] [sprint|standard|endurance]`.
 Usage: `g mg relay create [en|vi] [sprint|standard|endurance]`.	Cách dùng: `g mg relay create [en|vi] [sprint|standard|endurance]`.
 Usage: `g mg troom create [coop|room|team] [en|vi] [easy|normal|hard|expert]`.	Cách dùng: `g mg troom create [coop|room|team] [en|vi] [easy|normal|hard|expert]`.
+Usage: `g mg truths create [author seconds 30-180] [vote seconds 15-90]`.	Cách dùng: `g mg truths create [author seconds 30-180] [vote seconds 15-90]`.
 Usage: `g mg wroom create [coop|race]`.	Cách dùng: `g mg wroom create [coop|race]`.
 Usage: `g op werewolf [report number]`.	Cách dùng: `g op werewolf [report number]`.
 Usage: `g quest`, `g quest claim`, `g quest reroll <daily|weekly> <1-3>`, `g quest coop`, `g quest coop <create|public|queue> <1-3>`, `g quest coop join <code>`, `g quest coop <start|leave|claim>`, `g quest server [claim]` or `g quest world`.	Cách dùng: `g quest`, `g quest claim`, `g quest reroll <daily|weekly> <1-3>`, `g quest coop`, `g quest coop <create|public|queue> <1-3>`, `g quest coop join <code>`, `g quest coop <start|leave|claim>`, `g quest server [claim]` hoặc `g quest world`.
@@ -882,6 +899,7 @@ armor allocation arithmetic overflowed	phép tính phân bổ giáp bị tràn s
 armor piece identifiers must be unique	mã định danh các mảnh giáp phải khác nhau
 armor piece integrity must be positive; broken pieces are omitted	độ bền của mảnh giáp phải là số dương; mảnh đã hỏng được bỏ qua
 at least two players are needed	cần ít nhất hai người chơi
+authors get 30-180 seconds and votes 15-90 seconds	người viết có 30-180 giây, bỏ phiếu có 15-90 giây
 automation Mending is defined only for Pickaxe and Fishing Rod; got {}	Mending tự động chỉ áp dụng cho Pickaxe và Fishing Rod; nhận được {}
 available input/fuel quantities cannot be negative	lượng nguyên liệu/nhiên liệu có sẵn không được âm
 bank amount must be a positive integer	số tiền bank phải là số nguyên dương
@@ -1093,6 +1111,7 @@ read the server settings	đọc cài đặt của server
 read the world goal	đọc mục tiêu toàn cầu
 read your cases	đọc hồ sơ xử lý của bạn
 read your notifications	đọc thông báo của bạn
+read your records	đọc kỷ lục của bạn
 read your settings	đọc cài đặt của bạn
 read your storage	đọc kho của bạn
 read your trash	đọc thùng rác của bạn
@@ -1347,6 +1366,7 @@ your timezone can change again <t:{}:R>	bạn có thể đổi múi giờ lại 
 {} tickets at {} Money each, at most {} per person. One ticket wins {} Money. Unsold tickets belong to the house, so a round can end without a winner. Buy with `/lottery tickets:<1 or 2>`.	{} vé, giá {} Money mỗi vé, mỗi người tối đa {}. Một vé trúng {} Money. Vé chưa bán thuộc về nhà cái, nên một vòng có thể kết thúc mà không có người thắng. Mua bằng `/lottery tickets:<1 or 2>`.
 {} tries left.	Còn {} lần thử.
 {} v{} [{}] ×{} ({}/{} slots)	{} v{} [{}] ×{} ({}/{} ô)
+{} words per minute; your best is {}.	{} từ mỗi phút; tốt nhất của bạn là {}.
 {} {} Bait ×{}	{} {} Bait ×{}
 {} {}: you got {}.{}	{} {}: bạn nhận được {}.{}
 {}**{}** (score {}, {}s left)	{}**{}** (điểm {}, còn {}s)
@@ -1355,6 +1375,9 @@ your timezone can change again <t:{}:R>	bạn có thể đổi múi giờ lại 
 {}. <@{}> — {} mistakes	{}. <@{}> — {} lần sai
 {}. The enchant leaves the gear for good. With `recover`, a Blank Enchant Book is used up too and saves the enchant half of the time.	{}. Enchant sẽ rời khỏi trang bị vĩnh viễn. Với `recover`, một Blank Enchant Book cũng bị dùng và có một nửa cơ hội giữ lại được enchant.
 {}. [{}] {} — {} units — {} Money, {} AEXP, {} XP shared	{}. [{}] {} — {} đơn vị — {} Money, {} AEXP, {} XP chia chung
+{}: won {} of {}	{}: thắng {}/{}
+{}: won {} of {}, best {} correct	{}: thắng {}/{}, tốt nhất {} câu đúng
+{}: won {} of {}, best {} words per minute	{}: thắng {}/{}, tốt nhất {} từ mỗi phút
 {}{} {} [{}] {} {}/{} — {} Money, {} AEXP, {} XP{}	{}{} {} [{}] {} {}/{} — {} Money, {} AEXP, {} XP{}
 — <@{}> did not finish	— <@{}> không về đích
 — <@{}> did not solve it	— <@{}> không giải được

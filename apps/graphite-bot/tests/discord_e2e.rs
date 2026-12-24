@@ -576,6 +576,35 @@ async fn a_previewed_price_is_paid_once_with_a_button_by_its_owner() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn minigame_modes_can_be_chosen_and_leave_a_record() {
+    let Some(world) = World::start("modes").await else {
+        return;
+    };
+    let (player, other) = (player(0), player(1));
+    register(&world, &[player, other]).await;
+    let algebra = world.say(player, "g mg math algebra").await;
+    assert!(algebra.contains("x = ?"), "{algebra}");
+    let none = world.say(player, "g mg records").await;
+    assert!(none.contains("No finished rewarded games yet"), "{none}");
+    sqlx::query("UPDATE minigame_math_runs SET deadline = clock_timestamp() - interval '1 second'")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let over = world.say(player, "g mg 1").await;
+    assert!(over.contains("Run over"), "{over}");
+    let records = world.say(player, "g mg records").await;
+    assert!(
+        records.contains("Math Rush algebra: won 0 of 1, best 0 correct"),
+        "{records}"
+    );
+    let hangman = world.say(other, "g mg hangman easy").await;
+    assert!(
+        hangman.contains("Category: ") && hangman.contains("+---+"),
+        "{hangman}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_answer_to_a_typed_command_never_pings_anyone() {
     let Some(world) = World::start("pings").await else {
         return;

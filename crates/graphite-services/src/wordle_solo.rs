@@ -1,9 +1,9 @@
 //! Wordle-style Solo (Spec §93.12): English, five letters, six guesses.
 //!
-//! PROPOSED: secrets are drawn uniformly from the five-letter common words; an abandoned board is
-//! closed by the next Wordle input. Hard Mode, Daily, Co-op and Race are not implemented.
+//! PROPOSED: secrets are drawn uniformly from the curated solutions; an abandoned board is closed by
+//! the next Wordle input. Hard Mode pays the same.
 
-use graphite_content::words::{common_english_words, is_english_word};
+use graphite_content::words::{is_english_word, wordle_solutions};
 use graphite_core::{DomainRng, OperationId, RootSeed};
 use graphite_progression::lock_account_xp_settlement_context;
 use serde::{Deserialize, Serialize};
@@ -15,6 +15,7 @@ use uuid::Uuid;
 use crate::minigame_envelope::{
     EnvelopeError, MinigameRewardV1, SoloGame, pay_minigame_reward, solo_game_live, solo_start_wait,
 };
+use crate::minigame_records::record_game;
 use crate::request_operation::{
     RequestOperationError, RequestResolution, finalize_request_operation, lock_request_operation,
 };
@@ -23,7 +24,7 @@ const SOLVE_MONEY: [i64; 6] = [1_800, 1_500, 1_200, 1_000, 850, 700];
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WordleInput {
-    Start,
+    Start { hard: bool },
     Guess(String),
 }
 
@@ -63,6 +64,10 @@ pub enum WordleError {
     TooFast,
     #[error("that is not a five-letter word I know (no guess used)")]
     UnknownWord,
+    #[error("Hard Mode: letter {0} must stay {1} (no guess used)")]
+    HardPlace(usize, char),
+    #[error("Hard Mode: your guess must contain {0} (no guess used)")]
+    HardLetter(char),
     #[error("you already tried that (no guess used)")]
     Repeated,
     #[error("today's Daily Wordle is already finished; come back tomorrow")]
@@ -104,6 +109,33 @@ pub(crate) fn marks(secret: &str, guess: &str) -> String {
     out.iter().map(|mark| char::from(*mark)).collect()
 }
 
+/// Hard Mode: every revealed letter must be used again, and a placed one in its place.
+pub(crate) fn check_hard(secret: &str, guesses: &[String], guess: &str) -> Result<(), WordleError> {
+    let count = |word: &str, letter: char| word.chars().filter(|other| *other == letter).count();
+    for earlier in guesses {
+        let marks = marks(secret, earlier);
+        let revealed: Vec<(char, char)> = earlier.chars().zip(marks.chars()).collect();
+        for (index, (letter, mark)) in revealed.iter().enumerate() {
+            if *mark == 'G' && guess.chars().nth(index) != Some(*letter) {
+                return Err(WordleError::HardPlace(
+                    index + 1,
+                    letter.to_ascii_uppercase(),
+                ));
+            }
+        }
+        for (letter, _) in revealed.iter().filter(|(_, mark)| *mark != '-') {
+            let known = revealed
+                .iter()
+                .filter(|(other, mark)| other == letter && *mark != '-')
+                .count();
+            if count(guess, *letter) < known {
+                return Err(WordleError::HardLetter(letter.to_ascii_uppercase()));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Handles one Wordle input in a single request-keyed transaction.
 pub async fn commit_wordle_request_v1(
     mut tx: Transaction<'_, Postgres>,
@@ -113,7 +145,8 @@ pub async fn commit_wordle_request_v1(
 ) -> Result<WordleReceiptV1, WordleError> {
     let actor = i64::try_from(discord_user_id).map_err(|_| WordleError::PlayerNotFound)?;
     let request = match &input {
-        WordleInput::Start => "start".to_owned(),
+        WordleInput::Start { hard: false } => "start".to_owned(),
+        WordleInput::Start { hard: true } => "start:hard".to_owned(),
         WordleInput::Guess(word) => format!("guess:{word}"),
     };
     let hash = blake3::hash(format!("graphite.operation.wordle.v1:{request}").as_bytes());
@@ -145,7 +178,7 @@ pub async fn commit_wordle_request_v1(
         .execute(&mut *tx)
         .await?;
     let row = sqlx::query(
-        "SELECT secret, guesses, expires_at <= clock_timestamp() AS expired, \
+        "SELECT secret, guesses, hard, expires_at <= clock_timestamp() AS expired, \
                 next_input_at > clock_timestamp() AS early \
            FROM minigame_wordle_runs WHERE player_id = $1 FOR UPDATE",
     )
@@ -165,8 +198,8 @@ pub async fn commit_wordle_request_v1(
         None => false,
     };
     match (input, row) {
-        (WordleInput::Start, Some(_)) if !expired => return Err(WordleError::BoardOpen),
-        (WordleInput::Start, _) => start(&mut tx, operation_id, player_id).await?,
+        (WordleInput::Start { .. }, Some(_)) if !expired => return Err(WordleError::BoardOpen),
+        (WordleInput::Start { hard }, _) => start(&mut tx, operation_id, player_id, hard).await?,
         (WordleInput::Guess(_), None) => return Err(WordleError::NoBoard),
         (WordleInput::Guess(_), Some(row)) if expired => {
             receipt.status = WordleStatus::Expired;
@@ -185,11 +218,17 @@ pub async fn commit_wordle_request_v1(
             if guesses.contains(&guess) {
                 return Err(WordleError::Repeated);
             }
+            if row.try_get("hard")? {
+                check_hard(&secret, &guesses, &guess)?;
+            }
             guesses.push(guess.clone());
             receipt.board = guesses
                 .iter()
                 .map(|word| (word.clone(), marks(&secret, word)))
                 .collect();
+            if guess == secret || guesses.len() == SOLVE_MONEY.len() {
+                record_game(&mut tx, player_id, "wordle", guess == secret, None).await?;
+            }
             if guess == secret {
                 receipt.status = WordleStatus::Solved;
                 let base = *SOLVE_MONEY
@@ -250,6 +289,7 @@ async fn start(
     tx: &mut Transaction<'_, Postgres>,
     operation_id: Uuid,
     player_id: Uuid,
+    hard: bool,
 ) -> Result<(), WordleError> {
     if solo_game_live(tx, player_id).await? {
         return Err(WordleError::OtherGameLive);
@@ -266,11 +306,7 @@ async fn start(
         root.try_into()
             .map_err(|_| WordleError::InvalidStoredState)?,
     );
-    let secrets: Vec<&str> = common_english_words()
-        .iter()
-        .copied()
-        .filter(|word| word.len() == 5)
-        .collect();
+    let secrets = wordle_solutions();
     let index = DomainRng::derive(
         root,
         OperationId::from_uuid(operation_id),
@@ -283,13 +319,14 @@ async fn start(
     .and_then(|index| usize::try_from(index).ok())
     .ok_or(WordleError::InvalidStoredState)?;
     sqlx::query(
-        "INSERT INTO minigame_wordle_runs (player_id, secret, expires_at, next_input_at) \
-         VALUES ($1, $2, clock_timestamp() + interval '10 minutes', clock_timestamp()) \
-         ON CONFLICT (player_id) DO UPDATE SET secret = EXCLUDED.secret, guesses = '{}', \
+        "INSERT INTO minigame_wordle_runs (player_id, secret, hard, expires_at, next_input_at) \
+         VALUES ($1, $2, $3, clock_timestamp() + interval '10 minutes', clock_timestamp()) \
+         ON CONFLICT (player_id) DO UPDATE SET secret = EXCLUDED.secret, guesses = '{}', hard = EXCLUDED.hard, \
              expires_at = EXCLUDED.expires_at, next_input_at = EXCLUDED.next_input_at",
     )
     .bind(player_id)
     .bind(secrets[index])
+    .bind(hard)
     .execute(&mut **tx)
     .await?;
     sqlx::query(
@@ -303,7 +340,23 @@ async fn start(
 
 #[cfg(test)]
 mod tests {
-    use super::marks;
+    use super::{WordleError, check_hard, marks};
+
+    #[test]
+    fn hard_mode_keeps_placed_and_revealed_letters() {
+        let tried = ["crate".to_owned()];
+        // The secret "caper": c is placed; r, a and e are elsewhere.
+        assert!(check_hard("caper", &tried, "caper").is_ok());
+        assert!(matches!(
+            check_hard("caper", &tried, "racer"),
+            Err(WordleError::HardPlace(1, 'C'))
+        ));
+        assert!(matches!(
+            check_hard("caper", &tried, "chair"),
+            Err(WordleError::HardLetter('E'))
+        ));
+        assert!(check_hard("caper", &[], "zebra").is_ok());
+    }
 
     #[test]
     fn duplicate_letters_are_counted_as_a_multiset() {

@@ -1,9 +1,9 @@
 use std::time::Duration;
 
 use graphite_services::{
-    BombError, MathRoomEvent, MathRoomMode, RoomInput, math_coop_message_v1, math_coop_skip_v1,
-    math_room_create_v1, math_room_input_v1, math_room_join_v1, math_room_leave_v1,
-    math_room_start_v1, math_room_sweep_v1,
+    BombError, MathProfile, MathRoomEvent, MathRoomMode, RoomInput, math_coop_message_v1,
+    math_coop_skip_v1, math_room_create_v1, math_room_input_v1, math_room_join_v1,
+    math_room_leave_v1, math_room_start_v1, math_room_sweep_v1,
 };
 use graphite_store::PgStore;
 use uuid::Uuid;
@@ -14,6 +14,13 @@ fn unique() -> u64 {
 
 /// Solves a statement of the form `a + b`, `a - b` or `a × b` independently of the generator.
 fn solve(statement: &str) -> i64 {
+    // Algebra: "ax + b = c, x = ?".
+    if let Some(equation) = statement.strip_suffix(", x = ?") {
+        let (left, total) = equation.split_once(" = ").unwrap();
+        let (factor, extra) = left.split_once("x + ").unwrap();
+        let [total, factor, extra] = [total, factor, extra].map(|n| n.parse::<i64>().unwrap());
+        return (total - extra) / factor;
+    }
     let parts: Vec<&str> = statement.split(' ').collect();
     let (a, b): (i64, i64) = (parts[0].parse().unwrap(), parts[2].parse().unwrap());
     match parts[1] {
@@ -51,12 +58,29 @@ async fn math_coop_shares_a_stream_with_majority_skips() {
     let (a, b, c) = (base + 11, base + 12, base + 13);
 
     assert!(matches!(
-        math_room_create_v1(pool, guild, channel, a, MathRoomMode::CoOp, Some(29)).await,
+        math_room_create_v1(
+            pool,
+            guild,
+            channel,
+            a,
+            MathRoomMode::CoOp,
+            Some(29),
+            MathProfile::Arithmetic
+        )
+        .await,
         Err(BombError::BadStatement(_))
     ));
-    math_room_create_v1(pool, guild, channel, a, MathRoomMode::CoOp, Some(30))
-        .await
-        .unwrap();
+    math_room_create_v1(
+        pool,
+        guild,
+        channel,
+        a,
+        MathRoomMode::CoOp,
+        Some(30),
+        MathProfile::Algebra,
+    )
+    .await
+    .unwrap();
     math_room_join_v1(pool, channel, b).await.unwrap();
     math_room_join_v1(pool, channel, c).await.unwrap();
     let started = math_room_start_v1(pool, channel, a).await.unwrap();
@@ -144,9 +168,17 @@ async fn math_room_keeps_boards_independent_and_ranks_deterministically() {
     let (guild, channel) = (base + 1, base + 2);
     let (a, b, c) = (base + 11, base + 12, base + 13);
 
-    math_room_create_v1(pool, guild, channel, a, MathRoomMode::Room, None)
-        .await
-        .unwrap();
+    math_room_create_v1(
+        pool,
+        guild,
+        channel,
+        a,
+        MathRoomMode::Room,
+        None,
+        MathProfile::Arithmetic,
+    )
+    .await
+    .unwrap();
     for user in [b, c] {
         math_room_join_v1(pool, channel, user).await.unwrap();
     }

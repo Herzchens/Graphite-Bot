@@ -4202,3 +4202,15 @@ Migration 0096, `i18n.rs` and `vi.tsv` in the bot. A reply is written in English
 ## Embeds and buttons
 
 `surface.rs` decides how a finished reply looks. Overviews with more than one line (profile, bags, shop, market, trade, clan, automation, events, cases), every reply with buttons, and any text over Discord's 2,000 characters become an embed; the rest stays plain text (Spec §69). A preview with a price has a Confirm button that runs the same command with that exact price, so the price check of the typed form still decides. A button works once, for 15 minutes (PROPOSED) and only for the person it was shown to; what it does is kept in memory, so after a restart the command has to be run again. Answers to typed commands no longer allow any mention: the library's reply helper had turned `@everyone` and role pings on.
+
+## Minigame modes and records
+
+Migration 0097. Values below are PROPOSED unless the specification fixes them.
+
+- **Hangman** draws a category first and then a secret, so a long category is not more likely. Categorised secrets were written for this project; their difficulty follows the number of different letters (Easy 8 or more, Normal 6 or 7, Hard up to 5). Spaces and punctuation are visible, and a full answer ignores case and punctuation. Rooms and the Daily use Normal.
+- **Wordle** answers leave out plain plurals, past forms and a few rude words; every dictionary word can still be guessed. Hard Mode is optional, pays the same, and a guess that breaks it costs no try. The Daily can switch to it until the first guess.
+- **Math Rush** has 15 profiles. The answer is always a whole number chosen before the statement, and tests solve each statement again from its text. A slower profile needs fewer correct answers for the same pay band: its weight is 1.0 to 2.0 times arithmetic. Arithmetic pays as before.
+- **Typing Race** shows words per minute (five characters are one word).
+- **Two Truths**: the owner may set the author time (30 to 180 s) and the vote time (15 to 90 s) when creating the lobby.
+- **Records** count finished rewarded games. They pay nothing and are deleted with the account.
+- **Errors**: an answer that would contain the text of a database error now says only "Internal error"; the detail goes to the log.

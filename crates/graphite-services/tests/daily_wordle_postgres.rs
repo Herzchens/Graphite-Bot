@@ -23,7 +23,9 @@ async fn daily_wordle_pays_once_per_day_from_the_daily_pool() {
         play(&store, user, WordleInput::Guess("crane".into())).await,
         Err(WordleError::NoBoard)
     ));
-    let started = play(&store, user, WordleInput::Start).await.unwrap();
+    let started = play(&store, user, WordleInput::Start { hard: false })
+        .await
+        .unwrap();
     assert_eq!(started.status, WordleStatus::Active);
     assert!(started.board.is_empty());
     // Starting again shows the same board rather than a new secret.
@@ -58,7 +60,9 @@ async fn daily_wordle_pays_once_per_day_from_the_daily_pool() {
         .unwrap();
     assert_eq!(wallet, 2_500);
     // The day is used up: the board stays visible but no second payout is possible.
-    let again = play(&store, user, WordleInput::Start).await.unwrap();
+    let again = play(&store, user, WordleInput::Start { hard: false })
+        .await
+        .unwrap();
     assert_eq!(again.status, WordleStatus::Solved);
     assert!(matches!(
         play(&store, user, WordleInput::Guess(secret)).await,
@@ -72,6 +76,43 @@ async fn daily_wordle_pays_once_per_day_from_the_daily_pool() {
     .await
     .unwrap();
     assert_eq!(ledgers, 1);
+}
+
+#[tokio::test]
+async fn hard_mode_starts_before_the_first_guess_and_refuses_dropped_letters() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (user, player) = register(&store).await;
+    play(&store, user, WordleInput::Start { hard: false })
+        .await
+        .unwrap();
+    // A board without guesses can still become hard.
+    play(&store, user, WordleInput::Start { hard: true })
+        .await
+        .unwrap();
+    sqlx::query("UPDATE minigame_daily_wordle SET secret = 'caper' WHERE player_id = $1")
+        .bind(player)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let pause = std::time::Duration::from_millis(900);
+    tokio::time::sleep(pause).await;
+    play(&store, user, WordleInput::Guess("crate".into()))
+        .await
+        .unwrap();
+    tokio::time::sleep(pause).await;
+    assert!(matches!(
+        play(&store, user, WordleInput::Guess("racer".into())).await,
+        Err(WordleError::HardPlace(1, 'C'))
+    ));
+    tokio::time::sleep(pause).await;
+    let solved = play(&store, user, WordleInput::Guess("caper".into()))
+        .await
+        .unwrap();
+    // The refused guess used no try.
+    assert_eq!(solved.board.len(), 2);
+    assert_eq!(solved.reward.unwrap().money, 2_500);
 }
 
 async fn register(store: &PgStore) -> (u64, Uuid) {

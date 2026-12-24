@@ -38,7 +38,15 @@ async fn two_truths_scores_a_round_and_skips_silent_authors() {
     let (guild, channel) = (base + 1, base + 2);
     let (a, b, c) = (base + 11, base + 12, base + 13);
 
-    truths_create_v1(pool, guild, channel, a).await.unwrap();
+    for (author, vote) in [(29, 45), (181, 45), (90, 14), (90, 91)] {
+        assert!(matches!(
+            truths_create_v1(pool, guild, channel, a, Some(author), Some(vote)).await,
+            Err(BombError::BadStatement(_))
+        ));
+    }
+    truths_create_v1(pool, guild, channel, a, Some(180), Some(15))
+        .await
+        .unwrap();
     truths_join_v1(pool, channel, b).await.unwrap();
     assert!(matches!(
         truths_start_v1(pool, channel, a).await,
@@ -49,6 +57,16 @@ async fn two_truths_scores_a_round_and_skips_silent_authors() {
     let [TruthsEvent::Started { order, author }] = started.events.as_slice() else {
         panic!("expected a start event");
     };
+    let submit_left: f64 = sqlx::query_scalar(
+        "SELECT EXTRACT(EPOCH FROM t.phase_deadline - clock_timestamp())::DOUBLE PRECISION \
+           FROM minigame_truths_state t JOIN minigame_matches m ON m.id = t.match_id \
+          WHERE m.channel_id = $1",
+    )
+    .bind(i64::try_from(channel).unwrap())
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!((170.0..=180.0).contains(&submit_left), "{submit_left}");
     let voters: Vec<u64> = order.iter().copied().filter(|id| id != author).collect();
 
     // Only the author may write; bad statements are refused before anything changes.
@@ -137,7 +155,9 @@ async fn two_truths_scores_a_round_and_skips_silent_authors() {
     };
     assert_eq!(ranking.iter().map(|(_, points)| *points).sum::<i32>(), 2);
     // Leases are released.
-    truths_create_v1(pool, guild, channel, a).await.unwrap();
+    truths_create_v1(pool, guild, channel, a, None, None)
+        .await
+        .unwrap();
 }
 
 async fn test_store() -> Option<PgStore> {

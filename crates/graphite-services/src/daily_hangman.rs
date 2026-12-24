@@ -2,18 +2,19 @@
 //! 2,500 base Money once on a solve from the Daily singleton pool.
 //!
 //! PROPOSED: the secret is a pure function of the account id and the day (versioned `v1`) over the
-//! 6-8 letter common words. A board idle for 10 minutes expires and uses up the day. Daily pays
+//! Normal secrets of Hangman Solo. A board idle for 10 minutes expires and uses up the day. Daily pays
 //! Money only and ignores the Solo live-game rule and cooldowns, as Daily Wordle does.
 
-use graphite_content::words::common_english_words;
 use graphite_progression::lock_account_xp_settlement_context;
 use serde_json::json;
 use sqlx::{Postgres, Row, Transaction};
 
 use crate::hangman_solo::{
-    HangmanError, HangmanInput, HangmanReceiptV1, HangmanStatus, MAX_MISTAKES, shown,
+    HangmanDifficulty, HangmanError, HangmanInput, HangmanReceiptV1, HangmanStatus, MAX_MISTAKES,
+    pick_secret, plain, shown,
 };
 use crate::minigame_envelope::pay_daily_reward;
+use crate::minigame_records::record_game;
 use crate::request_operation::{
     RequestResolution, finalize_request_operation, lock_request_operation, operation_seed,
 };
@@ -22,18 +23,13 @@ const DAILY_MONEY: i64 = 2_500;
 
 /// The word of a new board. It is stored with the board, so a day's answer never changes, and it
 /// comes from the opening request's private random root, so nobody can work it out beforehand.
-fn daily_secret(seed: &[u8; 32]) -> Option<&'static str> {
-    let words: Vec<&str> = common_english_words()
-        .iter()
-        .copied()
-        .filter(|word| (6..=8).contains(&word.len()))
-        .collect();
-    let hash = blake3::keyed_hash(seed, b"graphite.daily-hangman.v2");
-    let bytes: [u8; 8] = hash.as_bytes()[..8].try_into().ok()?;
-    let count = u64::try_from(words.len()).ok().filter(|count| *count > 0)?;
-    words
-        .get(usize::try_from(u64::from_le_bytes(bytes) % count).ok()?)
-        .copied()
+fn daily_secret(seed: &[u8; 32]) -> Option<(&'static str, &'static str)> {
+    let hash = blake3::keyed_hash(seed, b"graphite.daily-hangman.v3");
+    let mut parts = hash.as_bytes().as_chunks::<8>().0.iter();
+    pick_secret(HangmanDifficulty::Normal, |bound| {
+        let bytes = *parts.next()?;
+        usize::try_from(u64::from_le_bytes(bytes) % u64::try_from(bound).ok()?).ok()
+    })
 }
 
 fn status_of(code: &str) -> Result<HangmanStatus, HangmanError> {
@@ -86,7 +82,7 @@ pub async fn commit_daily_hangman_request_v1(
         sqlx::query_scalar("SELECT ((clock_timestamp() AT TIME ZONE 'Asia/Bangkok')::date)::text")
             .fetch_one(&mut *tx)
             .await?;
-    let select = "SELECT secret, letters, wrong_answers, status, \
+    let select = "SELECT secret, category, letters, wrong_answers, status, \
                   last_input_at + interval '10 minutes' <= clock_timestamp() AS expired, \
                   last_input_at + interval '750 milliseconds' > clock_timestamp() AS early \
              FROM minigame_daily_hangman WHERE player_id = $1 AND day = $2::date FOR UPDATE";
@@ -96,15 +92,16 @@ pub async fn commit_daily_hangman_request_v1(
         .fetch_optional(&mut *tx)
         .await?;
     if row.is_none() && matches!(input, HangmanInput::Start(_)) {
-        let secret = daily_secret(&operation_seed(&mut tx, operation_id).await?)
+        let (category, secret) = daily_secret(&operation_seed(&mut tx, operation_id).await?)
             .ok_or(HangmanError::InvalidStoredState)?;
         sqlx::query(
-            "INSERT INTO minigame_daily_hangman (player_id, day, secret, last_input_at) \
-             VALUES ($1, $2::date, $3, clock_timestamp() - interval '1 second')",
+            "INSERT INTO minigame_daily_hangman (player_id, day, secret, category, last_input_at) \
+             VALUES ($1, $2::date, $3, $4, clock_timestamp() - interval '1 second')",
         )
         .bind(player_id)
         .bind(&day)
         .bind(secret)
+        .bind(category)
         .execute(&mut *tx)
         .await?;
         row = sqlx::query(select)
@@ -143,10 +140,11 @@ pub async fn commit_daily_hangman_request_v1(
                 solved = !shown(&secret, &letters).contains('_');
             }
             HangmanInput::Answer(answer) => {
+                let answer = plain(&answer);
                 if wrong.contains(&answer) {
                     return Err(HangmanError::Repeated);
                 }
-                if answer == secret {
+                if answer == plain(&secret) {
                     solved = true;
                 } else {
                     wrong.push(answer);
@@ -169,6 +167,10 @@ pub async fn commit_daily_hangman_request_v1(
             );
         } else if mistakes(&letters, &wrong) >= MAX_MISTAKES {
             status = HangmanStatus::Failed;
+        }
+        if status != HangmanStatus::Active {
+            let solved = status == HangmanStatus::Solved;
+            record_game(&mut tx, player_id, "hangman.daily", solved, None).await?;
         }
     } else if status != HangmanStatus::Active && guessing {
         return Err(HangmanError::DailyDone);
@@ -201,6 +203,7 @@ pub async fn commit_daily_hangman_request_v1(
         } else {
             shown(&secret, &letters)
         },
+        category: row.try_get("category")?,
         letters: letters.clone(),
         mistakes: mistakes(&letters, &wrong),
         secret: matches!(status, HangmanStatus::Failed | HangmanStatus::Expired)
@@ -226,7 +229,7 @@ mod tests {
     #[test]
     fn the_secret_follows_the_private_seed() {
         let first = daily_secret(&[7; 32]);
-        assert!(first.is_some_and(|word| (6..=8).contains(&word.len())));
+        assert!(first.is_some());
         assert_eq!(first, daily_secret(&[7; 32]));
         assert!((8..30).any(|seed| daily_secret(&[seed; 32]) != first));
     }

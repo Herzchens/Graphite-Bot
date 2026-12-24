@@ -1,3 +1,4 @@
+pub mod hangman;
 pub mod packs;
 pub mod words;
 use graphite_store::PgStore;

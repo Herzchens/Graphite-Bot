@@ -103,6 +103,10 @@ pub async fn commit_account_deletion_v1(
             .bind(identity_hmac.as_slice())
             .fetch_one(&mut *tx)
             .await?;
+    sqlx::query("DELETE FROM minigame_records WHERE player_id = $1")
+        .bind(player_id)
+        .execute(&mut *tx)
+        .await?;
     let receipt = AccountDeletionReceiptV1 {
         operation_id,
         register_again_at_unix,

@@ -18,7 +18,7 @@ use uuid::Uuid;
 use crate::bomb_party::{
     BombError, claim_lease, constraint_of, lock_match, settle, snowflake, unsnowflake,
 };
-use crate::math_rush::problem;
+use crate::math_problems::{MathProfile, problem};
 
 const GAME: &str = "MATH_ROOM";
 const ANSWER_FLOOR_MS: i64 = 400;
@@ -173,6 +173,7 @@ pub async fn math_room_create_v1(
     owner: u64,
     mode: MathRoomMode,
     seconds: Option<i32>,
+    profile: MathProfile,
 ) -> Result<Vec<MathRoomEvent>, BombError> {
     let seconds = math_seconds(seconds)?;
     let (guild, channel, owner) = (
@@ -184,9 +185,9 @@ pub async fn math_room_create_v1(
     let mut tx = pool.begin().await?;
     sqlx::query(
         "INSERT INTO minigame_matches (id, game, guild_id, channel_id, language, owner_discord, \
-                state, lobby_expires_at, room_mode, math_seconds) \
+                state, lobby_expires_at, room_mode, math_seconds, math_profile) \
          VALUES ($1, $2, $3, $4, 'EN', $5, 'LOBBY', clock_timestamp() + interval '10 minutes', \
-                 $6, $7)",
+                 $6, $7, $8)",
     )
     .bind(id)
     .bind(GAME)
@@ -195,6 +196,7 @@ pub async fn math_room_create_v1(
     .bind(owner)
     .bind(mode.code())
     .bind(seconds)
+    .bind(profile.code())
     .execute(&mut *tx)
     .await
     .map_err(|error| {
@@ -281,24 +283,28 @@ pub async fn math_room_start_v1(
         return Err(BombError::TooFewPlayers);
     }
     let mode = lobby_mode(&mut tx, open.id).await?;
-    let seconds: i32 =
-        sqlx::query_scalar("SELECT math_seconds FROM minigame_matches WHERE id = $1")
-            .bind(open.id)
-            .fetch_one(&mut *tx)
-            .await?;
+    let (seconds, profile): (i32, i16) = sqlx::query_as(
+        "SELECT math_seconds, COALESCE(math_profile, 0::SMALLINT) FROM minigame_matches WHERE id = $1",
+    )
+    .bind(open.id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let profile = MathProfile::from_code(profile).ok_or(BombError::InvalidStoredState)?;
     let seed: Vec<u8> = sqlx::query_scalar(
         "SELECT sha256(uuid_send(gen_random_uuid()) || uuid_send(gen_random_uuid()))",
     )
     .fetch_one(&mut *tx)
     .await?;
     sqlx::query(
-        "INSERT INTO minigame_math_room (match_id, mode, seed, started_at, deadline) \
-         VALUES ($1, $2, $3, clock_timestamp(), clock_timestamp() + make_interval(secs => $4))",
+        "INSERT INTO minigame_math_room (match_id, mode, seed, started_at, deadline, profile) \
+         VALUES ($1, $2, $3, clock_timestamp(), \
+                 clock_timestamp() + make_interval(secs => $4), $5)",
     )
     .bind(open.id)
     .bind(mode.code())
     .bind(&seed)
     .bind(f64::from(seconds))
+    .bind(profile.code())
     .execute(&mut *tx)
     .await?;
     let keys: Vec<i64> = if mode == MathRoomMode::CoOp {
@@ -319,7 +325,7 @@ pub async fn math_room_start_v1(
         .await?;
     let first = if mode == MathRoomMode::CoOp {
         Some(
-            problem(root(seed)?, open.id, 0)
+            problem(profile, root(seed)?, open.id, 0)
                 .map_err(|_| BombError::InvalidStoredState)?
                 .0,
         )
@@ -344,6 +350,7 @@ fn root(seed: Vec<u8>) -> Result<RootSeed, BombError> {
 struct Room {
     mode: MathRoomMode,
     seed: RootSeed,
+    profile: MathProfile,
     open: bool,
     elapsed_ms: i64,
     seconds_left: i64,
@@ -351,7 +358,7 @@ struct Room {
 
 async fn room(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<Room, BombError> {
     let row = sqlx::query(
-        "SELECT mode, seed, deadline > clock_timestamp() AS open, \
+        "SELECT mode, seed, profile, deadline > clock_timestamp() AS open, \
                 FLOOR(EXTRACT(EPOCH FROM (clock_timestamp() - started_at)) * 1000)::BIGINT AS ms, \
                 GREATEST(0, CEIL(EXTRACT(EPOCH FROM (deadline - clock_timestamp()))))::BIGINT AS left \
            FROM minigame_math_room WHERE match_id = $1",
@@ -362,6 +369,8 @@ async fn room(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<Room, Bomb
     Ok(Room {
         mode: MathRoomMode::from_code(&row.try_get::<String, _>("mode")?),
         seed: root(row.try_get("seed")?)?,
+        profile: MathProfile::from_code(row.try_get("profile")?)
+            .ok_or(BombError::InvalidStoredState)?,
         open: row.try_get("open")?,
         elapsed_ms: row.try_get("ms")?,
         seconds_left: row.try_get("left")?,
@@ -396,7 +405,7 @@ async fn progress(
 }
 
 fn statement(current: &Room, id: Uuid, idx: i32) -> Result<(String, i64), BombError> {
-    problem(current.seed, id, idx).map_err(|_| BombError::InvalidStoredState)
+    problem(current.profile, current.seed, id, idx).map_err(|_| BombError::InvalidStoredState)
 }
 
 enum Action {

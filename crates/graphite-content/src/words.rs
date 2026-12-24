@@ -127,6 +127,27 @@ pub fn common_english_words() -> &'static [&'static str] {
     &ENGLISH_COMMON
 }
 
+/// Five-letter answers for Wordle: common words without plain plurals, past forms and rude words.
+#[must_use]
+pub fn wordle_solutions() -> &'static [&'static str] {
+    static SOLUTIONS: LazyLock<Vec<&str>> = LazyLock::new(|| {
+        const RUDE: [&str; 6] = ["dicky", "enema", "filth", "honky", "queer", "sperm"];
+        let common = |base: &str| ENGLISH_COMMON.binary_search(&base).is_ok();
+        let form = |word: &str| {
+            (word.ends_with('s')
+                && !word.ends_with("ss")
+                && (common(&word[..4]) || common(&word[..3])))
+                || (word.ends_with("ed") && (common(&word[..4]) || common(&word[..3])))
+        };
+        ENGLISH_COMMON
+            .iter()
+            .copied()
+            .filter(|word| word.len() == 5 && !RUDE.contains(word) && !form(word))
+            .collect()
+    });
+    &SOLUTIONS
+}
+
 /// Whether `phrase` (lowercase, NFC, one space) is a Vietnamese two-syllable word.
 #[must_use]
 pub fn is_vietnamese_pair(phrase: &str) -> bool {
@@ -135,6 +156,16 @@ pub fn is_vietnamese_pair(phrase: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wordle_answers_leave_out_plain_forms() {
+        let words = super::wordle_solutions();
+        assert!(words.len() > 2_500);
+        assert!(words.contains(&"crane") && words.contains(&"chess"));
+        for word in ["books", "baked", "sperm"] {
+            assert!(!words.contains(&word), "{word}");
+        }
+    }
+
     #[test]
     fn names_and_acronyms_are_not_plain_words() {
         for word in [
