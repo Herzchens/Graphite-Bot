@@ -1131,7 +1131,12 @@ pub(crate) fn error_text(error: &BombError) -> String {
         BombError::NotOwner => "Chỉ chủ bàn mới bắt đầu được.".to_owned(),
         BombError::TooFewPlayers => "Cần ít nhất 6 người chơi.".to_owned(),
         BombError::LobbyFull => "Bàn đã đủ 16 người.".to_owned(),
-        BombError::WrongPhase => "Lúc này chưa làm được việc đó.".to_owned(),
+        // Werewolf has its own lobby, without these rules.
+        BombError::RoomLocked
+        | BombError::RoomBanned
+        | BombError::RoomRunning
+        | BombError::NotReady(_)
+        | BombError::WrongPhase => "Lúc này chưa làm được việc đó.".to_owned(),
         BombError::BadStatement(text) => format!("Không được: {text}."),
     }
 }

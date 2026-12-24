@@ -249,6 +249,8 @@ struct Reply {
     ephemeral: bool,
     /// Buttons for the next step, at most five.
     choices: Vec<Choice>,
+    /// Buttons for everyone, such as joining a room.
+    links: Vec<surface::Link>,
 }
 
 /// The last guard against technical details in an answer: many errors carry the database error they
@@ -277,6 +279,7 @@ impl Reply {
             content: without_internals(content.into()),
             ephemeral: true,
             choices: Vec::new(),
+            links: Vec::new(),
         }
     }
 
@@ -285,6 +288,7 @@ impl Reply {
             content: without_internals(content.into()),
             ephemeral: false,
             choices: Vec::new(),
+            links: Vec::new(),
         }
     }
 
@@ -4914,9 +4918,105 @@ fn quest_objective(template: &str) -> &str {
 }
 
 /// First words of the multiplayer `/minigame` inputs.
-const ROOM_GAMES: [&str; 10] = [
-    "bomb", "relay", "hroom", "mrush", "groom", "troom", "wroom", "race", "truths", "werewolf",
+const ROOM_GAMES: [&str; 11] = [
+    "room", "bomb", "relay", "hroom", "mrush", "groom", "troom", "wroom", "race", "truths",
+    "werewolf",
 ];
+
+const ROOM_USAGE: &str = "Rooms: `g mg room` shows the players, `g mg room ready|unready`. The owner also has `g mg room lock|unlock|close` and `g mg room invite|kick|ban|unban|transfer @user`, before the match starts.";
+
+/// The stored game of a room word; `room` itself means any game.
+fn room_game(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "bomb" => "BOMB_PARTY",
+        "relay" => "TYPING_RELAY",
+        "hroom" => "HANGMAN_ROOM",
+        "mrush" => "MATH_ROOM",
+        "groom" => "GUESSR_ROOM",
+        "troom" => "TRIVIA_ROOM",
+        "wroom" => "WORDLE_ROOM",
+        "race" => "TYPING_RACE",
+        "truths" => "TWO_TRUTHS",
+        _ => return None,
+    })
+}
+
+fn room_name(word: &str) -> &'static str {
+    match word {
+        "bomb" => "Bomb Party",
+        "relay" => "Typing Relay",
+        "hroom" => "Hangman",
+        "mrush" => "Math Rush",
+        "groom" => "Guessr",
+        "troom" => "Trivia",
+        "wroom" => "Wordle",
+        "race" => "Typing Race",
+        _ => "Two Truths and a Lie",
+    }
+}
+
+fn lobby_links(word: &str, room: u64) -> Vec<surface::Link> {
+    use serenity::all::ButtonStyle;
+    [
+        ("Join", ButtonStyle::Primary, format!("{word} join")),
+        ("Ready", ButtonStyle::Success, "room ready".to_owned()),
+        ("Start", ButtonStyle::Secondary, format!("{word} start")),
+        ("Leave", ButtonStyle::Danger, format!("{word} leave")),
+    ]
+    .into_iter()
+    .map(|(label, style, command)| surface::Link {
+        label,
+        style,
+        custom_id: format!("mg:{room}:{command}"),
+    })
+    .collect()
+}
+
+fn render_room(view: &graphite_services::RoomView) -> String {
+    let mut lines = vec![format!("Room of <@{}>", view.owner)];
+    if view.locked {
+        lines.push("🔒 Locked".to_owned());
+    }
+    for (player, ready) in &view.players {
+        let mark = if *ready || view.started { "✅" } else { "⏳" };
+        lines.push(format!("{mark} <@{player}>"));
+    }
+    lines.join("\n")
+}
+
+/// Archives and locks the threads of rooms that are over.
+async fn close_room_threads(app: &App, http: &serenity::http::Http) {
+    let pool = app.store.pool();
+    let threads = match graphite_services::finished_room_threads_v1(pool).await {
+        Ok(threads) => threads,
+        Err(error) => return warn!(%error, "looking for finished rooms failed"),
+    };
+    for thread in threads {
+        let edit = serenity::builder::EditThread::new()
+            .archived(true)
+            .locked(true);
+        let closed = serenity::all::ChannelId::new(thread)
+            .edit_thread(http, edit)
+            .await;
+        match closed {
+            // A refusal, such as for a deleted thread, will not change by asking again.
+            Err(error)
+                if !matches!(&error, serenity::Error::Http(http)
+                    if http.status_code().is_some_and(|code| code.is_client_error())) =>
+            {
+                warn!(%error, "closing a room thread failed; trying again later");
+            }
+            result => {
+                if let Err(error) = result {
+                    warn!(%error, "a room thread could not be closed");
+                }
+                if let Err(error) = graphite_services::room_thread_closed_v1(pool, thread).await {
+                    warn!(%error, "noting a closed room thread failed");
+                }
+            }
+        }
+    }
+}
 
 /// Whether plain messages in this channel are moves of a running multiplayer game.
 fn room_game_active(channel: u64) -> bool {
@@ -4929,7 +5029,7 @@ fn room_game_active(channel: u64) -> bool {
         || graphite_services::math_coop_channel_active(channel)
 }
 
-const MINIGAME_USAGE: &str = "Math Rush: `g mg math [profile]`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle [hard]`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Daily Guessr (once a day, up to 4,000 Money): `g mg daily guessr [en|vi]`, then `g mg daily guess <country>` x5. Guessr Streak: `g mg streak [en|vi]`, then `g mg sguess <country>` until the first miss (10 min cooldown). Guessr flags: `g mg guessr [en|vi] [easy|normal|hard|expert]`, then `g mg guess <country>` (one guess) or `g mg guessr reveal`. Trivia practice (no rewards): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20]`, then `g mg answer <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room), `g mg werewolf` (Voice Werewolf in Vietnamese), `g mg troom` (Trivia Co-op/Room), `g mg groom` (Guessr Co-op/Room). Your records: `g mg records`. No AI, solver or macro in rewarded games.";
+const MINIGAME_USAGE: &str = "Math Rush: `g mg math [profile]`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle [hard]`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Daily Guessr (once a day, up to 4,000 Money): `g mg daily guessr [en|vi]`, then `g mg daily guess <country>` x5. Guessr Streak: `g mg streak [en|vi]`, then `g mg sguess <country>` until the first miss (10 min cooldown). Guessr flags: `g mg guessr [en|vi] [easy|normal|hard|expert]`, then `g mg guess <country>` (one guess) or `g mg guessr reveal`. Trivia practice (no rewards): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20]`, then `g mg answer <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room), `g mg werewolf` (Voice Werewolf in Vietnamese), `g mg troom` (Trivia Co-op/Room), `g mg groom` (Guessr Co-op/Room); they open a private thread, or play here with `create … here`; `g mg room` manages the lobby. Your records: `g mg records`. No AI, solver or macro in rewarded games.";
 
 #[derive(Clone, Debug)]
 enum MinigameRequest {
@@ -6159,6 +6259,8 @@ impl EventHandler for Handler {
             Interaction::Component(component) => {
                 if let Some(key) = component.data.custom_id.strip_prefix("go:") {
                     self.press(&ctx.http, &component, key).await;
+                } else if component.data.custom_id.starts_with("mg:") {
+                    self.room_component(&ctx.http, &component).await;
                 } else {
                     self.werewolf_component(&ctx.http, &component).await;
                 }
@@ -6440,6 +6542,9 @@ async fn bomb_party_sweeper(
                 graphite_services::collect_ready_notifications_v1(app.store.pool()).await
         {
             warn!(%error, "finished-job notifications failed");
+        }
+        if ticks % 10 == 4 {
+            close_room_threads(&app, &http).await;
         }
         if ticks % 5 == 2 {
             match graphite_services::take_notification_deliveries_v1(app.store.pool()).await {
@@ -8130,6 +8235,264 @@ impl Handler {
         }
     }
 
+    /// A button of a room: `mg:<channel of the room>:<command>`.
+    async fn room_component(
+        &self,
+        http: &serenity::http::Http,
+        component: &serenity::all::ComponentInteraction,
+    ) {
+        let parts: Vec<&str> = component.data.custom_id.splitn(3, ':').collect();
+        let ([_, room, command], Some(guild)) = (parts.as_slice(), component.guild_id) else {
+            return;
+        };
+        let (guild, user) = (guild.get(), component.user.id.get());
+        let here = component.channel_id.get();
+        i18n::remember_channel(here, guild);
+        let lang = self
+            .app
+            .lang(user, Some(guild), Some(&component.locale))
+            .await;
+        let reply = if self.ingress.allow(user, std::time::Instant::now()) {
+            let room = room.parse().unwrap_or(here);
+            let answer = self
+                .bomb_command(http, true, guild, room, user, command)
+                .await;
+            match answer {
+                // Pressed under the announcement: the room itself gets the news.
+                Some(reply) if room != here && !reply.ephemeral => {
+                    post_text(http, room, Some(reply.content)).await;
+                    Reply::private(format!("Done in <#{room}>."))
+                }
+                Some(reply) => reply,
+                None => return,
+            }
+        } else {
+            Reply::private(TOO_FAST)
+        };
+        let ephemeral = reply.ephemeral;
+        let look = surface::dress(&self.app.offers, user, CommandId::Minigame, lang, reply);
+        let response = CreateInteractionResponse::Message(
+            CreateInteractionResponseMessage::new()
+                .content(look.content)
+                .embeds(look.embed.into_iter().collect())
+                .components(look.rows)
+                .allowed_mentions(CreateAllowedMentions::new())
+                .ephemeral(ephemeral),
+        );
+        if let Err(error) = component.create_response(http, response).await {
+            warn!(%error, "failed to respond to a room button");
+        }
+    }
+
+    /// Finds or opens the room a multiplayer command is about, and runs it there (Spec §93.4).
+    async fn room_command(
+        &self,
+        http: &serenity::http::Http,
+        slash: bool,
+        (guild, channel, user): (u64, u64, u64),
+        word: &str,
+        input: &str,
+    ) -> Option<Reply> {
+        let pool = self.app.store.pool();
+        let lower = input.trim().to_ascii_lowercase();
+        let second = lower
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or_default()
+            .to_owned();
+        if second == "create" {
+            return self
+                .open_room(http, slash, (guild, channel, user), word, &lower)
+                .await;
+        }
+        let game = room_game(word);
+        let room = match graphite_services::find_room_v1(pool, channel, user, game).await {
+            Ok(room) => room.unwrap_or(channel),
+            Err(error) => return Some(internal_error("find the room", error)),
+        };
+        let reply = if word == "room" {
+            self.room_authority(http, room, user, &lower).await
+        } else {
+            self.game_command(http, slash, guild, room, user, input)
+                .await?
+        };
+        // Someone who joined from outside cannot see a private thread yet.
+        if second == "join"
+            && !reply.ephemeral
+            && matches!(
+                graphite_services::is_room_thread_v1(pool, room).await,
+                Ok(true)
+            )
+        {
+            let added = http
+                .add_thread_channel_member(room.into(), user.into())
+                .await;
+            if let Err(error) = added {
+                warn!(%error, "failed to add a player to a room thread");
+            }
+        }
+        if room == channel || reply.ephemeral {
+            return Some(reply);
+        }
+        post_text(http, room, Some(reply.content)).await;
+        Some(Reply::private(format!("Done in <#{room}>.")))
+    }
+
+    /// Opens a lobby in a private thread, or in this channel when asked to.
+    async fn open_room(
+        &self,
+        http: &serenity::http::Http,
+        slash: bool,
+        (guild, channel, user): (u64, u64, u64),
+        word: &str,
+        lower: &str,
+    ) -> Option<Reply> {
+        let pool = self.app.store.pool();
+        let (input, asked_here) = lower
+            .strip_suffix(" here")
+            .map_or((lower, false), |input| (input, true));
+        let in_thread = matches!(
+            serenity::all::ChannelId::new(channel).to_channel(http).await,
+            Ok(serenity::all::Channel::Guild(found)) if found.thread_metadata.is_some()
+        );
+        if asked_here || in_thread {
+            let mut reply = self
+                .game_command(http, slash, guild, channel, user, input)
+                .await?;
+            if !reply.ephemeral {
+                reply.links = lobby_links(word, channel);
+            }
+            return Some(reply);
+        }
+        // The lobby is made first, so that a refused command leaves no thread behind.
+        let placeholder = (Uuid::now_v7().as_u64_pair().1 >> 2).max(1);
+        let reply = self
+            .game_command(http, slash, guild, placeholder, user, input)
+            .await?;
+        if reply.ephemeral {
+            return Some(reply);
+        }
+        let mut thread = serenity::builder::CreateThread::new(room_name(word))
+            .kind(serenity::all::ChannelType::PrivateThread)
+            .invitable(false);
+        if word == "troom" && !input.contains("coop") {
+            thread = thread.rate_limit_per_user(5);
+        }
+        let made = serenity::all::ChannelId::new(channel)
+            .create_thread(http, thread)
+            .await;
+        let placed = match made {
+            Ok(made) => {
+                let room = made.id.get();
+                graphite_services::place_room_v1(pool, placeholder, room, channel)
+                    .await
+                    .map(|()| room)
+                    .map_err(|error| error.to_string())
+            }
+            Err(error) => Err(error.to_string()),
+        };
+        let room = match placed {
+            Ok(room) => room,
+            Err(error) => {
+                warn!(%error, "failed to open a room thread");
+                if let Err(error) = graphite_services::drop_room_v1(pool, placeholder).await {
+                    warn!(%error, "failed to drop a lobby without a thread");
+                }
+                return Some(Reply::private(format!(
+                    "I could not open a private thread here; I need Create Private Threads and Send Messages in Threads. To play in this channel instead: `g mg {input} here`."
+                )));
+            }
+        };
+        i18n::remember_channel(room, guild);
+        if let Err(error) = http
+            .add_thread_channel_member(room.into(), user.into())
+            .await
+        {
+            warn!(%error, "failed to add the owner to a room thread");
+        }
+        let lang = i18n::channel_lang(room);
+        let message = serenity::builder::CreateMessage::new()
+            .content(i18n::translate(lang, &reply.content))
+            .components(vec![surface::link_row(lang, lobby_links(word, room))])
+            .allowed_mentions(CreateAllowedMentions::new());
+        if let Err(error) = serenity::all::ChannelId::new(room)
+            .send_message(http, message)
+            .await
+        {
+            warn!(%error, "failed to post a lobby");
+        }
+        let mut reply = Reply::public(format!(
+            "<@{user}> opened a {} room: <#{room}>",
+            room_name(word)
+        ));
+        reply.links = lobby_links(word, room);
+        reply.links.truncate(1);
+        Some(reply)
+    }
+
+    /// `room ...`: what every game's lobby shares.
+    async fn room_authority(
+        &self,
+        http: &serenity::http::Http,
+        room: u64,
+        user: u64,
+        lower: &str,
+    ) -> Reply {
+        use graphite_services::RoomAction;
+        let pool = self.app.store.pool();
+        let words: Vec<&str> = lower.split_whitespace().skip(1).collect();
+        let target = words.get(1).and_then(|word| parse_user_mention(word));
+        let action = match (words.as_slice(), target) {
+            ([], _) => {
+                return match graphite_services::room_view_v1(pool, room).await {
+                    Ok(view) => Reply::private(render_room(&view)),
+                    Err(BombError::NoLobby) => Reply::private(ROOM_USAGE),
+                    Err(error) => Reply::private(format!("Room: {error}")),
+                };
+            }
+            (["ready"], _) => RoomAction::Ready(true),
+            (["unready"], _) => RoomAction::Ready(false),
+            (["lock"], _) => RoomAction::Lock(true),
+            (["unlock"], _) => RoomAction::Lock(false),
+            (["close"], _) => RoomAction::Close,
+            (["invite", _], Some(target)) => RoomAction::Invite(target),
+            (["kick", _], Some(target)) => RoomAction::Kick(target),
+            (["ban", _], Some(target)) => RoomAction::Ban(target),
+            (["unban", _], Some(target)) => RoomAction::Unban(target),
+            (["transfer", _], Some(target)) => RoomAction::Transfer(target),
+            _ => return Reply::private(ROOM_USAGE),
+        };
+        let view = match graphite_services::room_action_v1(pool, room, user, action).await {
+            Ok(view) => view,
+            Err(error) => return Reply::private(format!("Room: {error}")),
+        };
+        if let RoomAction::Kick(target) | RoomAction::Ban(target) = action
+            && matches!(
+                graphite_services::is_room_thread_v1(pool, room).await,
+                Ok(true)
+            )
+            && let Err(error) = http
+                .remove_thread_channel_member(room.into(), target.into())
+                .await
+        {
+            warn!(%error, "failed to remove a player from a room thread");
+        }
+        let ready = view.players.iter().filter(|(_, ready)| *ready).count();
+        let all = view.players.len();
+        Reply::public(match action {
+            RoomAction::Ready(true) => format!("✅ <@{user}> is ready ({ready}/{all})."),
+            RoomAction::Ready(false) => format!("<@{user}> is not ready ({ready}/{all})."),
+            RoomAction::Lock(true) => "🔒 The room is locked; only invited people can join.".into(),
+            RoomAction::Lock(false) => "🔓 The room is open again.".into(),
+            RoomAction::Invite(target) => format!("<@{target}> may join this room."),
+            RoomAction::Kick(target) => format!("<@{target}> was removed from the room."),
+            RoomAction::Ban(target) => format!("<@{target}> was banned from the room."),
+            RoomAction::Unban(target) => format!("<@{target}> may join again."),
+            RoomAction::Transfer(target) => format!("<@{target}> owns the room now."),
+            RoomAction::Close => "The owner closed the room.".into(),
+        })
+    }
+
     /// A button or menu of a Werewolf table: `ww:<command>`, with the chosen values after it.
     async fn werewolf_component(
         &self,
@@ -8390,6 +8753,25 @@ impl Handler {
         {
             return Some(blocked);
         }
+        if first == "room" || (ROOM_GAMES.contains(&first.as_str()) && first != "werewolf") {
+            return self
+                .room_command(http, slash, (guild, channel, user), &first, input)
+                .await;
+        }
+        self.game_command(http, slash, guild, channel, user, input)
+            .await
+    }
+
+    /// The rules of one game, for a room played in `channel`.
+    async fn game_command(
+        &self,
+        http: &serenity::http::Http,
+        slash: bool,
+        guild: u64,
+        channel: u64,
+        user: u64,
+        input: &str,
+    ) -> Option<Reply> {
         if input.trim().to_ascii_lowercase().starts_with("relay") {
             return self.relay_command((guild, channel, user), input).await;
         }
@@ -8731,6 +9113,10 @@ impl Handler {
     async fn games_refused(&self, guild: Option<u64>, channel: u64, input: &str) -> Option<Reply> {
         let settings = self.guild_settings(guild?).await?;
         if settings.allows_games_in(channel)
+            // A room opened in an allowed channel lives in a thread of it.
+            || graphite_services::is_room_thread_v1(self.app.store.pool(), channel)
+                .await
+                .unwrap_or(false)
             || input.to_ascii_lowercase().ends_with(" leave")
             || self.werewolf.table_in(channel).is_some()
         {

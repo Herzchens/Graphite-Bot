@@ -221,6 +221,7 @@ pub async fn relay_start_v1(
     if open.owner != user {
         return Err(BombError::NotOwner);
     }
+    crate::minigame_room::require_ready(&mut tx, open.id).await?;
     let players: Vec<(i64, i32)> = sqlx::query_as(
         "SELECT discord_user_id, seat FROM minigame_match_players \
           WHERE match_id = $1 ORDER BY seat",

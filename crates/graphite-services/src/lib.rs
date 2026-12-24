@@ -129,6 +129,7 @@ mod math_rush;
 mod mending;
 mod minigame_envelope;
 mod minigame_records;
+mod minigame_room;
 mod mining_aexp;
 mod mining_capability;
 mod mining_death;
@@ -746,6 +747,10 @@ pub use mending::{
 };
 pub use minigame_envelope::{EnvelopeError, MinigameRewardV1};
 pub use minigame_records::{MinigameRecord, minigame_records_v1};
+pub use minigame_room::{
+    RoomAction, RoomView, drop_room_v1, find_room_v1, finished_room_threads_v1, is_room_thread_v1,
+    place_room_v1, room_action_v1, room_thread_closed_v1, room_view_v1,
+};
 pub use mining_aexp::manual_mining_base_aexp;
 pub use mining_capability::{
     MiningCapabilityClass, MiningCapabilityError, mining_pickaxe_allows_resource,

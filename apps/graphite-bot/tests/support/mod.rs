@@ -298,7 +298,8 @@ fn route(shared: &Shared, method: &str, target: &str, body: &Value) -> (u16, Val
                 body["content"].as_str().unwrap_or(""),
             ),
         ),
-        ("DELETE", ["channels", _, "messages", _])
+        ("PUT" | "DELETE", ["channels", _, "thread-members", _])
+        | ("DELETE", ["channels", _, "messages", _])
         | ("POST", ["channels", _, "messages", "bulk-delete"]) => (204, Value::Null),
         // The answer to a deferred interaction; its token names the interaction.
         ("PATCH", ["webhooks", _, token, "messages", "@original"]) => {
@@ -715,7 +716,7 @@ impl World {
             .and_then(|buttons| buttons.iter().find(|button| button["label"] == label))
             .and_then(|button| button["custom_id"].as_str())
             .unwrap_or_else(|| panic!("no button {label} under {post:#?}"));
-        self.click(from, CHANNEL, id, &[]).await
+        self.click(from, post.channel, id, &[]).await
     }
 
     /// Everything posted after the first `mark` posts.

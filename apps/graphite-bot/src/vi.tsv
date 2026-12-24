@@ -44,13 +44,20 @@
 <@{}> forfeited.	<@{}> đã bỏ cuộc.
 <@{}> forfeited. <@{}> holds the bomb: a word containing **{}**	<@{}> đã bỏ cuộc. <@{}> đang giữ bom: một từ có chứa **{}**
 <@{}> guessed `{}` → `{}` ({}/6 mistakes)	<@{}> đoán `{}` → `{}` (sai {}/6 lần)
+<@{}> is not ready ({}/{}).	<@{}> chưa sẵn sàng ({}/{}).
 <@{}> left the game.	<@{}> đã rời trò chơi.
 <@{}> left the race.	<@{}> đã rời cuộc đua.
+<@{}> may join again.	<@{}> được vào lại.
+<@{}> may join this room.	<@{}> được vào phòng này.
+<@{}> opened a {} room: <#{}>	<@{}> đã mở phòng {}: <#{}>
+<@{}> owns the room now.	<@{}> giờ là chủ phòng.
 <@{}> ran out of guesses.	<@{}> đã hết lượt đoán.
 <@{}> ran out of time; that round is skipped.	<@{}> đã hết giờ; bỏ qua vòng này.
 <@{}> solved it in {} guesses!	<@{}> đã giải được sau {} lần đoán!
 <@{}> solved it with {} mistakes!	<@{}> đã giải được với {} lần sai!
+<@{}> was banned from the room.	<@{}> đã bị cấm vào phòng.
 <@{}> was hanged.	<@{}> đã bị treo cổ.
+<@{}> was removed from the room.	<@{}> đã bị đưa ra khỏi phòng.
 <@{}> wrote:	<@{}> đã viết:
 <@{}>, you are the next author: `/minigame input:truths submit <statement> | <statement> | <statement> | <number of the lie>` (90 s).	<@{}>, đến lượt bạn viết: `/minigame input:truths submit <statement> | <statement> | <statement> | <number of the lie>` (90 s).
 <@{}>: {} Money{}{}{}	<@{}>: {} Money{}{}{}
@@ -206,6 +213,7 @@ Direct message and this channel	Tin nhắn riêng và kênh này
 Discarded {} ×{}. Take it back within 24 hours with `/trash restore:{}`.{}	Đã bỏ {} ×{}. Lấy lại trong vòng 24 giờ bằng `/trash restore:{}`.{}
 Discord snowflake is outside the signed BIGINT persistence range	Discord snowflake nằm ngoài phạm vi lưu trữ BIGINT có dấu
 Discord snowflake is outside the signed database range	Discord snowflake nằm ngoài phạm vi cơ sở dữ liệu có dấu
+Done in <#{}>.	Đã thực hiện trong <#{}>.
 Earlier	Trước đó
 Enchant Books, one of each kind and level a week: {}. Levels I to V cost 1, 1.75, 3, 5.25 and 9 times the 60000 base.	Enchant Book, mỗi loại và mỗi cấp được mua một cuốn mỗi tuần: {}. Cấp I đến V có giá bằng 1, 1.75, 3, 5.25 và 9 lần mức cơ bản 60000.
 Enchant combine base-policy arithmetic exceeded the supported integer range	phép tính chính sách gốc khi ghép Enchant vượt quá phạm vi số nguyên được hỗ trợ
@@ -280,6 +288,7 @@ Hide one profile section	Ẩn một mục trong hồ sơ
 Hint ({} reveal(s)): {}	Gợi ý ({} lần mở): {}
 Hopper: {}/{} Coal.	Phễu chứa: {}/{} Coal.
 How many	Bao nhiêu
+I could not open a private thread here; I need Create Private Threads and Send Messages in Threads. To play in this channel instead: `g mg {} here`.	Tôi không mở được thread riêng ở đây; tôi cần quyền Create Private Threads và Send Messages in Threads. Để chơi ngay tại kênh này: `g mg {} here`.
 Inbox only	Chỉ hộp thư
 Inspect or mark one owned item instance	Xem hoặc đánh dấu một item bạn sở hữu
 Install or remove tool	Lắp hoặc gỡ công cụ
@@ -299,12 +308,14 @@ Item name or key	Tên hoặc key của item
 Item name or key (browse/list)	Tên hoặc key của item (browse/list)
 Item name; empty lists the Shop	Tên item; để trống để xem danh sách Shop
 Item/storage request rejected: {}	Yêu cầu item/kho chứa bị từ chối: {}
+Join	Vào phòng
 Joined ({} players).	Đã tham gia ({} người chơi).
 Kill monsters while mining	Hạ quái vật khi đào mỏ
 Lake	Hồ
 Language: not chosen, so English	Ngôn ngữ: chưa chọn, nên dùng tiếng Anh
 Language: {}	Ngôn ngữ: {}
 Leaderboard unavailable: {}	Không xem được bảng xếp hạng: {}
+Leave	Rời phòng
 Leave the mine	Rời khỏi mỏ
 Left for {} cycles using {} Coal; `g {} collect` in {} seconds.	Đã chạy {} chu kỳ, dùng {} Coal; `g {} collect` sau {} giây.
 Left the lobby.	Đã rời phòng chờ.
@@ -338,7 +349,7 @@ Math Rush {} lobby open ({}s)! `g mg mrush join`, then the owner runs `g mg mrus
 Math Rush {} starts ({}s)! Play privately: `/minigame input:mrush show`, then `mrush answer <n>` or `mrush skip`.	Math Rush {} bắt đầu ({}s)! Chơi riêng: `/minigame input:mrush show`, rồi `mrush answer <n>` hoặc `mrush skip`.
 Math Rush {} starts ({}s)! Post the answer as a number; `g mg mrush skip` votes to skip.	Math Rush {} bắt đầu ({}s)! Gửi đáp án dạng số; `g mg mrush skip` để bỏ phiếu bỏ qua.
 Math Rush, Wordle and Hangman	Math Rush, Wordle và Hangman
-Math Rush: `g mg math [profile]`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle [hard]`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Daily Guessr (once a day, up to 4,000 Money): `g mg daily guessr [en|vi]`, then `g mg daily guess <country>` x5. Guessr Streak: `g mg streak [en|vi]`, then `g mg sguess <country>` until the first miss (10 min cooldown). Guessr flags: `g mg guessr [en|vi] [easy|normal|hard|expert]`, then `g mg guess <country>` (one guess) or `g mg guessr reveal`. Trivia practice (no rewards): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20]`, then `g mg answer <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room), `g mg werewolf` (Voice Werewolf in Vietnamese), `g mg troom` (Trivia Co-op/Room), `g mg groom` (Guessr Co-op/Room). Your records: `g mg records`. No AI, solver or macro in rewarded games.	Math Rush: `g mg math [profile]`, rồi `g mg <number>` hoặc `g mg skip`. Wordle: `g mg wordle [hard]`, rồi `g mg <word>`. Wordle hằng ngày (mỗi ngày một lần, 2,500 Money): `g mg daily`, rồi `g mg daily <word>`. Hangman hằng ngày: `g mg daily hangman`, rồi `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, rồi `g mg <letter>` hoặc `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, rồi `g mg type <text>`. Guessr hằng ngày (mỗi ngày một lần, tối đa 4,000 Money): `g mg daily guessr [en|vi]`, rồi `g mg daily guess <country>` x5. Guessr Streak: `g mg streak [en|vi]`, rồi `g mg sguess <country>` cho đến khi đoán sai lần đầu (thời gian chờ 10 phút). Cờ Guessr: `g mg guessr [en|vi] [easy|normal|hard|expert]`, rồi `g mg guess <country>` (đoán một lần) hoặc `g mg guessr reveal`. Luyện Trivia (không có thưởng): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20]`, rồi `g mg answer <text>`. Bomb Party, Two Truths and a Lie và Typing Race (nhiều người chơi, không có thưởng): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room), `g mg werewolf` (Voice Werewolf bằng tiếng Việt), `g mg troom` (Trivia Co-op/Room), `g mg groom` (Guessr Co-op/Room). Không dùng AI, công cụ giải hay macro trong các trò có thưởng. Kỷ lục của bạn: `g mg records`.
+Math Rush: `g mg math [profile]`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle [hard]`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Daily Guessr (once a day, up to 4,000 Money): `g mg daily guessr [en|vi]`, then `g mg daily guess <country>` x5. Guessr Streak: `g mg streak [en|vi]`, then `g mg sguess <country>` until the first miss (10 min cooldown). Guessr flags: `g mg guessr [en|vi] [easy|normal|hard|expert]`, then `g mg guess <country>` (one guess) or `g mg guessr reveal`. Trivia practice (no rewards): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20]`, then `g mg answer <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room), `g mg werewolf` (Voice Werewolf in Vietnamese), `g mg troom` (Trivia Co-op/Room), `g mg groom` (Guessr Co-op/Room); they open a private thread, or play here with `create … here`; `g mg room` manages the lobby. Your records: `g mg records`. No AI, solver or macro in rewarded games.	Math Rush: `g mg math [profile]`, rồi `g mg <number>` hoặc `g mg skip`. Wordle: `g mg wordle [hard]`, rồi `g mg <word>`. Wordle hằng ngày (mỗi ngày một lần, 2,500 Money): `g mg daily`, rồi `g mg daily <word>`. Hangman hằng ngày: `g mg daily hangman`, rồi `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, rồi `g mg <letter>` hoặc `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, rồi `g mg type <text>`. Guessr hằng ngày (mỗi ngày một lần, tối đa 4,000 Money): `g mg daily guessr [en|vi]`, rồi `g mg daily guess <country>` x5. Guessr Streak: `g mg streak [en|vi]`, rồi `g mg sguess <country>` cho đến khi đoán sai lần đầu (thời gian chờ 10 phút). Cờ Guessr: `g mg guessr [en|vi] [easy|normal|hard|expert]`, rồi `g mg guess <country>` (đoán một lần) hoặc `g mg guessr reveal`. Luyện Trivia (không có thưởng): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20]`, rồi `g mg answer <text>`. Bomb Party, Two Truths and a Lie và Typing Race (nhiều người chơi, không có thưởng): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room), `g mg werewolf` (Voice Werewolf bằng tiếng Việt), `g mg troom` (Trivia Co-op/Room), `g mg groom` (Guessr Co-op/Room). Không dùng AI, công cụ giải hay macro trong các trò có thưởng. Kỷ lục của bạn: `g mg records`. Các ván nhiều người mở trong thread riêng, hoặc chơi tại kênh với `create … here`; `g mg room` để quản lý phòng chờ.
 Math Rush: a number, or `room` for a group	Math Rush: một số, hoặc `room` để chơi nhóm
 Math Rush: {}	Math Rush: {}
 Mending Activity EXP arithmetic exceeded supported integer bounds	phép tính Activity EXP của Mending vượt quá giới hạn số nguyên được hỗ trợ
@@ -444,6 +455,7 @@ Reached: everyone gets 10% more Activity EXP for 24 hours; see `/events`.	Đã �
 Reaching it gives everyone 10% more Activity EXP for 24 hours.	Đạt mục tiêu thì mọi người được thêm 10% Activity EXP trong 24 giờ.
 Read Graphite ToS v{} at {}. To register, explicitly accept that exact version with `/register accept:true tos_version:{}` or `g register accept {}`.	Hãy đọc Graphite ToS v{} tại {}. Để đăng ký, bạn cần đồng ý rõ ràng với đúng phiên bản đó bằng `/register accept:true tos_version:{}` hoặc `g register accept {}`.
 Read your notifications or choose how they arrive	Đọc thông báo hoặc chọn cách nhận thông báo
+Ready	Sẵn sàng
 Reason: {}	Lý do: {}
 Rebirth at Account Level 200	Rebirth ở Account Level 200
 Rebirth needs Account Level 200 and resets Account XP to Level 1. Activity EXP is kept. Use `g rebirth confirm`.	Rebirth cần Account Level 200 và đặt lại Account XP về Level 1. Activity EXP được giữ nguyên. Dùng `g rebirth confirm`.
@@ -486,6 +498,9 @@ Reveal: **{}**	Đáp án: **{}**
 River	Sông
 Room boards are private: use the slash command `/minigame input:mrush show|answer <n>|skip`.	Bảng trong Room được giữ kín: dùng lệnh slash `/minigame input:mrush show|answer <n>|skip`.
 Room guesses are private: use the slash command `/minigame input:groom guess <country>`	đáp án trong phòng được giữ kín: hãy dùng lệnh `/minigame input:groom guess <country>`
+Room of <@{}>	Phòng của <@{}>
+Room: {}	Phòng: {}
+Rooms: `g mg room` shows the players, `g mg room ready|unready`. The owner also has `g mg room lock|unlock|close` and `g mg room invite|kick|ban|unban|transfer @user`, before the match starts.	Phòng: `g mg room` xem người chơi, `g mg room ready|unready`. Chủ phòng có thêm `g mg room lock|unlock|close` và `g mg room invite|kick|ban|unban|transfer @user`, trước khi ván bắt đầu.
 Run over: {} correct, {} wrong. Earned {} Money, {} Activity EXP, {} Account XP.	Kết thúc lượt: {} đúng, {} sai. Nhận được {} Money, {} Activity EXP, {} Account XP.
 SHA-256: {}	SHA-256: {}
 SMELT service job has no immutable runtime snapshot	việc dịch vụ SMELT không có bản chụp runtime bất biến
@@ -559,6 +574,7 @@ SoulBind removed from `{}`. Fee: {} Money. Wallet: {}. Rebind available at {}. O
 SoulBind requires account Rebirth {} or higher; current Rebirth is {}	SoulBind cần tài khoản Rebirth {} trở lên; Rebirth hiện tại là {}
 SoulBind: {}	SoulBind: {}
 Spend one full repair	Dùng một lượt sửa đầy
+Start	Bắt đầu
 Start trip	Bắt đầu chuyến đi
 Starter: {} | Bound: {} | Tradeable: {} | Sellable: {} | Discardable: {}	Khởi đầu: {} | Đã gắn: {} | Trao đổi được: {} | Bán được: {} | Bỏ được: {}
 Statements and votes are private: use the slash command `/minigame` with `input:truths ...` (a typed message would be visible to everyone).	Câu viết và phiếu bầu được giữ kín: dùng lệnh slash `/minigame` với `input:truths ...` (tin nhắn gõ ra sẽ hiển thị cho mọi người).
@@ -608,6 +624,7 @@ The language I answer you in	Ngôn ngữ tôi dùng để trả lời bạn
 The language for people who chose none	Ngôn ngữ cho người chưa tự chọn
 The last field must be 1, 2 or 3.	Trường cuối phải là 1, 2 hoặc 3.
 The lie was #{}: "{}". <@{}> fooled {}, {} guessed right, {} did not vote.	Câu nói dối là #{}: "{}". <@{}> đã lừa được {}, {} đoán đúng, {} không bỏ phiếu.
+The owner closed the room.	Chủ phòng đã đóng phòng.
 The owner left; the lobby is cancelled.	Chủ phòng đã rời; phòng chờ bị hủy.
 The recovery failed: the Blank Book is gone.	Thu hồi thất bại: Blank Book đã mất.
 The server leaderboard is shown inside a server.	Bảng xếp hạng máy chủ chỉ hiển thị trong máy chủ.
@@ -927,6 +944,7 @@ change your notifications	đổi cài đặt thông báo
 change your privacy	đổi quyền riêng tư
 check your Wallet	kiểm tra Wallet của bạn
 choose a quantity from 1 to {}	hãy chọn số lượng từ 1 đến {}
+choose someone else	hãy chọn người khác
 claim the server quest	nhận thưởng nhiệm vụ server
 clan management is frozen while the owner account is not active	việc quản lý clan bị đóng băng khi tài khoản chủ clan không hoạt động
 completed or claimed quests cannot be rerolled	quest đã hoàn thành hoặc đã nhận thưởng thì không đổi được
@@ -977,6 +995,7 @@ failed and lost one level	thất bại và bị tụt một cấp
 failed; Stabilize stopped a downgrade and lost one level	thất bại; Stabilize đã ngăn việc tụt cấp và mất một cấp
 failed; the Protection Orb stopped a downgrade	thất bại; Protection Orb đã ngăn việc tụt cấp
 fight on	đánh tiếp
+find the room	tìm phòng
 finish or cancel your open trade first	hãy hoàn tất hoặc hủy trade đang mở trước
 finish your other game first	hãy chơi xong trò kia trước
 fish delivery failed: {}	giao cá thất bại: {}
@@ -1079,8 +1098,8 @@ one of you already has an open trade	một trong hai bạn đã có một trade 
 only an ordinary Obsidian or Netherite item in the Tool Locker can be promoted	chỉ item Obsidian hoặc Netherite thường trong Tool Locker mới thăng cấp được
 only ordinary gear in the Tool Locker can be upgraded	chỉ trang bị thường trong Tool Locker mới nâng cấp được
 only ordinary non-Gold gear with a currently supported enchant can be enchanted	chỉ trang bị thường không phải Gold, có enchant đang được hỗ trợ, mới enchant được
-only the lobby owner can start it	chỉ chủ phòng mới bắt đầu được
 only the party's creator can start it	chỉ người tạo nhóm mới bắt đầu được
+only the room owner can do that	chỉ chủ phòng mới làm được việc đó
 only {} tickets are left in this round	vòng này chỉ còn {} vé
 only {} units are left	chỉ còn {} đơn vị
 open co-op contracts	mở hợp đồng co-op
@@ -1185,6 +1204,7 @@ that machine is already unlocked	máy đó đã được mở khóa rồi
 that machine is not unlocked yet	máy đó chưa được mở khóa
 that name matches several of your items: {}	tên đó khớp với nhiều item của bạn: {}
 that party is full	nhóm đó đã đầy
+that person is not in this room	người đó không ở trong phòng này
 that player is not a member of your clan	người chơi đó không phải thành viên clan của bạn
 that player needs a registered, active account	người chơi đó cần có tài khoản đã đăng ký và đang hoạt động
 that quest slot does not exist	ô quest đó không tồn tại
@@ -1224,6 +1244,7 @@ the line broke.	dây câu bị đứt.
 the lobby is full	phòng chờ đã đầy
 the machine has no tool installed	máy chưa lắp công cụ
 the machine needs your own ordinary {} from the Tool Locker	máy cần {} thường của chính bạn lấy từ Tool Locker
+the match is running; the room closes when it ends	ván đang chạy; phòng sẽ đóng khi ván kết thúc
 the name must be 1-80 characters	tên phải dài 1-80 ký tự
 the next level costs {} Money; confirm that exact price	cấp tiếp theo giá {} Money; hãy xác nhận đúng giá đó
 the next rewarded Streak opens in {} seconds	Streak có thưởng tiếp theo mở sau {} giây
@@ -1232,6 +1253,8 @@ the next rewarded board opens in {} seconds	bảng có thưởng tiếp theo m�
 the next rewarded round opens in {} seconds	lượt có thưởng tiếp theo mở sau {} giây
 the next rewarded run opens in {} seconds	lượt có thưởng tiếp theo mở sau {} giây
 the offer changed; review revision {} and confirm that	đề nghị đã thay đổi; hãy xem lại phiên bản {} và xác nhận phiên bản đó
+the owner banned you from this room	chủ phòng đã cấm bạn vào phòng này
+the owner locked this room; ask for an invitation	chủ phòng đã khóa phòng này; hãy xin một lời mời
 the owner must transfer ownership or disband before leaving	chủ clan phải chuyển quyền hoặc giải tán trước khi rời đi
 the owning operation already has a different monetary ledger mutation	thao tác chủ quản đã có một thay đổi sổ cái tiền khác
 the price is {} AEXP; confirm that exact amount	giá là {} AEXP; hãy xác nhận đúng số đó
@@ -1243,12 +1266,12 @@ the token was already used	token đã được dùng rồi
 the trip returns in {} seconds	chuyến đi sẽ về sau {} giây
 the unit price may be at most {} Money for this item	giá mỗi đơn vị của item này tối đa là {} Money
 the value must be between 1 and the family cap in basis points	giá trị phải từ 1 đến mức trần của họ, tính theo điểm cơ bản
-there is no Bomb Party lobby in this channel	kênh này không có phòng chờ Bomb Party
 there is no open reroll vote	không có cuộc bỏ phiếu đổi quest nào đang mở
 there is no pending application from that player	người chơi đó không có đơn nào đang chờ
 there is no such category	không có danh mục nào như vậy
 there is no such profile section	không có mục hồ sơ nào như vậy
 there is no such recipe; choose Bronze, Brass, Invar, Electrum, or the Catalyst, Normal or Special Orb	không có công thức nào như vậy; hãy chọn Bronze, Brass, Invar, Electrum, hoặc Catalyst, Normal hay Special Orb
+there is no such room in this channel	kênh này không có phòng như vậy
 there is no trip to collect	không có chuyến nào để thu
 there is nothing to restore under that number; it may have expired	không có gì để khôi phục dưới số đó; có thể đã hết hạn
 this Pickaxe (Gold, enchanted or +N) is not supported by Mining yet	Pickaxe này (Gold, có enchant hoặc +N) chưa dùng được khi đào mỏ
@@ -1259,7 +1282,7 @@ this Sword (Gold, enchanted or +N) is not supported by Mining yet	Sword này (Go
 this attempt costs {} Money and {} Activity EXP with {}% success; repeat with the Money fee to confirm	lần thử này tốn {} Money và {} Activity EXP, tỉ lệ thành công {}%; chạy lại kèm phí Money để xác nhận
 this attempt is already as likely as it can get; a boost would be wasted	tỉ lệ của lần thử này đã cao hết mức; tăng thêm sẽ bị phí
 this case already has an appeal	vụ việc này đã có khiếu nại
-this channel already has an open Bomb Party	kênh này đã có một ván Bomb Party đang mở
+this channel already has an open game	kênh này đã có một ván đang mở
 this channel is used for WordChain	kênh này đang dùng cho WordChain
 this enchant cannot be combined past its current level	enchant này không thể ghép vượt quá cấp hiện tại
 this family cannot be driven by events yet	họ này chưa thể điều khiển bằng sự kiện
@@ -1284,6 +1307,7 @@ use the EXP Shop	dùng cửa hàng EXP
 vote 1, 2 or 3	hãy bỏ phiếu 1, 2 hoặc 3
 wait a moment before asking for another challenge	chờ một chút trước khi yêu cầu thử thách khác
 wait {} s before starting another Trivia run	hãy chờ {} s trước khi bắt đầu lượt Trivia khác
+waiting for {} to be ready	đang chờ {} sẵn sàng
 weekly limit for this item reached; {} left until Monday 00:00 GMT+7	đã đạt giới hạn tuần của item này; còn {} cho đến 00:00 thứ Hai GMT+7
 weight total overflow	tổng trọng số bị tràn số
 weighted sample requires at least one positive weight	lấy mẫu có trọng số cần ít nhất một trọng số dương
@@ -1300,7 +1324,7 @@ you are not an eligible voter or already voted	bạn không có quyền bỏ phi
 you are not in a clan	bạn không ở trong clan nào
 you are not in a party	bạn không ở trong nhóm nào
 you are not in an active Two Truths and a Lie match	bạn không ở trong ván Two Truths and a Lie nào đang diễn ra
-you are not in this Bomb Party	bạn không ở trong ván Bomb Party này
+you are not in this room	bạn không ở trong phòng này
 you can claim {} contracts a day	mỗi ngày bạn nhận được {} hợp đồng
 you can hold at most two tickets in a round and already have {}	mỗi vòng bạn giữ tối đa hai vé và hiện đã có {}
 you can only appeal your own case	bạn chỉ khiếu nại được vụ việc của chính mình
@@ -1390,6 +1414,7 @@ your timezone can change again <t:{}:R>	bạn có thể đổi múi giờ lại 
 …claim your finished quests to see the rest.	…nhận thưởng các nhiệm vụ đã hoàn thành để xem phần còn lại.
 ✅ <@{}> got it: **{}**.	✅ <@{}> trả lời đúng: **{}**.
 ✅ <@{}> guessed **{}** for the team: correct, **{}**!	✅ <@{}> đoán **{}** cho cả đội: chính xác, **{}**!
+✅ <@{}> is ready ({}/{}).	✅ <@{}> đã sẵn sàng ({}/{}).
 ✅ <@{}> solved it (team score {}). Next: **{}**	✅ <@{}> đã giải được (điểm đội {}). Tiếp theo: **{}**
 ✅ Correct!	✅ Chính xác!
 ✅ Passed{}. <@{}>: a word containing **{}**	✅ Qua lượt{}. <@{}>: một từ có chứa **{}**
@@ -1420,4 +1445,7 @@ your timezone can change again <t:{}:R>	bạn có thể đổi múi giờ lại 
 🏆 Typing Race over!	🏆 Typing Race kết thúc!
 💥 The bomb exploded on <@{}> {} <@{}>: a word containing **{}**	💥 Bom đã nổ trúng <@{}> {} <@{}>: một từ có chứa **{}**
 🔒 <@{}> locked in a guess.	🔒 <@{}> đã chốt câu đoán.
+🔒 Locked	🔒 Đã khóa
+🔒 The room is locked; only invited people can join.	🔒 Phòng đã khóa; chỉ người được mời mới vào được.
 🔒 locked	🔒 đã khóa
+🔓 The room is open again.	🔓 Phòng đã mở lại.

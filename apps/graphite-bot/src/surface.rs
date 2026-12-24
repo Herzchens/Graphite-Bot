@@ -145,6 +145,28 @@ fn embed(id: CommandId, text: &str) -> CreateEmbed {
     }
 }
 
+/// A button anyone may use, any number of times: its custom id says what it does.
+#[derive(Clone, Debug)]
+pub(crate) struct Link {
+    pub(crate) label: &'static str,
+    pub(crate) style: ButtonStyle,
+    pub(crate) custom_id: String,
+}
+
+pub(crate) fn link_row(lang: Lang, links: Vec<Link>) -> CreateActionRow {
+    CreateActionRow::Buttons(
+        links
+            .into_iter()
+            .take(5)
+            .map(|link| {
+                CreateButton::new(link.custom_id)
+                    .label(translate(lang, link.label).into_owned())
+                    .style(link.style)
+            })
+            .collect(),
+    )
+}
+
 pub(crate) fn dress(
     offers: &Offers,
     user: u64,
@@ -154,6 +176,7 @@ pub(crate) fn dress(
 ) -> Surface {
     let text = translate(lang, &reply.content).into_owned();
     let mut rows = Vec::new();
+    let reply_is_room = !reply.links.is_empty();
     if !reply.choices.is_empty() {
         let buttons = reply
             .choices
@@ -168,9 +191,13 @@ pub(crate) fn dress(
             .collect();
         rows.push(CreateActionRow::Buttons(buttons));
     }
+    if !reply.links.is_empty() {
+        rows.push(link_row(lang, reply.links));
+    }
     let lines = text.lines().count();
-    let as_embed =
-        !rows.is_empty() || (lines > 1 && is_overview(id)) || text.chars().count() > MESSAGE_LIMIT;
+    let as_embed = !reply_is_room && !rows.is_empty()
+        || (lines > 1 && is_overview(id))
+        || text.chars().count() > MESSAGE_LIMIT;
     if as_embed {
         Surface {
             content: String::new(),

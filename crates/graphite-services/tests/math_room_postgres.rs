@@ -82,7 +82,9 @@ async fn math_coop_shares_a_stream_with_majority_skips() {
     .await
     .unwrap();
     math_room_join_v1(pool, channel, b).await.unwrap();
+    ready(pool, channel, b).await;
     math_room_join_v1(pool, channel, c).await.unwrap();
+    ready(pool, channel, c).await;
     let started = math_room_start_v1(pool, channel, a).await.unwrap();
     let mut problem = problem_of(&started);
 
@@ -181,6 +183,7 @@ async fn math_room_keeps_boards_independent_and_ranks_deterministically() {
     .unwrap();
     for user in [b, c] {
         math_room_join_v1(pool, channel, user).await.unwrap();
+        ready(pool, channel, user).await;
     }
     math_room_start_v1(pool, channel, a).await.unwrap();
 
@@ -263,4 +266,11 @@ async fn test_store() -> Option<PgStore> {
         .unwrap();
     store.migrate().await.unwrap();
     Some(store)
+}
+
+async fn ready(pool: &sqlx::PgPool, channel: u64, user: u64) {
+    let action = graphite_services::RoomAction::Ready(true);
+    graphite_services::room_action_v1(pool, channel, user, action)
+        .await
+        .unwrap();
 }

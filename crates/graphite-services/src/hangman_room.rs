@@ -228,6 +228,7 @@ pub async fn hangman_room_start_v1(
     if open.owner != user {
         return Err(BombError::NotOwner);
     }
+    crate::minigame_room::require_ready(&mut tx, open.id).await?;
     let players: i64 =
         sqlx::query_scalar("SELECT count(*) FROM minigame_match_players WHERE match_id = $1")
             .bind(open.id)

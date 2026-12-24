@@ -4214,3 +4214,13 @@ Migration 0097. Values below are PROPOSED unless the specification fixes them.
 - **Two Truths**: the owner may set the author time (30 to 180 s) and the vote time (15 to 90 s) when creating the lobby.
 - **Records** count finished rewarded games. They pay nothing and are deleted with the account.
 - **Errors**: an answer that would contain the text of a database error now says only "Internal error"; the detail goes to the log.
+
+## Minigame rooms
+
+Migration 0098, `minigame_room.rs`. Every multiplayer game except Voice Werewolf shares one lobby.
+
+- **Thread**: a room opens in a private, non-invitable thread, and the channel gets an announcement with a Join button. If the thread cannot be made, the lobby is dropped and the answer names the missing permissions; `create … here` plays in the channel on purpose. One minute after the match (PROPOSED) the thread is archived and locked. Commands typed in the channel find the room opened from it.
+- **Ready Check**: everyone but the owner must be ready before the start.
+- **Owner**: lock, invite, kick, ban, unban, transfer and close, in the lobby only. A room ends with its match, so the after-match forms of the specification have nothing to act on. Persistent rooms, invite codes, a public queue and spectators are not implemented; the specification makes them optional per game.
+- **Trivia** Room and Team threads have a slowmode of five seconds.
+- **Fixed**: when someone in the middle of a lobby left and another person joined, two people had the same seat, and Typing Relay could not start. Seats are numbered again at the start.

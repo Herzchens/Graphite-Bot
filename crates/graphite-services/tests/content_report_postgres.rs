@@ -26,7 +26,9 @@ async fn reports_are_private_deduplicated_limited_and_retained_for_thirty_days()
         .await
         .unwrap();
     truths_join_v1(pool, channel, b).await.unwrap();
+    ready(pool, channel, b).await;
     truths_join_v1(pool, channel, c).await.unwrap();
+    ready(pool, channel, c).await;
 
     // Nothing to report before statements exist.
     assert!(matches!(
@@ -160,4 +162,11 @@ async fn test_store() -> Option<PgStore> {
         .unwrap();
     store.migrate().await.unwrap();
     Some(store)
+}
+
+async fn ready(pool: &sqlx::PgPool, channel: u64, user: u64) {
+    let action = graphite_services::RoomAction::Ready(true);
+    graphite_services::room_action_v1(pool, channel, user, action)
+        .await
+        .unwrap();
 }
