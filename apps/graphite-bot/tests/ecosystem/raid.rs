@@ -613,6 +613,21 @@ impl Squad {
         }
         self.ask(owner, "g clan mode open").await;
         self.ask(thief, &format!("g clan join {tag}")).await;
+        // The order to open the clan may have been lost with the bot, so the mode is not assumed.
+        let state = async || -> (String, String, String) {
+            sqlx::query_as(
+                "SELECT m.role, c.join_mode, c.name FROM clans c JOIN clan_members m \
+                   ON m.clan_id = c.id JOIN players p ON p.id = m.player_id \
+                  WHERE c.tag = $1 AND c.disbanded_at IS NULL AND p.discord_user_id = $2",
+            )
+            .bind(&tag)
+            .bind(i64::try_from(owner).unwrap())
+            .fetch_optional(&self.world.pool)
+            .await
+            .unwrap()
+            .unwrap_or_else(|| ("GONE".to_owned(), String::new(), String::new()))
+        };
+        let before = state().await;
         let mut lines = Vec::new();
         for user in [thief, outsider] {
             for order in [
@@ -627,21 +642,11 @@ impl Squad {
             }
         }
         self.burst(&lines).await;
-        let (role, mode, name): (String, String, String) = sqlx::query_as(
-            "SELECT m.role, c.join_mode, c.name FROM clans c JOIN clan_members m \
-               ON m.clan_id = c.id JOIN players p ON p.id = m.player_id \
-              WHERE c.tag = $1 AND c.disbanded_at IS NULL AND p.discord_user_id = $2",
-        )
-        .bind(&tag)
-        .bind(i64::try_from(owner).unwrap())
-        .fetch_optional(&self.world.pool)
-        .await
-        .unwrap()
-        .unwrap_or_else(|| ("GONE".to_owned(), String::new(), String::new()));
-        refused(
-            role != "OWNER" || mode != "OPEN" || name == "Stolen",
-            || format!("the founder is {role} of {name} ({mode})"),
-        )
+        let after = state().await;
+        let (role, mode, name) = &after;
+        refused(role != "OWNER" || before != after, || {
+            format!("the founder is {role} of {name} ({mode})")
+        })
     }
 
     /// Input nobody should send. The answer must exist, reveal nothing and ping nobody.

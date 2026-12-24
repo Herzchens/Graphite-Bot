@@ -546,29 +546,39 @@ impl Table {
             (c, "g mg room close".to_owned()),
         ])
         .await;
-        // Whoever left everything is free again, whatever happened before.
-        let deadline = Instant::now() + Duration::from_secs(20);
+        // Whoever left everything is free again, whatever happened before. An injected fault can
+        // lose the order to leave, so those who are still held say it again, like a person would.
+        let deadline = Instant::now() + Duration::from_secs(40);
+        let mut said = Vec::new();
         loop {
-            let busy: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM minigame_player_leases l WHERE l.discord_user_id = ANY($1)",
+            let held: Vec<i64> = sqlx::query_scalar(
+                "SELECT discord_user_id FROM minigame_player_leases \
+                  WHERE discord_user_id = ANY($1)",
             )
             .bind(self.seats.map(|who| i64::try_from(who).unwrap()).to_vec())
-            .fetch_one(&self.world.pool)
+            .fetch_all(&self.world.pool)
             .await
             .unwrap();
+            let busy = held.len();
             if busy == 0 {
                 return;
             }
             if Instant::now() > deadline {
                 let (_, state) = self.state(owner).await.unwrap();
                 self.journal.problem(format!(
-                    "{game} {option}: {busy} people are still held by a {state} match they left"
+                    "{game} {option}: {busy} people are still held by a {state} match they left: \
+                     {said:?}"
                 ));
                 // Let the next game start from a clean table.
                 self.breathe(90).await;
                 return;
             }
-            self.breathe(1).await;
+            self.breathe(4).await;
+            let again: Vec<_> = held
+                .into_iter()
+                .map(|who| (u64::try_from(who).unwrap(), format!("g mg {game} leave")))
+                .collect();
+            said = self.together(&again).await;
         }
     }
 }
