@@ -109,6 +109,7 @@ async fn binding_requires_rebirth_and_consumes_the_package_once() {
                     item_id: item,
                     confirmed_target_level: target,
                     confirmed_money_cost: money,
+                    orb: None,
                 },
             )
             .await

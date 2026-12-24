@@ -67,7 +67,7 @@ impl PendingManualFishingCastV1<'_> {
             .filter(|entry| entry.action == FishingBaitCastConsumptionAction::ConsumeForCast)
             .map(|entry| entry.bait)
             .collect::<Vec<_>>();
-        Ok(ManualFishingLoadoutV1::from_locked_state(
+        let loadout = ManualFishingLoadoutV1::from_locked_state(
             self.preflight.rod.kind,
             self.preflight
                 .rod
@@ -75,7 +75,11 @@ impl PendingManualFishingCastV1<'_> {
                 .iter()
                 .map(|state| (state.enchant, state.level)),
             consumed,
-        )?)
+        )?;
+        Ok(ManualFishingLoadoutV1 {
+            upgrade_level: self.preflight.rod.upgrade_level,
+            ..loadout
+        })
     }
 
     /// Exact manual cooldown of the composed loadout (Lure X shortens it through the shared bucket).
@@ -144,6 +148,7 @@ impl PendingManualFishingCastV1<'_> {
             loadout.strengthen,
             loadout.sturdy_bait,
             loadout.sharp_hook,
+            loadout.upgrade_level,
         )?;
         let line_stage = resolve_manual_composed_line_stage_v1(
             self.preflight.rng,

@@ -390,7 +390,28 @@ pub fn manual_fishing_line_strength(
     strengthen_level: Option<u8>,
     sturdy_bait_active: bool,
 ) -> Result<ManualFishingLineStrength, FishingCapabilityError> {
+    upgraded_fishing_line_strength(
+        tier,
+        is_ordinary_rod,
+        strengthen_level,
+        sturdy_bait_active,
+        0,
+    )
+}
+
+/// [`manual_fishing_line_strength`] of a +N Rod: line strength is the Rod's main stat (PROPOSED), so
+/// `MainMult(N)` applies to the tier base, rounded to whole grams, before the relative bonuses.
+pub fn upgraded_fishing_line_strength(
+    tier: EquipmentTier,
+    is_ordinary_rod: bool,
+    strengthen_level: Option<u8>,
+    sturdy_bait_active: bool,
+    upgrade_level: u64,
+) -> Result<ManualFishingLineStrength, FishingCapabilityError> {
     let base_stats = ordinary_fishing_rod_base_stats(tier, is_ordinary_rod)?;
+    let base_grams =
+        crate::upgraded_main_stat(base_stats.base_line_strength_grams_tension, upgrade_level)
+            .map_err(|_| FishingCapabilityError::ArithmeticOverflow)?;
     let strengthen_level_value = match strengthen_level {
         None => 0,
         Some(level @ 1..=STRENGTHEN_MAX_LEVEL) => level,
@@ -400,7 +421,7 @@ pub fn manual_fishing_line_strength(
     let strengthen_numerator = STRENGTHEN_FACTOR_DENOMINATOR
         .checked_add(u128::from(strengthen_level_value))
         .ok_or(FishingCapabilityError::ArithmeticOverflow)?;
-    let mut numerator = u128::from(base_stats.base_line_strength_grams_tension)
+    let mut numerator = u128::from(base_grams)
         .checked_mul(strengthen_numerator)
         .ok_or(FishingCapabilityError::ArithmeticOverflow)?;
     let mut denominator = STRENGTHEN_FACTOR_DENOMINATOR;

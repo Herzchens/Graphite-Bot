@@ -663,10 +663,16 @@ async fn protection_armor_is_composed_and_other_armor_enchants_fail_closed() {
         .execute(store.pool())
         .await
         .unwrap();
-    assert!(matches!(
-        mine().await,
-        Err(ManualMiningError::UnsupportedArmor)
-    ));
+    // Special enchants do nothing in the mine, and +N armor may go too.
+    sqlx::query(
+        "UPDATE item_instance_equipment_structural_state SET upgrade_level = 7 \
+          WHERE item_instance_id = $1",
+    )
+    .bind(helmet)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    mine().await.unwrap();
 }
 
 #[tokio::test]
@@ -723,8 +729,5 @@ async fn tool_enchants_are_composed_and_others_fail_closed() {
         .await
         .unwrap();
     enchant("STABILIZE").await;
-    assert!(matches!(
-        mine().await,
-        Err(ManualMiningError::UnsupportedPickaxe)
-    ));
+    mine().await.unwrap();
 }

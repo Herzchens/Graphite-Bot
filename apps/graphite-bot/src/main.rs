@@ -16,10 +16,11 @@ use graphite_economy::{
 use graphite_items::{ItemError, ItemService, ItemView};
 use graphite_services::{
     AdvancedForgeAction, AdvancedForgeStackRecipe, AutomationPurchase, ClanAction, ClanJoinMode,
-    EquipmentSlot, EquipmentTier, FishingArea, FishingBait, Machine,
-    ManualFishingCastSummaryOutcomeV1, ManualFishingCastSummaryV1,
-    OrdinarySoulBindUnbindPreflightError, QuestBoard, RepairAction, SmeltAction, SmeltFuelKind,
-    SoulBindUnbindLifecycleError, SoulBindUnbindService, TradeAction, UpgradeAttemptAction,
+    DowngradePrevention, EnchantCombineAction, EquipmentSlot, EquipmentTier, FishingArea,
+    FishingBait, Machine, ManualFishingCastSummaryOutcomeV1, ManualFishingCastSummaryV1,
+    MasterAction, OrdinarySoulBindUnbindPreflightError, ProtectionOrbTier, QuestBoard,
+    RepairAction, SmeltAction, SmeltFuelKind, SoulBindUnbindLifecycleError, SoulBindUnbindService,
+    TradeAction, UpgradeAttemptAction,
 };
 use graphite_services::{
     BombError, BombEvent, ChainLanguage, HangmanRoomEvent, ManualMiningReceiptV1, MathRoomEvent,
@@ -120,7 +121,7 @@ enum CommandPayload {
     /// `(book id, item id)`; `None` means the arguments were malformed.
     Enchant(Option<(uuid::Uuid, uuid::Uuid, i64)>),
     EnchantRemove(EnchantRemoval),
-    Combine(Option<(uuid::Uuid, uuid::Uuid, i64)>),
+    Combine(Option<EnchantCombineAction>),
     Slot(Option<(uuid::Uuid, graphite_services::SlotOrbFamily, i64)>),
     /// `None` means the smelt arguments were malformed.
     Smelt(Option<SmeltAction>),
@@ -875,7 +876,7 @@ impl App {
         }
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /storage, /discard, /trash, /open, /lottery, /settings, /chatxp, /fish, /bait, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher, /clan, /minigame (`g mg`), /forge, /repair, /smelt, /upgrade, /bind, /rebirth, /enchant, /combine, /slot, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; unfinished gameplay systems remain unavailable.",
+                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /storage, /discard, /trash, /open, /lottery, /settings, /chatxp, /fish, /bait, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher, /clan, /minigame (`g mg`), /forge, /repair, /smelt, /upgrade, /bind, /rebirth, /enchant, /combine, /master, /reroll, /slot, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; unfinished gameplay systems remain unavailable.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -1034,6 +1035,22 @@ impl App {
             }
             CommandId::Slot => {
                 self.slot_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
+                    request.payload,
+                )
+                .await
+            }
+            CommandId::Master => {
+                self.master_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
+                    request.payload,
+                )
+                .await
+            }
+            CommandId::Reroll => {
+                self.reroll_reply(
                     request.discord_user_id,
                     request.external_request_key,
                     request.payload,
@@ -2417,7 +2434,7 @@ impl App {
                     batches,
                 )
                 .await;
-                return conversion_reply("Alloyed", "forge that alloy", result);
+                return conversion_reply("Forged", "forge that", result);
             }
             ForgeRequest::Advanced(action) => {
                 return match graphite_services::commit_advanced_forge_request_v1(
@@ -2537,6 +2554,11 @@ impl App {
                 (_, Some(ready)) => {
                     format!("Repair started. Ready <t:{ready}:R>; then use `repair claim`.")
                 }
+                (RepairAction::Claim, None) if receipt.refunded_units > 0 => format!(
+                    "Repaired {} item(s), back in the Tool Locker. Mosaic returned {} material.",
+                    receipt.item_ids.len(),
+                    receipt.refunded_units
+                ),
                 (RepairAction::Cancel { .. }, None) => format!(
                     "Repair cancelled; {} material returned.",
                     receipt.refunded_units
@@ -2598,13 +2620,107 @@ impl App {
         }
     }
 
+    async fn master_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        payload: CommandPayload,
+    ) -> Reply {
+        let CommandPayload::Words(words) = payload else {
+            return Reply::private(MASTER_USAGE);
+        };
+        let Some(action) = parse_master_request(&words) else {
+            return Reply::private(MASTER_USAGE);
+        };
+        let tx = match self.store.pool().begin().await {
+            Ok(tx) => tx,
+            Err(error) => return internal_error("use the EXP Shop", error),
+        };
+        match graphite_services::commit_master_request_v1(
+            tx,
+            discord_user_id,
+            &external_request_key,
+            action,
+        )
+        .await
+        {
+            Ok(receipt) => Reply::private(match (action, receipt.book_id) {
+                (MasterAction::Buy, Some(book)) => format!(
+                    "Bought a Master I book `{book}` for {} Activity EXP.{}",
+                    receipt.activity_xp_spent,
+                    if receipt.book_pending {
+                        " Your Item Bag is full, so it waits for space."
+                    } else {
+                        " Put it on gear with `/enchant`."
+                    }
+                ),
+                (MasterAction::Repair { .. }, _) => format!(
+                    "Fully repaired ({} durability). Repairs left in Master: {}.",
+                    receipt.durability_restored, receipt.level
+                ),
+                _ => format!(
+                    "Raised to Master II for {} Activity EXP. It holds 2 full repairs.",
+                    receipt.activity_xp_spent
+                ),
+            }),
+            Err(error) => {
+                warn!(%error, "master request rejected");
+                Reply::private(format!("Master: {error}"))
+            }
+        }
+    }
+
+    async fn reroll_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        payload: CommandPayload,
+    ) -> Reply {
+        let CommandPayload::Words(words) = payload else {
+            return Reply::private(REROLL_USAGE);
+        };
+        let words: Vec<&str> = words.split_ascii_whitespace().collect();
+        let request = match words.as_slice() {
+            [item] => item.parse().ok().map(|item| (item, 0)),
+            [item, money] => item.parse().ok().zip(money.parse().ok()),
+            _ => None,
+        };
+        let Some((item_id, money)) = request else {
+            return Reply::private(REROLL_USAGE);
+        };
+        let tx = match self.store.pool().begin().await {
+            Ok(tx) => tx,
+            Err(error) => return internal_error("reroll that item", error),
+        };
+        match graphite_services::commit_reroll_request_v1(
+            tx,
+            discord_user_id,
+            &external_request_key,
+            item_id,
+            money,
+        )
+        .await
+        {
+            Ok(receipt) => Reply::private(format!(
+                "New stat roll: {:.2}% (was {:.2}%). Spent {} Money; Carving is used up.",
+                f64::from(receipt.new_roll) / 10_000.0,
+                f64::from(receipt.old_roll) / 10_000.0,
+                receipt.money_spent
+            )),
+            Err(error) => {
+                warn!(%error, "reroll request rejected");
+                Reply::private(format!("Reroll: {error}"))
+            }
+        }
+    }
+
     async fn combine_reply(
         &self,
         discord_user_id: u64,
         external_request_key: String,
         payload: CommandPayload,
     ) -> Reply {
-        let CommandPayload::Combine(Some((first, second, fee))) = payload else {
+        let CommandPayload::Combine(Some(action)) = payload else {
             return Reply::private(COMBINE_USAGE);
         };
         let tx = match self.store.pool().begin().await {
@@ -2618,9 +2734,7 @@ impl App {
             tx,
             discord_user_id,
             &external_request_key,
-            first,
-            second,
-            fee,
+            action,
         )
         .await
         {
@@ -2756,12 +2870,16 @@ impl App {
             Ok(receipt) => Reply::private(format!(
                 "Upgrade to +{} {}. The item is now +{}. Spent {} Money.",
                 receipt.target_level,
-                if receipt.succeeded {
-                    "succeeded"
-                } else if receipt.downgraded {
-                    "failed and lost one level"
-                } else {
-                    "failed"
+                match receipt.downgrade_prevented_by {
+                    _ if receipt.succeeded => "succeeded",
+                    _ if receipt.downgraded => "failed and lost one level",
+                    Some(DowngradePrevention::ProtectionOrb) => {
+                        "failed; the Protection Orb stopped a downgrade"
+                    }
+                    Some(DowngradePrevention::Stabilize) => {
+                        "failed; Stabilize stopped a downgrade and lost one level"
+                    }
+                    None => "failed",
                 },
                 receipt.new_level,
                 receipt.money_spent
@@ -3635,11 +3753,20 @@ fn parse_bind_request(args: &str) -> Option<(uuid::Uuid, i64)> {
     }
 }
 
-const UPGRADE_USAGE: &str =
-    "Usage: `g upgrade <item id>` for a quote, then `g upgrade <item id> <target> <money>`.";
+const UPGRADE_USAGE: &str = "Usage: `g upgrade <item id> [low|medium|high]` for a quote, then `g upgrade <item id> <target> <money> [low|medium|high]`. The last word spends that Protection Orb.";
 
 fn parse_upgrade_request(args: &str) -> Option<UpgradeAttemptAction> {
-    let tokens = args.split_ascii_whitespace().collect::<Vec<_>>();
+    let lower = args.to_ascii_lowercase();
+    let mut tokens = lower.split_ascii_whitespace().collect::<Vec<_>>();
+    let orb = match tokens.last() {
+        Some(&"low") => Some(ProtectionOrbTier::Low),
+        Some(&"medium") => Some(ProtectionOrbTier::Medium),
+        Some(&"high") => Some(ProtectionOrbTier::High),
+        _ => None,
+    };
+    if orb.is_some() {
+        tokens.pop();
+    }
     let (item, target, money) = match tokens.as_slice() {
         // Zeros never match a real quote, so this form only asks for one.
         [item] => (item, 0, 0),
@@ -3650,7 +3777,34 @@ fn parse_upgrade_request(args: &str) -> Option<UpgradeAttemptAction> {
         item_id: item.parse().ok()?,
         confirmed_target_level: target,
         confirmed_money_cost: money,
+        orb,
     })
+}
+
+const MASTER_USAGE: &str = "Usage: `g master buy` (a Master I book, 250,000 Activity EXP), `g master upgrade <gear id> [top-up]` (to Master II, 500,000 Activity EXP) or `g master repair <gear id>` (spends one full repair).";
+const REROLL_USAGE: &str = "Usage: `g reroll <gear id>` for a quote, then `g reroll <gear id> <money>`. The gear needs the Carving enchant.";
+
+fn parse_master_request(args: &str) -> Option<MasterAction> {
+    let lower = args.to_ascii_lowercase();
+    match lower
+        .split_ascii_whitespace()
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["buy"] => Some(MasterAction::Buy),
+        ["upgrade", item, top_up @ ..] => Some(MasterAction::Upgrade {
+            item_id: item.parse().ok()?,
+            confirmed_top_up: match top_up {
+                [] => 0,
+                [money] => money.parse().ok()?,
+                _ => return None,
+            },
+        }),
+        ["repair", item] => Some(MasterAction::Repair {
+            item_id: item.parse().ok()?,
+        }),
+        _ => None,
+    }
 }
 
 const SMELT_USAGE: &str =
@@ -3698,7 +3852,41 @@ fn parse_slot_request(args: &str) -> Option<(uuid::Uuid, graphite_services::Slot
     Some((item.parse().ok()?, family, money))
 }
 
-const COMBINE_USAGE: &str = "Usage: `g combine <book id> <book id> [money fee]`.";
+const COMBINE_USAGE: &str = "Usage: `g combine <book id> <book id> [extra <activity exp>] [catalyst] [money fee]`. Extra Activity EXP and an Enchant Catalyst Orb raise the chance. A Day Walker and a Night Walker book of one level make a Shadow Walker book.";
+
+fn parse_combine_request(args: &str) -> Option<EnchantCombineAction> {
+    let lower = args.to_ascii_lowercase();
+    let words: Vec<&str> = lower.split_ascii_whitespace().collect();
+    let (first, second, mut rest) = match words.as_slice() {
+        [first, second, rest @ ..] => (first, second, rest),
+        _ => return None,
+    };
+    let mut action = EnchantCombineAction {
+        first_book_id: first.parse().ok()?,
+        second_book_id: second.parse().ok()?,
+        confirmed_money: 0,
+        extra_activity_exp: 0,
+        catalyst: false,
+    };
+    loop {
+        rest = match rest {
+            [] => return Some(action),
+            ["extra", amount, rest @ ..] => {
+                action.extra_activity_exp = amount.parse().ok()?;
+                rest
+            }
+            ["catalyst", rest @ ..] => {
+                action.catalyst = true;
+                rest
+            }
+            [money] => {
+                action.confirmed_money = money.parse().ok()?;
+                &[]
+            }
+            _ => return None,
+        };
+    }
+}
 
 fn enchant_payload(args: &str) -> CommandPayload {
     match args.split_once(' ') {
@@ -3762,7 +3950,7 @@ fn parse_repair_request(args: &str) -> Option<RepairAction> {
     }
 }
 
-const FORGE_USAGE: &str = "Usage: `g forge <wood|stone|copper|gold|iron|diamond|obsidian> <pickaxe|sword|rod|helmet|chest|legs|boots> [confirm <cost>]` or `g forge claim`. Alloys: `g forge alloy <bronze|brass|invar|electrum> [batches]`. Nether: `g forge portal [confirm]`. Advanced: `g forge <netherite-billet|graphite-precursor|graphite-layer|graphite-billet> [confirm]`, `g forge promote <item id> [confirm]`, `g forge collect`.";
+const FORGE_USAGE: &str = "Usage: `g forge <wood|stone|copper|gold|iron|diamond|obsidian> <pickaxe|sword|rod|helmet|chest|legs|boots> [confirm <cost>]` or `g forge claim`. Alloys: `g forge alloy <bronze|brass|invar|electrum> [batches]`. Orbs from fishing fragments: `g forge orb <catalyst|normal|special> [count]`. Nether: `g forge portal [confirm]`. Advanced: `g forge <netherite-billet|graphite-precursor|graphite-layer|graphite-billet> [confirm]`, `g forge promote <item id> [confirm]`, `g forge collect`.";
 
 fn parse_advanced_forge(words: &[&str]) -> Option<AdvancedForgeAction> {
     use AdvancedForgeStackRecipe as R;
@@ -3800,16 +3988,21 @@ fn parse_forge_request(args: &str) -> Option<ForgeRequest> {
     }
     match words.as_slice() {
         ["claim"] if confirm.is_none() => Some(ForgeRequest::Claim),
-        ["alloy", name, batches @ ..] if confirm.is_none() => Some(ForgeRequest::Alloy {
-            name: ["bronze", "brass", "invar", "electrum"]
-                .into_iter()
-                .find(|alloy| alloy == name)?,
-            batches: match batches {
-                [] => 1,
-                [count] => count.parse().ok()?,
-                _ => return None,
-            },
-        }),
+        [kind @ ("alloy" | "orb"), name, batches @ ..] if confirm.is_none() => {
+            let names: &[&'static str] = if *kind == "orb" {
+                &["catalyst", "normal", "special"]
+            } else {
+                &["bronze", "brass", "invar", "electrum"]
+            };
+            Some(ForgeRequest::Alloy {
+                name: names.iter().copied().find(|known| known == name)?,
+                batches: match batches {
+                    [] => 1,
+                    [count] => count.parse().ok()?,
+                    _ => return None,
+                },
+            })
+        }
         ["portal"] if confirm.is_none() => Some(ForgeRequest::Portal { confirmed: false }),
         ["portal", "confirm"] => Some(ForgeRequest::Portal { confirmed: true }),
         [tier, slot] => Some(ForgeRequest::Craft {
@@ -7657,6 +7850,10 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
         CommandId::Storage => CommandPayload::Words(option_words(options, &["upgrade", "confirm"])),
         CommandId::Discard => CommandPayload::Words(option_words(options, &["item", "quantity"])),
         CommandId::Trash => CommandPayload::Words(option_words(options, &["restore"])),
+        CommandId::Master => {
+            CommandPayload::Words(option_words(options, &["action", "gear", "top_up"]))
+        }
+        CommandId::Reroll => CommandPayload::Words(option_words(options, &["gear", "money"])),
         CommandId::Open => CommandPayload::Words(option_words(options, &["item", "quantity"])),
         CommandId::Lottery => CommandPayload::Words(option_words(options, &["tickets"])),
         CommandId::Settings => CommandPayload::Words(
@@ -7778,7 +7975,7 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
                 CommandDataOptionValue::String(value) => Some(value.as_str()),
                 _ => None,
             });
-            CommandPayload::Combine(parse_enchant_request(request.unwrap_or_default()))
+            CommandPayload::Combine(parse_combine_request(request.unwrap_or_default()))
         }
         CommandId::Enchant => {
             let request = options.iter().find_map(|option| match &option.value {
@@ -7974,6 +8171,8 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
         | CommandId::Trash
         | CommandId::Open
         | CommandId::Lottery
+        | CommandId::Master
+        | CommandId::Reroll
         | CommandId::Settings => CommandPayload::Words(args.to_owned()),
         CommandId::Equip | CommandId::Unequip | CommandId::Unbind => {
             CommandPayload::ItemId(parse_single_uuid(args))
@@ -7991,7 +8190,7 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
         CommandId::Forge => CommandPayload::Forge(parse_forge_request(args)),
         CommandId::Repair => CommandPayload::Repair(parse_repair_request(args)),
         CommandId::Enchant => enchant_payload(args.trim()),
-        CommandId::Combine => CommandPayload::Combine(parse_enchant_request(args)),
+        CommandId::Combine => CommandPayload::Combine(parse_combine_request(args)),
         CommandId::Slot => CommandPayload::Slot(parse_slot_request(args)),
         CommandId::Smelt => CommandPayload::Smelt(parse_smelt_request(args)),
         CommandId::Upgrade => CommandPayload::Upgrade(parse_upgrade_request(args)),
@@ -8303,13 +8502,43 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                 )
                 .required(true),
             ),
+        CreateCommand::new("master")
+            .description("Master books: buy one, raise it to Master II, or spend a full repair")
+            .add_option(
+                CreateCommandOption::new(CommandOptionType::String, "action", "What to do")
+                    .add_string_choice("Buy a Master I book (250,000 AEXP)", "buy")
+                    .add_string_choice("Raise gear to Master II (500,000 AEXP)", "upgrade")
+                    .add_string_choice("Spend one full repair", "repair")
+                    .required(true),
+            )
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::String,
+                "gear",
+                "Gear id, except when buying",
+            ))
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::Integer,
+                "top_up",
+                "Confirms the Money top-up of a SoulBound item",
+            )),
+        CreateCommand::new("reroll")
+            .description("Use up Carving to draw a new stat roll for your gear")
+            .add_option(
+                CreateCommandOption::new(CommandOptionType::String, "gear", "Gear id")
+                    .required(true),
+            )
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::Integer,
+                "money",
+                "Confirms the quoted cost",
+            )),
         CreateCommand::new("combine")
             .description("Combine two Enchanted Books of the same level")
             .add_option(
                 CreateCommandOption::new(
                     CommandOptionType::String,
                     "request",
-                    "`<book id> <book id> [money fee]`",
+                    "`<book id> <book id> [extra <aexp>] [catalyst] [money fee]`",
                 )
                 .required(true),
             ),

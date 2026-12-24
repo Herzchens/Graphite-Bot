@@ -17,7 +17,7 @@ async fn advance_and_downgrade_are_exact_and_preserve_sibling_structural_state()
         &store,
         &definition_key,
         "ARMOR",
-        r#"{"tier":"OBSIDIAN","slot":"ARMOR_CHEST"}"#,
+        r#"{"tier":"OBSIDIAN","slot":"ARMOR_CHEST","ordinary_durability":10}"#,
     )
     .await;
     let item_id = seed_item(&store, owner_id, &definition_key, &nonce, "exact").await;
@@ -206,7 +206,7 @@ async fn transition_preserves_embedded_enchants_and_returns_enhanced_appraisal_c
         &store,
         &definition_key,
         "ARMOR",
-        r#"{"tier":"OBSIDIAN","slot":"ARMOR_CHEST"}"#,
+        r#"{"tier":"OBSIDIAN","slot":"ARMOR_CHEST","ordinary_durability":10}"#,
     )
     .await;
     let item_id = seed_item(&store, owner_id, &definition_key, &nonce, "enchanted").await;
@@ -332,7 +332,7 @@ async fn seed_item(
         .await
         .unwrap();
     let item_id = Uuid::now_v7();
-    sqlx::query("INSERT INTO item_instances (id, definition_key, owner_player_id, created_by_operation_id, location, definition_version, is_upgradeable) VALUES ($1, $2, $3, $4, 'TOOL_LOCKER', 1, TRUE)")
+    sqlx::query("INSERT INTO item_instances (id, definition_key, owner_player_id, created_by_operation_id, location, definition_version, is_upgradeable, current_durability, max_durability) VALUES ($1, $2, $3, $4, 'TOOL_LOCKER', 1, TRUE, 10, 10)")
         .bind(item_id)
         .bind(definition_key)
         .bind(player_id)

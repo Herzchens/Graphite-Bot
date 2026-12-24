@@ -4129,3 +4129,21 @@ Migrations 0082 and 0083. `/forge portal` consumes 10 Obsidian and unlocks every
 - **Day and Night Walker** use `/settings timezone:`. PROPOSED: Asia/Bangkok by default, day from 06:00 to 17:59, one change per 30 days. An action uses the setting it started with.
 - **Pickaxe Treasure** and the Gold Pickaxe raise the weight of gems and Ancient Debris; the percentages add up (PROPOSED reading of the special pool).
 - **Trench and Nuke**: their blocks draw from the same table, add pressure, cannot trigger another proc and give no Activity EXP. PROPOSED for Nuke: it never goes off on the Surface, the fall costs one Integrity per ten blocks, and after a collapse the fights and their rewards belong to the deeper depth. The Pickaxe is Broken and Mending cannot repair it on that trip.
+
+## Equipment services: +N everywhere, combine boosts, Master, reroll and Orbs
+
+The specification fixes the probabilities, Master prices, enchant effects and combine formula. The points below fill its gaps and are PROPOSED.
+
+- **+N main stats**: armor multiplies its Integrity and a Rod its line strength, both rounded half up. Raising or lowering armor keeps its Integrity percentage; promotion keeps the +N. Crit follows the table through +30, then a straight line to 35% / 300% at +50, where `/upgrade` stops.
+- **Upgrade draws**: success (with Sparkling), then the downgrade, then the Protection Orb, then Stabilize. Stabilize loses a level only when it is what stopped the downgrade. The Orb is spent by every attempt that names it, and refused when the level cannot downgrade.
+- **Protection Orbs** (migration 0090): 50,000 / 200,000 / 600,000 Money in the Shop.
+- **Combine**: `exp` is computed in 18-digit fixed point, so a chance is the same on every platform. The 95% cap covers only attempts that can fail; a boost that cannot help is refused. The Shadow Walker II row contradicts itself, so a failure destroys one book, as at Level I.
+- **Orb recipes**: four matching fishing fragments plus silver and amethyst (Catalyst), amethyst (Normal) or amethyst and platinum (Special). The NPC buys no Orb.
+- **Master**: `/master buy` is the EXP Shop. Nuke burnout never outlives its trip, so Master has no burnout to repair.
+- **Grinding** rounds material up and shares the 35% time bucket with Rebirth. **Mosaic** pays on claim, from a draw fixed when the repair started; a cancelled repair keeps its flat 80%.
+- **Reroll**: 3% of the enhanced appraisal, at least 100 Money. The new roll always replaces the old one. Empowering gives a roll `q` the weight `1 + 0.2 x level x q`. SoulBound gear confirms the largest possible top-up and pays the actual one.
+- **Creation Roll**: migration 0014 makes it immutable. Migration 0090 lets a transaction change it for the one item it names in `graphite.reroll_item`; every other write is still refused.
+
+## Migrations are LF on every platform
+
+sqlx checksums the bytes of each migration. Without `.gitattributes`, a Windows checkout turned them into CRLF, so a database migrated by a Windows build refused a Linux build and the reverse (`VersionMismatch`). `migrations/*.sql` is now `eol=lf`. A database first migrated by a CRLF build needs its `_sqlx_migrations.checksum` values replaced once with the SHA-384 of the LF files; the SQL itself is the same.

@@ -40,6 +40,8 @@ pub enum CommandId {
     Repair,
     Enchant,
     Combine,
+    Master,
+    Reroll,
     Slot,
     Smelt,
     Upgrade,
@@ -60,6 +62,10 @@ impl CommandId {
             Some(Self::Smelt)
         } else if token.eq_ignore_ascii_case("slot") {
             Some(Self::Slot)
+        } else if token.eq_ignore_ascii_case("master") {
+            Some(Self::Master)
+        } else if token.eq_ignore_ascii_case("reroll") || token.eq_ignore_ascii_case("rr") {
+            Some(Self::Reroll)
         } else if token.eq_ignore_ascii_case("combine") {
             Some(Self::Combine)
         } else if token.eq_ignore_ascii_case("enchant") {

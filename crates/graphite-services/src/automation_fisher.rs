@@ -112,20 +112,20 @@ pub(crate) async fn start_fisher(
     let tool: Uuid = machine
         .try_get::<Option<Uuid>, _>("tool_item_id")?
         .ok_or(AutomationError::NoTool)?;
-    let rod: Option<(serde_json::Value, i64, Option<serde_json::Value>)> = sqlx::query_as(
-        "SELECT d.data, i.current_durability, \n                (SELECT jsonb_object_agg(e.enchant_key, e.level) FROM item_instance_embedded_enchants e \n                  WHERE e.item_instance_id = i.id) \n           FROM item_instances i \
+    let rod: Option<(serde_json::Value, i64, i64, Option<serde_json::Value>)> = sqlx::query_as(
+        "SELECT d.data, i.current_durability, LEAST(x.upgrade_level, 1000)::BIGINT, \n                (SELECT jsonb_object_agg(e.enchant_key, e.level) FROM item_instance_embedded_enchants e \n                  WHERE e.item_instance_id = i.id) \n           FROM item_instances i \
            JOIN item_definition_versions d ON d.key = i.definition_key AND d.version = i.definition_version \
            JOIN item_instance_equipment_structural_state x ON x.item_instance_id = i.id \
           WHERE i.id = $1 AND i.owner_player_id = $2 AND i.location = 'AUTOMATION_SLOT' \
             AND d.is_ordinary_equipment AND NOT i.is_broken AND i.current_durability > 0 \
-            AND x.upgrade_level = 0 \
           FOR UPDATE OF i",
     )
     .bind(tool)
     .bind(player_id)
     .fetch_optional(&mut **tx)
     .await?;
-    let (data, durability, enchants) = rod.ok_or(AutomationError::UnsupportedTool)?;
+    let (data, durability, upgrade_level, enchants) =
+        rod.ok_or(AutomationError::UnsupportedTool)?;
     let RodEnchants {
         lure,
         unbreaking,
@@ -327,6 +327,7 @@ pub(crate) async fn start_fisher(
             strengthen,
             sturdy,
             None,
+            u64::try_from(upgrade_level).map_err(|_| AutomationError::InvalidStoredState)?,
         )
         .map_err(|_| AutomationError::UnsupportedTool)?;
         // Strength raises effective line strength by 0.4% per level.
@@ -458,6 +459,14 @@ fn rod_enchants(enchants: Option<&serde_json::Value>) -> Option<RodEnchants> {
             CanonicalEnchant::BaitRack => levels.bait_rack = Some(u8::try_from(level).ok()?),
             // Only changes the over-capability catch chance; the machine loses those fish.
             CanonicalEnchant::SharpHook => {}
+            // Used by upgrades, repairs and stat rerolls only.
+            CanonicalEnchant::Stabilize
+            | CanonicalEnchant::Sparkling
+            | CanonicalEnchant::Empowering
+            | CanonicalEnchant::Grinding
+            | CanonicalEnchant::Mosaic
+            | CanonicalEnchant::Carving
+            | CanonicalEnchant::Master => {}
             _ => return None,
         }
     }

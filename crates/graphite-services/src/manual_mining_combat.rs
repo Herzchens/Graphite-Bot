@@ -63,16 +63,19 @@ pub struct ManualMiningEncounterV1 {
     pub player_died: bool,
 }
 
-/// Spec crit table through +20: 5% + 0.3N + 0.01N² percentage points.
+/// Spec crit table: 5% + 0.3N + 0.01N² through +30 (23%), then PROPOSED straight on to 35% at +50.
 fn crit_rate_ppm(level: u64) -> u32 {
-    let level = u32::try_from(level.min(20)).expect("at most 20");
-    STARTER_CRIT_RATE_PPM + 3_000 * level + 100 * level * level
+    let level = u32::try_from(level.min(50)).expect("at most 50");
+    let curve = level.min(30);
+    STARTER_CRIT_RATE_PPM + 3_000 * curve + 100 * curve * curve + 6_000 * (level - curve)
 }
 
-/// Spec crit table through +20: 150% + 1.5N + 0.05N², rounded half-up.
+/// Spec crit table: 150% + 1.5N + 0.05N² through +30 (240%), rounded half-up, then PROPOSED straight
+/// on to 300% at +50.
 fn crit_damage_hundredths(level: u64) -> u32 {
-    let level = u32::try_from(level.min(20)).expect("at most 20");
-    STARTER_CRIT_DAMAGE_HUNDREDTHS + (30 * level + level * level + 10) / 20
+    let level = u32::try_from(level.min(50)).expect("at most 50");
+    let curve = level.min(30);
+    STARTER_CRIT_DAMAGE_HUNDREDTHS + (30 * curve + curve * curve + 10) / 20 + 3 * (level - curve)
 }
 
 pub(crate) const SOULBIND_RUNE_KEY: &str = "rune.soulbind";
@@ -553,6 +556,9 @@ mod tests {
             (10, 90_000, 170),
             (15, 117_500, 184),
             (20, 150_000, 200),
+            (30, 230_000, 240),
+            (50, 350_000, 300),
+            (99, 350_000, 300),
         ] {
             assert_eq!(super::crit_rate_ppm(level), rate);
             assert_eq!(super::crit_damage_hundredths(level), damage);

@@ -1,5 +1,5 @@
 use graphite_services::{
-    EnchantBookError, EnchantCombineError, commit_enchant_book_request_v1,
+    EnchantBookError, EnchantCombineAction, EnchantCombineError, commit_enchant_book_request_v1,
     commit_enchant_combine_request_v1,
 };
 use graphite_store::{PgStore, TosDocument};
@@ -63,7 +63,8 @@ async fn tools_take_only_composed_enchants() {
         ("equipment.pickaxe.iron", "FORTUNE", true),
         ("equipment.pickaxe.iron", "SMELT", true),
         ("equipment.pickaxe.iron", "PICKAXE_TREASURE", true),
-        ("equipment.pickaxe.iron", "STABILIZE", false),
+        ("equipment.pickaxe.iron", "STABILIZE", true),
+        ("equipment.pickaxe.iron", "SHARPNESS", false),
     ] {
         let target = item(&store, player, definition, "TOOL_LOCKER").await;
         let book = book(&store, player, enchant, 3).await;
@@ -107,7 +108,14 @@ async fn combining_charges_once_and_yields_the_next_level() {
         let store = store.clone();
         async move {
             let tx = store.pool().begin().await.unwrap();
-            commit_enchant_combine_request_v1(tx, discord, &request, a, b, fee).await
+            let action = EnchantCombineAction {
+                first_book_id: a,
+                second_book_id: b,
+                confirmed_money: fee,
+                extra_activity_exp: 0,
+                catalyst: false,
+            };
+            commit_enchant_combine_request_v1(tx, discord, &request, action).await
         }
     };
     assert!(matches!(

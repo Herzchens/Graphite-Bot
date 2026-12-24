@@ -49,6 +49,12 @@ pub struct ManualFishingLoadoutV1 {
     /// Quality Bait (sampled weight center x21/20, non-normal variants x11/10).
     #[serde(default)]
     pub quality_bait: bool,
+    /// +N of the Rod.
+    #[serde(default)]
+    pub upgrade_level: u64,
+    /// Special enchants, which only matter to upgrades, repairs and stat rerolls.
+    #[serde(default)]
+    pub utility_enchants: u8,
 }
 
 #[derive(Clone, Copy, Debug, Error, Eq, PartialEq)]
@@ -130,6 +136,13 @@ impl ManualFishingLoadoutV1 {
                 CanonicalEnchant::Lure => {
                     loadout.lure = Some(ranged(FISHING_ROD_LINEAR_LEVEL_MAX)?);
                 }
+                CanonicalEnchant::Stabilize
+                | CanonicalEnchant::Sparkling
+                | CanonicalEnchant::Empowering
+                | CanonicalEnchant::Grinding
+                | CanonicalEnchant::Mosaic
+                | CanonicalEnchant::Carving
+                | CanonicalEnchant::Master => loadout.utility_enchants += 1,
                 other => return Err(ManualFishingLoadoutError::UnsupportedEnchant(other)),
             }
         }
@@ -170,6 +183,8 @@ impl ManualFishingLoadoutV1 {
             + u8::from(self.treasure_bait)
             + u8::from(self.rare_bait)
             + u8::from(self.quality_bait)
+            + u8::from(self.upgrade_level > 0)
+            + self.utility_enchants
     }
 
     /// Whether the cast consumed this bait category.

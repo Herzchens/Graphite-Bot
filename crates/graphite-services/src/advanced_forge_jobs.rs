@@ -83,6 +83,8 @@ pub enum AdvancedForgeError {
     #[error(transparent)]
     Policy(#[from] ForgePolicyError),
     #[error(transparent)]
+    Upgrade(#[from] crate::UpgradeLevelStateWriterError),
+    #[error(transparent)]
     Wallet(#[from] WalletSpendError),
     #[error(transparent)]
     ActivityXp(#[from] ActivityXpError),
@@ -438,7 +440,10 @@ async fn collect(
     if let Some(item) = receipt.item_instance_id {
         let old = sqlx::query(
             "SELECT i.current_durability, i.max_durability, \
-                    (d.data->>'ordinary_durability')::BIGINT AS promoted_max \
+                    (d.data->>'ordinary_durability')::BIGINT AS promoted_max, d.category, \
+                    (SELECT LEAST(x.upgrade_level, 1000)::BIGINT \
+                       FROM item_instance_equipment_structural_state x \
+                      WHERE x.item_instance_id = i.id) AS upgrade_level \
                FROM item_instances i, item_definition_versions d \
               WHERE i.id = $1 AND i.location = 'JOB_RESERVATION' AND d.key = $2 AND d.version = 1 \
               FOR UPDATE OF i",
@@ -447,7 +452,15 @@ async fn collect(
         .bind(&receipt.output_key)
         .fetch_one(&mut **tx)
         .await?;
-        let promoted_max: i64 = old.try_get("promoted_max")?;
+        let mut promoted_max: i64 = old.try_get("promoted_max")?;
+        // Armor's Integrity carries its +N, which a promotion keeps.
+        if old.try_get::<String, _>("category")? == "ARMOR" {
+            let level: Option<i64> = old.try_get("upgrade_level")?;
+            promoted_max = crate::upgrade_state_writer::upgraded_armor_integrity(
+                promoted_max,
+                u64::try_from(level.unwrap_or(0)).unwrap_or(0),
+            )?;
+        }
         let current = project_promoted_durability(
             old.try_get("current_durability")?,
             old.try_get("max_durability")?,

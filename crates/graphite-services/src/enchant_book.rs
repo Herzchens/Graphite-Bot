@@ -62,6 +62,19 @@ impl From<sqlx::Error> for EnchantBookError {
 /// gear unusable, so it is neither applied nor sold.
 pub(crate) fn enchant_is_composed(category: &str, enchant: CanonicalEnchant) -> bool {
     use CanonicalEnchant as E;
+    // The special family serves upgrades, repairs and stat rerolls on any gear.
+    if matches!(
+        enchant,
+        E::Stabilize
+            | E::Sparkling
+            | E::Empowering
+            | E::Grinding
+            | E::Mosaic
+            | E::Carving
+            | E::Master
+    ) {
+        return matches!(category, "ARMOR" | "SWORD" | "PICKAXE" | "FISHING_ROD");
+    }
     match category {
         "ARMOR" => matches!(
             enchant,
