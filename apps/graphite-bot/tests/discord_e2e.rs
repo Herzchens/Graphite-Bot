@@ -550,6 +550,75 @@ async fn two_people_form_a_party_and_an_account_is_deleted_only_when_confirmed()
     assert!(!after.contains("Wallet"), "{after}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_and_a_server_can_choose_vietnamese() {
+    let Some(world) = World::start("language").await else {
+        return;
+    };
+    // Nobody chose a language: English. The server chooses Vietnamese: everybody gets it.
+    let english = world.slash(player(0), "balance", json!([])).await.content;
+    let set = world
+        .slash(
+            OPERATOR,
+            "config",
+            json!([{"name": "language", "type": 3, "value": "vi"}]),
+        )
+        .await;
+    assert!(set.content.contains("Ngôn ngữ: vi"), "{}", set.content);
+    let vietnamese = world.slash(player(0), "balance", json!([])).await.content;
+    assert_ne!(english, vietnamese);
+
+    let names: Vec<String> = world
+        .commands()
+        .iter()
+        .map(|command| command["name"].as_str().unwrap().to_owned())
+        .collect();
+    let localized = world
+        .commands()
+        .iter()
+        .filter(|command| command["description_localizations"]["vi"].is_string())
+        .count();
+    assert!(
+        localized * 10 >= names.len() * 9,
+        "{localized} of {}",
+        names.len()
+    );
+
+    // Every command answers in Vietnamese, apart from names the game keeps in English.
+    let members: Vec<u64> = (1..=1 + names.len() as u64 / 8).map(player).collect();
+    register(&world, &members).await;
+    let mut leftovers = Vec::new();
+    for (index, name) in names.iter().enumerate() {
+        let reply = world.slash(members[index / 8], name, json!([])).await;
+        for line in reply.content.lines() {
+            let line = line.to_ascii_lowercase();
+            let english = [" your ", " you ", " is ", " are ", " with ", " no "];
+            // Usage text quotes commands, and Trivia asks in the language of the game.
+            if line.ends_with('?') {
+                continue;
+            }
+            let prose: String = line.split('`').step_by(2).collect();
+            if english
+                .iter()
+                .any(|word| format!(" {prose} ").contains(word))
+            {
+                leftovers.push(format!("/{name}: {line}"));
+            }
+        }
+    }
+    assert!(leftovers.is_empty(), "{leftovers:#?}");
+
+    // A person's own choice wins over the server's.
+    let own = world
+        .slash(
+            members[0],
+            "settings",
+            json!([{"name": "language", "type": 3, "value": "en"}]),
+        )
+        .await;
+    assert!(own.content.starts_with("Saved."), "{}", own.content);
+}
+
 /// Ends the running phase now instead of waiting for its clock.
 async fn end_phase(world: &World) {
     sqlx::query("UPDATE minigame_werewolf SET phase_deadline = clock_timestamp()")

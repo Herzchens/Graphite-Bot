@@ -1,6 +1,7 @@
 //! What a player sees about themselves, other players and their server: profile and its privacy,
 //! single statistics, notifications, active events, cases and server settings.
 
+use crate::i18n::Lang;
 use graphite_core::{GameCommand, IdentityFingerprint};
 use graphite_services::{
     CoopAction, CoopError, GuildSettings, GuildSettingsChange, GuildSettingsError, Notification,
@@ -14,7 +15,7 @@ use crate::{
 };
 
 const NOTIFICATIONS_USAGE: &str = "Usage: `/notifications` or `/notifications category:<name> delivery:<off|inbox|dm|channel|both>`.";
-pub(crate) const CONFIG_USAGE: &str = "Usage: `/config`, `/config prefix:<text or none>`, `/config level_messages:<on|off>` or `/config games:<allow here|remove here|everywhere>`.";
+pub(crate) const CONFIG_USAGE: &str = "Usage: `/config`, `/config prefix:<text or none>`, `/config level_messages:<on|off>`, `/config language:<vi|en>` or `/config games:<allow here|remove here|everywhere>`.";
 
 fn words(payload: &CommandPayload) -> Vec<&str> {
     match payload {
@@ -476,6 +477,10 @@ impl App {
             ["level_messages", state @ ("on" | "off")] => {
                 Some(GuildSettingsChange::LevelMessages(*state == "on"))
             }
+            ["language", language] if Lang::parse(language).is_some() => {
+                let language = Lang::parse(language).unwrap_or_default();
+                Some(GuildSettingsChange::Locale(language.code().to_owned()))
+            }
             ["games", "everywhere"] => Some(GuildSettingsChange::GamesEverywhere),
             ["games", state @ ("allow" | "remove")] => Some(GuildSettingsChange::GameChannel {
                 channel,
@@ -502,12 +507,16 @@ impl App {
                         .join(" ")
                 };
                 let text = format!(
-                    "Prefix: {}\nLevel-up messages: {}\nMinigames: {games}\n{CONFIG_USAGE}",
+                    "Prefix: {}\nLevel-up messages: {}\nLanguage: {}\nMinigames: {games}\n{CONFIG_USAGE}",
                     settings
                         .prefix
                         .as_ref()
                         .map_or_else(|| "g, graphite".to_owned(), |p| format!("g, graphite, {p}")),
                     if settings.level_messages { "on" } else { "off" },
+                    settings
+                        .locale
+                        .as_deref()
+                        .unwrap_or("not chosen, so English"),
                 );
                 (Reply::private(text), Some(settings))
             }

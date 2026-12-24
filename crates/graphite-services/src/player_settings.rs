@@ -145,6 +145,42 @@ pub async fn set_totem_policy_v1(
     Ok(())
 }
 
+/// The language a player chose: `en-US` or `vi`.
+pub async fn player_locale_v1(
+    pool: &PgPool,
+    discord_user_id: u64,
+) -> Result<Option<String>, PlayerSettingsError> {
+    let actor =
+        i64::try_from(discord_user_id).map_err(|_| PlayerSettingsError::SnowflakeOutOfRange)?;
+    let locale: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT s.locale FROM players p JOIN player_settings s ON s.player_id = p.id \
+          WHERE p.discord_user_id = $1 AND p.status <> 'DELETED'",
+    )
+    .bind(actor)
+    .fetch_optional(pool)
+    .await?;
+    Ok(locale.flatten())
+}
+
+pub async fn set_locale_v1(
+    pool: &PgPool,
+    discord_user_id: u64,
+    locale: &str,
+) -> Result<(), PlayerSettingsError> {
+    let mut tx = pool.begin().await?;
+    let player_id = player(&mut tx, discord_user_id).await?;
+    sqlx::query(
+        "INSERT INTO player_settings (player_id, locale) VALUES ($1, $2) \
+         ON CONFLICT (player_id) DO UPDATE SET locale = EXCLUDED.locale",
+    )
+    .bind(player_id)
+    .bind(locale)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// The public profile sections of a player, or `None` without an account.
 pub async fn public_profile_fields_v1<'e>(
     db: impl sqlx::PgExecutor<'e>,
