@@ -18,6 +18,10 @@ required-features = ["e2e"]
 name = "ecosystem"
 required-features = ["e2e"]
 
+[[test]]
+name = "load"
+required-features = ["e2e"]
+
 [dependencies]
 anyhow.workspace = true
 dotenvy.workspace = true

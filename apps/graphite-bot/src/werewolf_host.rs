@@ -31,6 +31,7 @@ use tokio::sync::Notify;
 use tracing::{info, warn};
 use uuid::Uuid;
 
+use crate::overload::limited;
 use crate::voice::{Clip, Hub, Seat};
 
 /// A silent narrator pauses the game this soon, and plays on in text this much later. PROPOSED.
@@ -229,12 +230,18 @@ impl Host {
         let mut clips_tried: Option<Instant> = None;
         loop {
             let _ = tokio::time::timeout(Duration::from_secs(1), self.wake.notified()).await;
-            let tables = match graphite_services::werewolf_tables_v1(self.db.pool()).await {
-                Ok(tables) => tables,
-                Err(error) => {
+            let mut read = None;
+            limited("the Werewolf tables", async {
+                read = Some(graphite_services::werewolf_tables_v1(self.db.pool()).await);
+            })
+            .await;
+            let tables = match read {
+                Some(Ok(tables)) => tables,
+                Some(Err(error)) => {
                     warn!(%error, "could not read the Werewolf tables");
                     continue;
                 }
+                None => continue,
             };
             *lock(&self.tables) = tables
                 .iter()
@@ -253,7 +260,7 @@ impl Host {
                 let mut run = runs.remove(&table.match_id).unwrap_or_default();
                 let (host, http) = (self.clone(), http.clone());
                 checks.spawn(async move {
-                    host.reconcile(&http, &table, &mut run).await;
+                    limited("a Werewolf table", host.reconcile(&http, &table, &mut run)).await;
                     (table.match_id, run)
                 });
             }
@@ -266,7 +273,7 @@ impl Host {
                     Err(error) => warn!(%error, "a Werewolf table check failed"),
                 }
             }
-            self.pay_unmutes(&http).await;
+            limited("the unmute fees", self.pay_unmutes(&http)).await;
         }
     }
 

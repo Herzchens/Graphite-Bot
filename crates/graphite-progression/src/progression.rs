@@ -1,6 +1,6 @@
 use blake3::Hasher;
 use graphite_core::{OperationId, RootSeed};
-use graphite_economy::{BankInterestError, BankInterestService};
+use graphite_economy::{BankInterestError, accrue_interest_in};
 use graphite_store::PgStore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -338,8 +338,7 @@ impl ProgressionService {
         };
 
         ensure_rebirth_eligible(&mut tx, persisted_discord_user_id).await?;
-        BankInterestService::new(self.store.clone())
-            .accrue_interest(discord_user_id)
+        accrue_interest_in(&mut tx, discord_user_id)
             .await
             .map_err(|error| ProgressionError::BankInterest(Box::new(error)))?;
 

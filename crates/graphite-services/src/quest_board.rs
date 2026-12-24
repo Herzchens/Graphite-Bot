@@ -254,6 +254,25 @@ async fn ensure_board(
     Ok(period)
 }
 
+/// Closes the quests that ended unfinished, so their progress is not counted again on every visit.
+/// The hour leaves room for an operation that finished in time but was still being committed.
+async fn retire_unfinished(
+    tx: &mut Transaction<'_, Postgres>,
+    player_id: Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE player_quests SET state = 'EXPIRED' WHERE id IN ( \
+             SELECT id FROM player_quests \
+              WHERE player_id = $1 AND state = 'ACTIVE' AND period_end < now() - INTERVAL '1 hour' \
+                AND graphite_quest_progress(player_id, template, progress_from, period_end) < goal \
+              ORDER BY id FOR UPDATE SKIP LOCKED)",
+    )
+    .bind(player_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 const QUEST_SELECT: &str = "SELECT id, board, slot, template, difficulty, goal, reward_money, \
     reward_aexp, reward_account_xp, state, period_end > now() AS current, \
     graphite_quest_progress(player_id, template, progress_from, period_end) AS progress \
@@ -294,6 +313,7 @@ pub async fn load_quest_boards_v1(
     .ok_or(QuestBoardError::PlayerNotFound)?;
     ensure_board(&mut tx, player_id, QuestBoard::Daily).await?;
     ensure_board(&mut tx, player_id, QuestBoard::Weekly).await?;
+    retire_unfinished(&mut tx, player_id).await?;
     let query = format!(
         "SELECT * FROM ({QUEST_SELECT}) q WHERE current OR (state = 'ACTIVE' AND progress >= goal) \
          ORDER BY current DESC, board, slot"
@@ -342,6 +362,7 @@ pub async fn commit_quest_claim_request_v1(
     };
     // Balance and progression first (canonical order); this also serializes competing claims.
     let context = lock_account_xp_settlement_context(&mut tx, operation_id, player_id).await?;
+    retire_unfinished(&mut tx, player_id).await?;
     let query = format!("{QUEST_SELECT} AND state = 'ACTIVE' ORDER BY id FOR UPDATE");
     let rows = sqlx::query(sqlx::AssertSqlSafe(query))
         .bind(player_id)

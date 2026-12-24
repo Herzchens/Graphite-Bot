@@ -2,6 +2,114 @@ use graphite_services::{load_account_leaderboard, load_player_stats, set_leaderb
 use graphite_store::{PgStore, TosDocument};
 use uuid::Uuid;
 
+/// Old weeks are counted once and stored; the totals must stay what a full count gives.
+#[tokio::test]
+async fn stored_lifetime_totals_equal_a_full_count() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (user, player) = register(&store).await;
+    sqlx::query("UPDATE players SET created_at = now() - INTERVAL '40 days' WHERE id = $1")
+        .bind(player)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    // Every 4th expedition is a death and the older receipts have no outcome at all.
+    let history = async |from_day: i32, to_day: i32| {
+        sqlx::query(
+            "INSERT INTO operations (id, external_request_key, actor_discord_user_id, player_id, kind, \
+                                     state, policy_version, request_hash, rng_root, result, committed_at) \
+             SELECT gen_random_uuid(), gen_random_uuid()::TEXT, p.discord_user_id, p.id, k.kind, \
+                    'COMMITTED', 1, decode(repeat('00', 32), 'hex'), decode(repeat('00', 32), 'hex'), \
+                    CASE WHEN n % 3 = 0 THEN '{\"roll_count\": 5}'::JSONB ELSE jsonb_build_object( \
+                        'roll_count', n, 'outcome', CASE WHEN n % 4 = 0 THEN 'TrueDeath' ELSE 'Settled' END, \
+                        'encounters', jsonb_build_array(jsonb_build_object('kills', 2), \
+                                                        jsonb_build_object('kills', n))) END, \
+                    now() - d * INTERVAL '1 day' - INTERVAL '1 hour' \
+               FROM players p, generate_series($2, $3) d, generate_series(1, 20) n, \
+                    (VALUES ('MANUAL_MINING'), ('MANUAL_FISHING_CAST')) k(kind) WHERE p.id = $1",
+        )
+        .bind(player)
+        .bind(from_day)
+        .bind(to_day)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    };
+    let full = async || -> (i64, i64, i64, i64, i64) {
+        sqlx::query_as(
+            "SELECT graphite_quest_progress($1, 'MINE_EXPEDITIONS', '-infinity', 'infinity'), \
+                    graphite_quest_progress($1, 'MINE_BLOCKS', '-infinity', 'infinity'), \
+                    graphite_quest_progress($1, 'KILL_MONSTERS', '-infinity', 'infinity'), \
+                    (SELECT COUNT(*) FROM operations WHERE player_id = $1 \
+                        AND result->>'outcome' = 'TrueDeath' AND kind = 'MANUAL_MINING'), \
+                    graphite_quest_progress($1, 'FISH_CASTS', '-infinity', 'infinity')",
+        )
+        .bind(player)
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+    };
+    let lifetime = async || -> (i64, i64, i64, i64, i64) {
+        sqlx::query_as("SELECT * FROM graphite_lifetime_counters($1)")
+            .bind(player)
+            .fetch_one(store.pool())
+            .await
+            .unwrap()
+    };
+    let store_now = async || {
+        sqlx::query("SELECT graphite_store_lifetime_counters($1)")
+            .bind(player)
+            .execute(store.pool())
+            .await
+            .unwrap();
+    };
+    let stored = async || -> i64 {
+        sqlx::query_scalar(
+            "SELECT COALESCE((SELECT casts FROM player_lifetime_counters WHERE player_id = $1), 0)",
+        )
+        .bind(player)
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+    };
+
+    history(20, 30).await;
+    assert_eq!(lifetime().await, full().await);
+    store_now().await;
+    assert_eq!((stored().await, lifetime().await), (220, full().await));
+
+    // Two weeks later: only what came since is counted, up to a day ago.
+    sqlx::query(
+        "UPDATE player_lifetime_counters SET counted_to = now() - INTERVAL '15 days' WHERE player_id = $1",
+    )
+    .bind(player)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    history(0, 9).await;
+    assert_eq!(lifetime().await, full().await);
+    tokio::join!(store_now(), store_now());
+    assert_eq!((stored().await, lifetime().await), (400, full().await));
+    let (expeditions, blocks, kills, deaths, casts) = full().await;
+    assert!(deaths > 0 && casts == 420, "{deaths} {casts}");
+    let stats = load_player_stats(store.pool(), user).await.unwrap();
+    assert_eq!(
+        (
+            stats.successful_expeditions,
+            stats.blocks_mined,
+            stats.monsters_killed,
+            stats.fishing_casts
+        ),
+        (expeditions, blocks, kills, casts)
+    );
+    // Nothing moves again within the week.
+    let before = stored().await;
+    history(2, 2).await;
+    store_now().await;
+    assert_eq!(stored().await, before);
+}
+
 #[tokio::test]
 async fn stats_derive_from_operations_and_leaderboard_respects_ties_and_opt_out() {
     let Some(store) = test_store().await else {

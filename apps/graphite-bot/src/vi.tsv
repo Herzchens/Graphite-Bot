@@ -623,6 +623,8 @@ Slot Orb to use	Slot Orb sẽ dùng
 Slot unlock failed: {}	Mở khóa ô thất bại: {}
 Slot unlocking is unavailable right now.	Hiện chưa thể mở khóa ô.
 Slow down a little: that was too many commands at once.	Chậm lại một chút nhé: bạn gửi quá nhiều lệnh cùng lúc.
+The leaderboard is unavailable right now.	Hiện chưa xem được bảng xếp hạng.
+Graphite is very busy right now. Nothing was done; try again in a moment.	Graphite đang quá tải. Lệnh này chưa làm gì cả; bạn thử lại sau giây lát nhé.
 Smelt ore into ingots, claim or stop	Nung quặng thành thỏi, nhận lại hoặc dừng
 Smelting failed: {}	Nung thất bại: {}
 Smelting is finished. Collect it with `/smelt`.	Đã nung xong. Nhận bằng `/smelt`.
@@ -805,8 +807,10 @@ UpgradeAEXP arithmetic exceeded supported integer bounds	phép tính UpgradeAEXP
 Upgraded. {}. Wallet: {} Money.	Đã nâng cấp. {}. Wallet: {} Money.
 Upgrading is unavailable right now.	Hiện chưa thể nâng cấp.
 Usage: /pay <user> <amount> (amount is a positive whole number).	Cách dùng: /pay <user> <amount> (amount là số nguyên dương).
-Usage: `/aquarium`, or `/aquarium move:<store|take> fish:<fish ID>`.	Cách dùng: `/aquarium`, hoặc `/aquarium move:<store|take> fish:<fish ID>`.
-Usage: `/catchbag`, or `/catchbag extract:<all or a number>`.	Cách dùng: `/catchbag`, hoặc `/catchbag extract:<all hoặc một mã>`.
+Usage: `/aquarium`, `/aquarium page:<number>`, or `/aquarium move:<store|take> fish:<fish ID>`.	Cách dùng: `/aquarium`, `/aquarium page:<số trang>`, hoặc `/aquarium move:<store|take> fish:<fish ID>`.
+Usage: `/catchbag`, `/catchbag page:<number>`, or `/catchbag extract:<all or an ID>`.	Cách dùng: `/catchbag`, `/catchbag page:<số trang>`, hoặc `/catchbag extract:<all hoặc một ID>`.
+Usage: `/itembag`, or `/itembag page:<number>`.	Cách dùng: `/itembag`, hoặc `/itembag page:<số trang>`.
+Usage: `/locker`, or `/locker page:<number>`.	Cách dùng: `/locker`, hoặc `/locker page:<số trang>`.
 Usage: `/chatxp state:on` or `/chatxp state:off`.	Cách dùng: `/chatxp state:on` hoặc `/chatxp state:off`.
 Usage: `/config`, `/config prefix:<text or none>`, `/config level_messages:<on|off>` or `/config games:<allow here|remove here|everywhere>`.	Cách dùng: `/config`, `/config prefix:<text or none>`, `/config level_messages:<on|off>` hoặc `/config games:<allow here|remove here|everywhere>`.
 Usage: `/config`, `/config prefix:<text or none>`, `/config level_messages:<on|off>`, `/config language:<vi|en>` or `/config games:<allow here|remove here|everywhere>`.	Cách dùng: `/config`, `/config prefix:<text or none>`, `/config level_messages:<on|off>`, `/config language:<vi|en>` hoặc `/config games:<allow here|remove here|everywhere>`.
@@ -1013,7 +1017,7 @@ action speed	tốc độ hành động
 action-speed bonus denominator must be positive	mẫu số của bonus tốc độ hành động phải là số dương
 action-speed policy failed	chính sách tốc độ hành động thất bại
 action-speed rational composition overflow	phép ghép phân số tốc độ hành động bị tràn số
-all, or the number of one junk or treasure entry	all, hoặc mã của một món rác hay kho báu
+all, or the ID of one junk or treasure entry	all, hoặc ID của một món rác hay kho báu
 already in a clan	đã ở trong một clan
 amount must be positive	số tiền phải là số dương
 amounts must not be negative	số lượng không được âm
@@ -1494,11 +1498,11 @@ you need {} actions in this server this week	tuần này bạn cần {} thao tá
 you need {} {} for that	bạn cần {} {} để làm việc đó
 your DeepSeek level does not reach that depth	cấp DeepSeek của bạn chưa tới độ sâu đó
 your account (or the seller's) is not active	tài khoản của bạn (hoặc của người bán) không hoạt động
+your Item Bag is full and earlier items still wait for space; sell something, or get more slots with `/storage`	Túi đồ của bạn đã đầy và vẫn còn món đang chờ chỗ; hãy bán bớt, hoặc mua thêm ô bằng `/storage`
 your account does not exist	tài khoản của bạn không tồn tại
 your account has already unlocked the Nether	tài khoản của bạn đã mở khóa Nether rồi
 your account has an open case; it can be deleted after the case is closed	tài khoản của bạn có vụ việc đang mở; chỉ xóa được sau khi vụ việc đóng lại
 your account is not active	tài khoản của bạn không hoạt động
-your Item Bag is full and earlier items still wait for space; sell something, or get more slots with `/storage`	Túi đồ của bạn đã đầy và vẫn còn món đang chờ chỗ; hãy bán bớt, hoặc mua thêm ô bằng `/storage`
 your account is not active ({})	tài khoản của bạn không hoạt động ({})
 your role does not allow that	vai trò của bạn không được phép làm việc đó
 your side is already locked	bên của bạn đã khóa rồi
@@ -1558,7 +1562,8 @@ your timezone can change again <t:{}:R>	bạn có thể đổi múi giờ lại 
 — waiting for its creator to start	— đang chờ người tạo nhóm bắt đầu
 — {} pending delivery	— {} đang chờ giao
 — {}/{}, ends <t:{}:R>	— {}/{}, kết thúc <t:{}:R>
-… (lighter fish are not listed)	… (không liệt kê các con cá nhẹ hơn)
+Page {}/{}. Open another with `/{} page:<number>`.	Trang {}/{}. Mở trang khác bằng `/{} page:<số trang>`.
+Which page to show	Trang muốn xem
 …claim your finished quests to see the rest.	…nhận thưởng các nhiệm vụ đã hoàn thành để xem phần còn lại.
 ✅ <@{}> got it: **{}**.	✅ <@{}> trả lời đúng: **{}**.
 ✅ <@{}> guessed **{}** for the team: correct, **{}**!	✅ <@{}> đoán **{}** cho cả đội: chính xác, **{}**!

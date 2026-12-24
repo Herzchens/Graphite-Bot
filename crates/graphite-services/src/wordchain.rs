@@ -89,10 +89,7 @@ impl ChainLanguage {
 
     /// Whether `word` may follow `previous`.
     fn links(self, previous: &str, word: &str) -> bool {
-        match self {
-            Self::English => previous.chars().last() == word.chars().next(),
-            Self::Vietnamese => previous.rsplit(' ').next() == word.split(' ').next(),
-        }
+        self.next_link(previous) == self.link(word)
     }
 
     fn continuations(self, word: &str) -> &'static [&'static str] {
@@ -105,11 +102,26 @@ impl ChainLanguage {
         }
     }
 
-    /// Whether any unused word can still follow `word`.
-    fn can_continue(self, word: &str, used: &HashSet<&str>) -> bool {
-        self.continuations(word)
-            .iter()
-            .any(|candidate| !used.contains(candidate))
+    /// What the word before `word` had to end with.
+    fn link(self, word: &str) -> &str {
+        match self {
+            Self::English => word
+                .chars()
+                .next()
+                .map_or("", |first| &word[..first.len_utf8()]),
+            Self::Vietnamese => word.split(' ').next().unwrap_or_default(),
+        }
+    }
+
+    /// What the word after `word` has to start with.
+    fn next_link(self, word: &str) -> &str {
+        match self {
+            Self::English => word
+                .chars()
+                .last()
+                .map_or("", |last| &word[word.len() - last.len_utf8()..]),
+            Self::Vietnamese => word.rsplit(' ').next().unwrap_or_default(),
+        }
     }
 
     /// A fresh chain's first word, drawn with a new CSPRNG seed from words with many followers.
@@ -224,14 +236,15 @@ pub async fn configure_wordchain_channel_v1(
     .execute(&mut *tx)
     .await?;
     sqlx::query(
-        "INSERT INTO wordchain_chains (channel_id, last_word, used) VALUES ($1, $2, ARRAY[$2]) \
+        "INSERT INTO wordchain_chains (channel_id, last_word) VALUES ($1, $2) \
          ON CONFLICT (channel_id) DO UPDATE SET last_word = EXCLUDED.last_word, \
-             used = EXCLUDED.used, last_actor = NULL, moves = 0, actors = '{}'",
+             last_actor = NULL, moves = 0, actors = '{}'",
     )
     .bind(channel)
     .bind(seed)
     .execute(&mut *tx)
     .await?;
+    start_words(&mut tx, channel, language, seed).await?;
     tx.commit().await?;
     Ok(Some(seed.to_owned()))
 }
@@ -264,7 +277,7 @@ pub async fn commit_wordchain_move_v1(
     );
     let mut tx = pool.begin().await?;
     let Some(row) = sqlx::query(
-        "SELECT c.guild_id, c.language, h.last_word, h.last_actor, h.used, h.moves, h.actors, \
+        "SELECT c.guild_id, c.language, h.last_word, h.last_actor, h.moves, h.actors, \
                 h.last_message_id \
            FROM wordchain_channels c JOIN wordchain_chains h USING (channel_id) \
           WHERE c.channel_id = $1 FOR UPDATE OF h",
@@ -286,13 +299,12 @@ pub async fn commit_wordchain_move_v1(
     let guild: i64 = row.try_get("guild_id")?;
     let last_word: String = row.try_get("last_word")?;
     let last_actor: Option<i64> = row.try_get("last_actor")?;
-    let mut used: Vec<String> = row.try_get("used")?;
     let moves: i32 = row.try_get("moves")?;
     let mut actors: Vec<i64> = row.try_get("actors")?;
 
     let rejection = if !language.valid(&word) || !language.links(&last_word, &word) {
         Some(WordChainRejection::Invalid)
-    } else if used.contains(&word) {
+    } else if word_used(&mut tx, channel, language, &word).await? {
         Some(WordChainRejection::Repeated)
     } else if last_actor == Some(actor) {
         Some(WordChainRejection::SameActor)
@@ -309,13 +321,13 @@ pub async fn commit_wordchain_move_v1(
         return Ok(WordChainOutcome::Rejected(rejection));
     }
 
-    used.push(word.clone());
-    if !actors.contains(&actor) {
+    use_word(&mut tx, channel, language, &word).await?;
+    // Only whether enough people took part matters.
+    if actors.len() < FINISHER_MIN_ACTORS && !actors.contains(&actor) {
         actors.push(actor);
     }
     let moves = moves + 1;
-    let used_set: HashSet<&str> = used.iter().map(String::as_str).collect();
-    let terminal = !language.can_continue(&word, &used_set);
+    let terminal = !can_continue(&mut tx, channel, language, &word).await?;
     let finisher_eligible =
         terminal && moves >= FINISHER_MIN_MOVES && actors.len() >= FINISHER_MIN_ACTORS;
 
@@ -333,23 +345,23 @@ pub async fn commit_wordchain_move_v1(
     let finished_next = if terminal {
         let seed = language.seed_word()?;
         sqlx::query(
-            "UPDATE wordchain_chains SET last_word = $2, used = ARRAY[$2], last_actor = NULL, \
-                    moves = 0, actors = '{}', last_message_id = $3 WHERE channel_id = $1",
+            "UPDATE wordchain_chains SET last_word = $2, last_actor = NULL, moves = 0, \
+                    actors = '{}', last_message_id = $3 WHERE channel_id = $1",
         )
         .bind(channel)
         .bind(seed)
         .bind(message)
         .execute(&mut *tx)
         .await?;
+        start_words(&mut tx, channel, language, seed).await?;
         Some(seed.to_owned())
     } else {
         sqlx::query(
-            "UPDATE wordchain_chains SET last_word = $2, used = $3, last_actor = $4, moves = $5, \
-                    actors = $6, last_message_id = $7 WHERE channel_id = $1",
+            "UPDATE wordchain_chains SET last_word = $2, last_actor = $3, moves = $4, \
+                    actors = $5, last_message_id = $6 WHERE channel_id = $1",
         )
         .bind(channel)
         .bind(&word)
-        .bind(&used)
         .bind(actor)
         .bind(moves)
         .bind(&actors)
@@ -363,6 +375,81 @@ pub async fn commit_wordchain_move_v1(
         reward,
         finished_next,
     }))
+}
+
+/// Forgets the chain's words and starts it with `seed`.
+async fn start_words(
+    tx: &mut Transaction<'_, Postgres>,
+    channel: i64,
+    language: ChainLanguage,
+    seed: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM wordchain_words WHERE channel_id = $1")
+        .bind(channel)
+        .execute(&mut **tx)
+        .await?;
+    use_word(tx, channel, language, seed).await
+}
+
+async fn use_word(
+    tx: &mut Transaction<'_, Postgres>,
+    channel: i64,
+    language: ChainLanguage,
+    word: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("INSERT INTO wordchain_words (channel_id, link, word) VALUES ($1, $2, $3)")
+        .bind(channel)
+        .bind(language.link(word))
+        .bind(word)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+async fn word_used(
+    tx: &mut Transaction<'_, Postgres>,
+    channel: i64,
+    language: ChainLanguage,
+    word: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM wordchain_words WHERE channel_id = $1 AND link = $2 AND word = $3)",
+    )
+    .bind(channel)
+    .bind(language.link(word))
+    .bind(word)
+    .fetch_one(&mut **tx)
+    .await
+}
+
+/// Whether an unused word can follow `word`.
+async fn can_continue(
+    tx: &mut Transaction<'_, Postgres>,
+    channel: i64,
+    language: ChainLanguage,
+    word: &str,
+) -> Result<bool, sqlx::Error> {
+    let words = language.continuations(word);
+    let link = language.next_link(word);
+    // Fewer used words than candidates leave one free; that is all but the end of a chain.
+    let used: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM wordchain_words WHERE channel_id = $1 AND link = $2",
+    )
+    .bind(channel)
+    .bind(link)
+    .fetch_one(&mut **tx)
+    .await?;
+    if usize::try_from(used).is_ok_and(|used| used < words.len()) {
+        return Ok(true);
+    }
+    let used: Vec<String> =
+        sqlx::query_scalar("SELECT word FROM wordchain_words WHERE channel_id = $1 AND link = $2")
+            .bind(channel)
+            .bind(link)
+            .fetch_all(&mut **tx)
+            .await?;
+    let used: HashSet<&str> = used.iter().map(String::as_str).collect();
+    Ok(words.iter().any(|candidate| !used.contains(candidate)))
 }
 
 /// Pays an accepted move from the account and guild buckets; `None` for unregistered players.

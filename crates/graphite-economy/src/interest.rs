@@ -45,6 +45,13 @@ impl From<sqlx::Error> for BankInterestError {
     }
 }
 
+impl BankInterestError {
+    /// The database itself cannot be reached, so the next account would fail as well.
+    fn is_outage(&self) -> bool {
+        matches!(self, Self::Database(error) if !matches!(**error, sqlx::Error::Database(_)))
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BankInterestSummary {
     pub player_id: Uuid,
@@ -56,6 +63,8 @@ pub struct BankInterestSummary {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct BankInterestBatchSummary {
     pub players_processed: u32,
+    pub players_failed: u32,
+    pub first_failure: Option<String>,
     pub days_processed: u32,
     pub interest_credited: i64,
 }
@@ -84,12 +93,8 @@ impl BankInterestService {
         &self,
         discord_user_id: u64,
     ) -> Result<BankInterestSummary, BankInterestError> {
-        let discord_user_id =
-            i64::try_from(discord_user_id).map_err(|_| BankInterestError::SnowflakeOutOfRange)?;
         let mut tx = self.store.pool().begin().await?;
-        let today = utc_today(&mut tx).await?;
-        let mut player = lock_interest_player_by_discord(&mut tx, discord_user_id).await?;
-        let summary = accrue_locked_player(&mut tx, &mut player, today).await?;
+        let summary = accrue_interest_in(&mut tx, discord_user_id).await?;
         tx.commit().await?;
         Ok(summary)
     }
@@ -120,7 +125,22 @@ impl BankInterestService {
         let mut batch = BankInterestBatchSummary::default();
         for row in rows {
             let player_id: Uuid = row.try_get("id")?;
-            let summary = self.accrue_interest_by_player_id(player_id).await?;
+            let summary = match self.accrue_interest_by_player_id(player_id).await {
+                Ok(summary) => summary,
+                Err(error) if error.is_outage() => return Err(error),
+                // The oldest due account comes first in every batch: a broken one must not stop
+                // the interest of everyone after it.
+                Err(error) => {
+                    batch.players_failed = batch
+                        .players_failed
+                        .checked_add(1)
+                        .ok_or(BankInterestError::ArithmeticOverflow)?;
+                    batch
+                        .first_failure
+                        .get_or_insert_with(|| format!("player {player_id}: {error}"));
+                    continue;
+                }
+            };
             batch.players_processed = batch
                 .players_processed
                 .checked_add(1)
@@ -146,6 +166,20 @@ impl BankInterestService {
         tx.commit().await?;
         Ok(summary)
     }
+}
+
+/// Settles the interest due inside a transaction the caller owns, so that a caller which already
+/// holds a connection does not wait for another one. Lock order: player, balance, interest state,
+/// lots.
+pub async fn accrue_interest_in(
+    tx: &mut Transaction<'_, Postgres>,
+    discord_user_id: u64,
+) -> Result<BankInterestSummary, BankInterestError> {
+    let discord_user_id =
+        i64::try_from(discord_user_id).map_err(|_| BankInterestError::SnowflakeOutOfRange)?;
+    let today = utc_today(tx).await?;
+    let mut player = lock_interest_player_by_discord(tx, discord_user_id).await?;
+    accrue_locked_player(tx, &mut player, today).await
 }
 
 async fn accrue_locked_player(
@@ -414,19 +448,27 @@ async fn allocate_interest_to_lots(
             .ok_or(BankInterestError::ArithmeticOverflow)?;
     }
 
+    // One statement for all lots: every deposit makes one, so an old account has thousands.
+    let (mut ids, mut principals) = (Vec::new(), Vec::new());
     for (lot, amount) in lots.iter_mut().zip(allocations) {
         if amount == 0 {
             continue;
         }
         lot.principal = checked_add(lot.principal, amount)?;
-        let updated = sqlx::query("UPDATE bank_lots SET principal_remaining = $1 WHERE id = $2")
-            .bind(lot.principal)
-            .bind(lot.id)
-            .execute(&mut **tx)
-            .await?;
-        if updated.rows_affected() != 1 {
-            return Err(BankInterestError::LotIntegrityMismatch);
-        }
+        ids.push(lot.id);
+        principals.push(lot.principal);
+    }
+    let updated = sqlx::query(
+        "UPDATE bank_lots SET principal_remaining = new.principal \
+           FROM UNNEST($1::UUID[], $2::BIGINT[]) AS new (id, principal) \
+          WHERE bank_lots.id = new.id",
+    )
+    .bind(&ids)
+    .bind(&principals)
+    .execute(&mut **tx)
+    .await?;
+    if updated.rows_affected() != ids.len() as u64 {
+        return Err(BankInterestError::LotIntegrityMismatch);
     }
     Ok(())
 }

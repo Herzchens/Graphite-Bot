@@ -62,7 +62,7 @@ async fn unique_item_bag_delivery_counts_unique_slots_preserves_overflow_and_rep
     tx.commit().await.unwrap();
 
     let bag = ItemService::new(store.clone())
-        .item_bag(u64::try_from(discord_user_id).unwrap())
+        .item_bag(u64::try_from(discord_user_id).unwrap(), 1)
         .await
         .unwrap();
     assert_eq!(bag.capacity_slots, 36);
@@ -139,7 +139,7 @@ async fn unique_item_bag_delivery_counts_unique_slots_preserves_overflow_and_rep
     assert_eq!(second_location, "ITEM_BAG");
 
     let bag = ItemService::new(store.clone())
-        .item_bag(u64::try_from(discord_user_id).unwrap())
+        .item_bag(u64::try_from(discord_user_id).unwrap(), 1)
         .await
         .unwrap();
     assert_eq!(bag.used_slots, 36);

@@ -127,10 +127,11 @@ impl BankService {
                    b.wallet,
                    b.bank,
                    b.liability,
-                   COUNT(bl.id) FILTER (WHERE bl.principal_remaining > 0) AS active_lot_count
+                   COUNT(bl.id) AS active_lot_count
               FROM players p
               JOIN player_balances b ON b.player_id = p.id
               LEFT JOIN bank_lots bl ON bl.player_id = p.id
+              AND bl.principal_remaining > 0
              WHERE p.discord_user_id = $1
                AND p.status <> 'DELETED'
              GROUP BY p.id, b.wallet, b.bank, b.liability
@@ -597,17 +598,19 @@ async fn apply_lot_debits(
     tx: &mut Transaction<'_, Postgres>,
     debits: &[LotDebit],
 ) -> Result<(), BankError> {
-    for debit in debits {
-        let result = sqlx::query(
-            "UPDATE bank_lots SET principal_remaining = principal_remaining - $1 WHERE id = $2 AND principal_remaining >= $1",
-        )
-        .bind(debit.amount)
-        .bind(debit.id)
-        .execute(&mut **tx)
-        .await?;
-        if result.rows_affected() != 1 {
-            return Err(BankError::LotIntegrityMismatch);
-        }
+    let (ids, amounts): (Vec<Uuid>, Vec<i64>) =
+        debits.iter().map(|debit| (debit.id, debit.amount)).unzip();
+    let result = sqlx::query(
+        "UPDATE bank_lots SET principal_remaining = principal_remaining - debit.amount \
+           FROM UNNEST($1::UUID[], $2::BIGINT[]) AS debit (id, amount) \
+          WHERE bank_lots.id = debit.id AND principal_remaining >= debit.amount",
+    )
+    .bind(&ids)
+    .bind(&amounts)
+    .execute(&mut **tx)
+    .await?;
+    if result.rows_affected() != ids.len() as u64 {
+        return Err(BankError::LotIntegrityMismatch);
     }
     Ok(())
 }

@@ -41,11 +41,7 @@ async fn wordchain_validates_moves_and_pays_within_its_limits() {
             .unwrap()
     };
     // Pin the chain to a known word so the links below are deterministic.
-    sqlx::query("UPDATE wordchain_chains SET last_word = 'crane', used = ARRAY['crane'] WHERE channel_id = $1")
-        .bind(i64::try_from(channel).unwrap())
-        .execute(pool)
-        .await
-        .unwrap();
+    pin(&store, channel, "crane").await;
     assert!(!seed.is_empty());
 
     // Chat is not a move; a word that does not link is invalid.
@@ -124,14 +120,7 @@ async fn names_move_the_chain_but_pay_nothing() {
     )
     .await
     .unwrap();
-    sqlx::query(
-        "UPDATE wordchain_chains SET last_word = 'normal', used = ARRAY['normal'] \
-          WHERE channel_id = $1",
-    )
-    .bind(i64::try_from(channel).unwrap())
-    .execute(pool)
-    .await
-    .unwrap();
+    pin(&store, channel, "normal").await;
     let WordChainOutcome::Accepted(move_) =
         commit_wordchain_move_v1(pool, channel, alice, channel * 1_000, "london")
             .await
@@ -140,6 +129,101 @@ async fn names_move_the_chain_but_pay_nothing() {
         panic!("london is in the broad list");
     };
     assert_eq!(move_.reward.unwrap().money, 0);
+}
+
+/// The chain ends when every word that could follow has been used, and starts again empty.
+#[tokio::test]
+async fn a_chain_ends_when_nothing_can_follow() {
+    use graphite_content::words::{english_words_starting, vietnamese_words_starting};
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let pool = store.pool();
+    let (alice, _) = register(&store).await;
+    let base = u64::try_from(Uuid::now_v7().as_u128() >> 70).unwrap() + 20;
+    let cases = [
+        (
+            base,
+            ChainLanguage::English,
+            "crane",
+            "ex",
+            "x",
+            english_words_starting('x'),
+        ),
+        (
+            base + 1,
+            ChainLanguage::Vietnamese,
+            "ăn cơm",
+            "cơm nước",
+            "nước",
+            vietnamese_words_starting("nước"),
+        ),
+    ];
+    for (channel, language, last, word, link, following) in cases {
+        assert!(!following.is_empty());
+        configure_wordchain_channel_v1(pool, channel + 1, channel, alice, Some(language))
+            .await
+            .unwrap();
+        pin(&store, channel, last).await;
+        // All but one are used: the chain goes on.
+        let fill = async |words: &[&str]| {
+            sqlx::query(
+                "INSERT INTO wordchain_words (channel_id, link, word) \
+                 SELECT $1, $2, word FROM UNNEST($3::TEXT[]) word",
+            )
+            .bind(i64::try_from(channel).unwrap())
+            .bind(link)
+            .bind(words)
+            .execute(pool)
+            .await
+            .unwrap();
+        };
+        let play = async |id: u64| match commit_wordchain_move_v1(
+            pool,
+            channel,
+            alice,
+            channel * 1_000 + id,
+            word,
+        )
+        .await
+        {
+            Ok(WordChainOutcome::Accepted(accepted)) => accepted.finished_next,
+            other => panic!("{word}: {other:?}"),
+        };
+        fill(&following[1..]).await;
+        assert_eq!(play(1).await, None);
+        pin(&store, channel, last).await;
+        fill(following).await;
+        let seed = play(2).await.expect("nothing can follow");
+        let left: Vec<String> =
+            sqlx::query_scalar("SELECT word FROM wordchain_words WHERE channel_id = $1")
+                .bind(i64::try_from(channel).unwrap())
+                .fetch_all(pool)
+                .await
+                .unwrap();
+        assert_eq!(left, [seed]);
+    }
+}
+
+/// Starts the chain again from a known word.
+async fn pin(store: &PgStore, channel: u64, word: &str) {
+    let channel = i64::try_from(channel).unwrap();
+    let mut tx = store.pool().begin().await.unwrap();
+    for sql in [
+        "DELETE FROM wordchain_words WHERE channel_id = $1 AND $2 <> ''",
+        "INSERT INTO wordchain_words (channel_id, link, word) \
+         SELECT channel_id, CASE language WHEN 'EN' THEN left($2, 1) ELSE split_part($2, ' ', 1) END, $2 \
+           FROM wordchain_channels WHERE channel_id = $1",
+        "UPDATE wordchain_chains SET last_word = $2, last_actor = NULL WHERE channel_id = $1",
+    ] {
+        sqlx::query(sql)
+            .bind(channel)
+            .bind(word)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
 }
 
 async fn register(store: &PgStore) -> (u64, Uuid) {

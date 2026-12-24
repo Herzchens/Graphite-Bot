@@ -50,12 +50,17 @@ pub async fn repay_due_liabilities_v1(pool: &PgPool) -> Result<u64, LiabilityErr
     .fetch_all(pool)
     .await?;
     let mut repaid = 0;
+    let mut failure = None;
     for player_id in due {
-        if repay(pool, player_id).await? > 0 {
-            repaid += 1;
+        match repay(pool, player_id).await {
+            Ok(paid) => repaid += u64::from(paid > 0),
+            // One broken account must not stop the others.
+            Err(error) => {
+                failure.get_or_insert(error);
+            }
         }
     }
-    Ok(repaid)
+    failure.map_or(Ok(repaid), Err)
 }
 
 /// Decides from the locked balances, so a repeat finds less to pay and never pays twice.

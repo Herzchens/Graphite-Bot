@@ -707,10 +707,17 @@ pub async fn quest_ready_sweep_v1(pool: &PgPool) -> Result<(), CoopError> {
     )
     .fetch_all(pool)
     .await?;
+    let mut failure = None;
     for member in members {
-        let mut tx = pool.begin().await?;
-        refresh(&mut tx, member).await?;
-        tx.commit().await?;
+        // One broken contract must not stop the others.
+        let done = async {
+            let mut tx = pool.begin().await?;
+            refresh(&mut tx, member).await?;
+            Ok(tx.commit().await?)
+        };
+        if let Err(error) = done.await {
+            failure.get_or_insert(error);
+        }
     }
     // Outside the contract locks, so no player row is touched while one is held.
     sqlx::query(
@@ -748,7 +755,7 @@ pub async fn quest_ready_sweep_v1(pool: &PgPool) -> Result<(), CoopError> {
     .bind(GUILD_QUEST_MIN_ACTIONS)
     .execute(pool)
     .await?;
-    Ok(())
+    failure.map_or(Ok(()), Err)
 }
 
 /// Opens this week's objective and starts the world event of one that reached its target.

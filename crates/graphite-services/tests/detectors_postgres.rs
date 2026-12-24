@@ -484,7 +484,7 @@ async fn test_store() -> Option<PgStore> {
         eprintln!("DATABASE_URL is not set; skipping PostgreSQL integration test");
         return None;
     };
-    let store = PgStore::connect(&database_url).await.unwrap();
+    let store = PgStore::connect_with(&database_url, 1).await.unwrap();
     store.migrate().await.unwrap();
     Some(store)
 }

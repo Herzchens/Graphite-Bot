@@ -881,8 +881,9 @@ pub use player_settings::{
     set_auto_pull_v1, set_locale_v1, set_timezone_v1, set_totem_policy_v1,
 };
 pub use player_stats::{
-    LEADERBOARD_SIZE, Leaderboard, LeaderboardEntry, PlayerStats, PlayerStatsError,
-    load_account_leaderboard, load_player_stats, set_leaderboard_hidden,
+    LEADERBOARD_SIZE, Leaderboard, LeaderboardEntry, LeaderboardSnapshot, PlayerStats,
+    PlayerStatsError, leaderboard_for, load_account_leaderboard, load_leaderboard_snapshot,
+    load_player_stats, set_leaderboard_hidden,
 };
 pub use quest_board::{
     QUEST_CLAIM_OPERATION_KIND, QUEST_OPERATION_POLICY_VERSION, QUEST_REROLL_OPERATION_KIND,

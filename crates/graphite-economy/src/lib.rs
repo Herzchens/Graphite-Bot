@@ -11,7 +11,7 @@ pub use fees::{
 };
 pub use interest::{
     BANK_BONUS_INTEREST_PPM_PER_DAY, BANK_BONUS_PRINCIPAL_TRANCHE, BankInterestBatchSummary,
-    BankInterestError, BankInterestService, BankInterestSummary,
+    BankInterestError, BankInterestService, BankInterestSummary, accrue_interest_in,
 };
 pub use wallet::{
     BankPull, LockedWalletSpendContext, WalletSpendError, WalletSpendReceipt, WalletSpendRequest,

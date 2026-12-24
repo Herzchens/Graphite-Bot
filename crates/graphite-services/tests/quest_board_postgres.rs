@@ -177,6 +177,47 @@ async fn a_real_mining_receipt_counts_toward_expedition_and_block_objectives() {
 }
 
 /// Inserts committed activity operations covering all templates up to the largest weekly goal.
+#[tokio::test]
+async fn a_past_quest_is_closed_unfinished_or_waits_to_be_claimed() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (discord, player) = register(&store).await;
+    load(&store, discord).await;
+    complete_everything(&store, discord, player).await;
+    for statement in [
+        "UPDATE player_quests SET period_start = period_start - INTERVAL '3 days', \
+         period_end = period_end - INTERVAL '3 days', progress_from = progress_from - INTERVAL '3 days', \
+         goal = CASE slot WHEN 0 THEN 1000000 ELSE goal END \
+          WHERE player_id = $1 AND board = 'DAILY'",
+        "UPDATE operations SET committed_at = committed_at - INTERVAL '3 days' \
+          WHERE player_id = $1 AND kind LIKE 'MANUAL%'",
+    ] {
+        sqlx::query(statement)
+            .bind(player)
+            .execute(store.pool())
+            .await
+            .unwrap();
+    }
+    let past: Vec<_> = load(&store, discord)
+        .await
+        .into_iter()
+        .filter(|quest| !quest.current)
+        .map(|quest| quest.slot)
+        .collect();
+    assert_eq!(past, [1, 2]);
+    let states: Vec<String> = sqlx::query_scalar(
+        "SELECT state FROM player_quests WHERE player_id = $1 AND board = 'DAILY' \
+            AND period_end < now() ORDER BY slot",
+    )
+    .bind(player)
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(states, ["EXPIRED", "ACTIVE", "ACTIVE"]);
+    assert!(claim(&store, discord, &key()).await.unwrap().quests_claimed >= 2);
+}
+
 async fn complete_everything(store: &PgStore, discord: u64, player: Uuid) {
     for (kind, result, count) in [
         (

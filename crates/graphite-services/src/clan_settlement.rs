@@ -42,10 +42,16 @@ const NEXT_DUE_WEEK: &str = "WITH next AS ( \
 /// clan does not block the others: the first failure is returned after the sweep and that clan is
 /// retried on the next call.
 pub async fn settle_due_clan_weeks(pool: &PgPool) -> Result<u32, ClanError> {
-    let clans: Vec<Uuid> =
-        sqlx::query_scalar("SELECT id FROM clans WHERE disbanded_at IS NULL ORDER BY id")
-            .fetch_all(pool)
-            .await?;
+    // Only clans with a finished week: the sweep runs every few minutes, a week ends once.
+    let clans: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT c.id FROM clans c WHERE c.disbanded_at IS NULL AND COALESCE( \
+             (SELECT MAX(s.week_start) + interval '14 days' FROM clan_weekly_settlements s \
+               WHERE s.clan_id = c.id), \
+             date_trunc('week', c.created_at AT TIME ZONE 'Asia/Bangkok') AT TIME ZONE 'Asia/Bangkok' \
+                 + interval '7 days') <= now() ORDER BY c.id",
+    )
+    .fetch_all(pool)
+    .await?;
     let mut settled = 0;
     let mut failure = None;
     for clan_id in clans {

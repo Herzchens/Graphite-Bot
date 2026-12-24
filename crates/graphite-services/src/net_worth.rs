@@ -53,8 +53,9 @@ pub async fn estimated_net_worth_v1(
     let mut tx = pool.begin().await?;
     let (player_id, money): (Uuid, i64) = sqlx::query_as(
         "SELECT p.id, b.wallet + b.bank - b.liability + COALESCE( \
-                  (SELECT SUM(l.amount) FROM ledger_postings l \
-                    WHERE l.player_id = p.id AND l.account_kind = 'ESCROW'), 0)::BIGINT \
+                  (SELECT SUM(o.money) FROM trade_offers o JOIN trade_sessions t ON t.id = o.session_id \
+                    WHERE t.state = 'OPEN' AND o.locked AND o.player_id = p.id \
+                      AND p.id IN (t.initiator_id, t.partner_id)), 0)::BIGINT \
            FROM players p JOIN player_balances b ON b.player_id = p.id \
           WHERE p.discord_user_id = $1 AND p.status <> 'DELETED'",
     )

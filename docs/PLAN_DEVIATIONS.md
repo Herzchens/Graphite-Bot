@@ -4348,3 +4348,48 @@ The older note that Radar has no size bias is outdated too: it moves up to 15% o
 - Not played: chat XP, player trade and its fees, Orbs, clans and rebirth. One seed each, so small differences mean nothing.
 
 Decision: no price, reward or goal changes. The supply grows, but people who spend stay between about 0.1M and 0.9M in the early run, and the prices are fixed by the specification. The balance rests on people buying books: watch Shop spending after launch, and look at the PROPOSED quest goals first if it stays low.
+
+## Same-axis bonuses add, SoulBind remembers what was paid
+
+Three rules did not match the owner amendment of 6 December 2026 or the specification:
+
+- **Fishing bonuses.** Treasure, Treasure Bait and Gold Rod multiplied each other, and so did Luck of the Sea, Rare Bait and Gold Rod. Relative bonuses of one axis now add. The Auto Fisher uses the same sum and adds Radar to it; it also ignored the Gold Rod bonus. `fishing_statistics` rolls the whole table against numbers typed by hand from the specification.
+- **SoulBind.** Protection was charged again whenever a lost level or roll came back. Migration 0108 stores the highest appraisal paid for since binding, and all five paths that raise an appraisal charge only above it. An item bound earlier starts from its appraisal at the next change. Unbinding forgets the value.
+- **Starter Rod.** The Auto Fisher accepted it in every unlocked area. It never breaks, so it fished better water for free. It now works in the Starter Pool only, as in manual fishing.
+
+## Finished quests stop costing time
+
+`/quest` counted the progress of every unfinished quest the player ever had: 171 ms for one year of play, growing every day. Migration 0109 adds the state EXPIRED. A quest is closed one hour after its period when its goal was not reached; a finished one stays claimable.
+
+## Overload and a slow or lost database
+
+PROPOSED numbers, chosen by measurement on one eight-core machine with PostgreSQL beside the bot:
+
+| Setting | Value |
+| --- | --- |
+| Database connections | 32 (`GRAPHITE_DB_MAX_CONNECTIONS`, 1 to 1000) |
+| Longest wait of a command for its turn | 1.5 s, then "busy, try again" |
+| Leaderboard kept in memory | 60 s, one refresh at a time |
+| Waiting for a connection, a lock, a statement | 5 s, 10 s, 30 s |
+| Idle inside a transaction | 60 s |
+| Command, background job given up | 45 s, 600 s |
+
+- Without the limit on turns, more commands than the database could answer made every command slow, and the bot stayed slow after the crowd had left.
+- Rebirth and the AUTOMATION detector took a second connection while holding one, which can stop the bot when all are in use. Running the tests with one connection finds this kind of mistake.
+- One broken account no longer stops interest, debt collection or co-op settlement for everyone else.
+- Migration 0107 indexes only open work, because sweeps read whole histories.
+
+## A full Item Bag stops new goods
+
+Specification section 9 wants a bounded TEMP_OVERFLOW. Books were bounded, stacks were not: with a full bag, everything mined or bought waited outside the bag without a limit, and a true death could not destroy it. While anything from an earlier operation waits for Item Bag space, `/mine`, `/buy`, Market purchases and collecting from the Auto Miner or Auto Fisher are now refused. These commands first move in what fits, so making room is enough. Returns, refunds, quest rewards and finished jobs are never refused.
+
+## Costs that grew with the age of an account
+
+Each of these was fine for a new player and slower every month:
+
+- Every deposit makes a bank lot, and interest and withdrawals updated them one by one: 46 s for 10,000 lots and five days of interest, 2.6 s with one statement.
+- `/stats` and the achievements counted every operation a player ever made. Migration 0110 stores the totals of finished weeks, so only the last days are counted.
+- Each cast locked every fish in the Catch Bag to add up its weight. The sum is now taken without locks, under the player's own lock.
+- An English WordChain never runs out of words, so the list of used words, written back whole after every move, only grew: 540 KB of write-ahead log and 115 ms per move at 50,000 words. Migration 0111 keeps one row per word.
+- The account lookup behind most commands read every item the player had ever owned, sold fish included, to count seven starter items: 8.8 ms with 30,000 items, 0.1 ms now.
+- The clan sweep opened a transaction for every clan every few minutes. It now asks only for clans with a finished week.

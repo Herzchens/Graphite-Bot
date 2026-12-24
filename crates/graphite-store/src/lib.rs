@@ -2,7 +2,11 @@ use chrono::{DateTime, Utc};
 use graphite_core::{Money, MoneyError, OperationId, PlayerId, RootSeed};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::{PgPool, Postgres, Row, SqlSafeStr as _, Transaction, postgres::PgPoolOptions};
+use sqlx::{
+    Connection as _, PgPool, Postgres, Row, SqlSafeStr as _, Transaction,
+    postgres::{PgConnectOptions, PgPoolOptions},
+};
+use std::{str::FromStr as _, time::Duration};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -98,10 +102,29 @@ fn without_own_transaction(sql: &str) -> Option<String> {
 }
 
 impl PgStore {
+    pub const CONNECTIONS: u32 = 32;
+
     pub async fn connect(database_url: &str) -> Result<Self, StoreError> {
+        Self::connect_with(database_url, Self::CONNECTIONS).await
+    }
+
+    /// Code may hold only one connection at a time. A task that waits for a second one while it
+    /// holds the first can, together with others like it, block every connection there is.
+    pub async fn connect_with(
+        database_url: &str,
+        max_connections: u32,
+    ) -> Result<Self, StoreError> {
+        // The database gives up by itself, so that one stuck transaction cannot hold its locks, and
+        // everybody waiting for them, for ever.
+        let options = PgConnectOptions::from_str(database_url)?.options([
+            ("lock_timeout", "10s"),
+            ("statement_timeout", "30s"),
+            ("idle_in_transaction_session_timeout", "60s"),
+        ]);
         let pool = PgPoolOptions::new()
-            .max_connections(16)
-            .connect(database_url)
+            .max_connections(max_connections)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect_with(options)
             .await?;
         Ok(Self { pool })
     }
@@ -125,9 +148,15 @@ impl PgStore {
                 migration
             })
             .collect();
-        sqlx::migrate::Migrator::with_migrations(migrations)
-            .run(&self.pool)
+        // On a large database, a migration may take longer than any command should.
+        let mut connection = self.pool.acquire().await?.detach();
+        sqlx::raw_sql("SET statement_timeout = 0; SET lock_timeout = 0")
+            .execute(&mut connection)
             .await?;
+        sqlx::migrate::Migrator::with_migrations(migrations)
+            .run(&mut connection)
+            .await?;
+        connection.close().await?;
         Ok(())
     }
 
@@ -427,13 +456,12 @@ impl PgStore {
                    b.wallet,
                    b.bank,
                    b.liability,
-                   COUNT(i.id) FILTER (WHERE i.is_starter) AS starter_item_count
+                   (SELECT COUNT(*) FROM item_instances i
+                     WHERE i.owner_player_id = p.id AND i.is_starter) AS starter_item_count
               FROM players p
               JOIN player_balances b ON b.player_id = p.id
-              LEFT JOIN item_instances i ON i.owner_player_id = p.id
              WHERE p.discord_user_id = $1
                AND p.status <> 'DELETED'
-             GROUP BY p.id, p.discord_user_id, p.created_at, b.wallet, b.bank, b.liability
             "#,
         )
         .bind(discord_user_id)
