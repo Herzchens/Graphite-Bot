@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
 use graphite_services::{
-    LOTTERY_PRIZE, LotteryError, LotteryResult, commit_lottery_ticket_request_v1, lottery_sweep_v1,
-    lottery_view_v1,
+    LOTTERY_PRIZE, LotteryError, LotteryResult, commit_account_deletion_v1,
+    commit_lottery_ticket_request_v1, lottery_sweep_v1, lottery_view_v1,
 };
 use graphite_store::{PgStore, TosDocument};
 use uuid::Uuid;
@@ -113,6 +113,25 @@ async fn a_round_sells_ten_tickets_and_pays_one_winner_once() {
         assert_eq!(house, 9);
         seen.insert(won);
     }
+
+    // The tickets of a deleted account count as house tickets: nobody is paid.
+    for _ in 0..5 {
+        let (gone, gone_id) = register(&store).await;
+        set_wallet(&store, gone_id, 20_000).await;
+        buy(gone, &key(), 2).await.unwrap();
+        let identity = blake3::hash(gone_id.as_bytes());
+        commit_account_deletion_v1(
+            pool.begin().await.unwrap(),
+            gone,
+            &key(),
+            identity.as_bytes(),
+        )
+        .await
+        .unwrap();
+    }
+    let result = draw(&store).await.unwrap();
+    assert_eq!(result.winner_discord_user_id, None);
+    assert_eq!(payout(&store, result.round_no).await, (0, 0, 0));
 }
 
 /// Ends the open round now, if there is one.

@@ -240,10 +240,14 @@ pub async fn lottery_sweep_v1(pool: &PgPool) -> Result<Option<LotteryResult>, Lo
     let mut tx = pool.begin().await?;
     let winner = ticket_holder(&mut tx, round_no, winning_slot).await?;
     if let Some((player_id, _)) = winner {
-        sqlx::query("SELECT 1 FROM player_balances WHERE player_id = $1 FOR UPDATE")
-            .bind(player_id)
-            .execute(&mut *tx)
-            .await?;
+        // The account first, as in account deletion.
+        sqlx::query(
+            "SELECT 1 FROM players p JOIN player_balances b ON b.player_id = p.id \
+              WHERE p.id = $1 FOR NO KEY UPDATE OF p, b",
+        )
+        .bind(player_id)
+        .execute(&mut *tx)
+        .await?;
     }
     let settled = sqlx::query(
         "UPDATE lottery_rounds SET state = 'SETTLED', winning_slot = $2, \
@@ -300,6 +304,7 @@ fn winning_slot(round_no: i64, root: Vec<u8>) -> Result<i16, LotteryError> {
     i16::try_from(slot).map_err(|_| LotteryError::InvalidState)
 }
 
+/// The ticket of a deleted account counts as a house ticket.
 async fn ticket_holder(
     tx: &mut Transaction<'_, Postgres>,
     round_no: i64,
@@ -307,7 +312,7 @@ async fn ticket_holder(
 ) -> Result<Option<(Uuid, i64)>, sqlx::Error> {
     sqlx::query_as(
         "SELECT p.id, p.discord_user_id FROM lottery_tickets t JOIN players p ON p.id = t.player_id \
-          WHERE t.round_no = $1 AND t.slot = $2",
+          WHERE t.round_no = $1 AND t.slot = $2 AND p.status <> 'DELETED'",
     )
     .bind(round_no)
     .bind(slot)
