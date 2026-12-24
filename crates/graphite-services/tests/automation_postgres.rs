@@ -484,6 +484,108 @@ async fn auto_fisher_stores_fish_and_delivers_them_once() {
     assert_eq!(books, 1);
 }
 
+/// Spec section 26: every unit that Fortune adds costs a quarter of a block of geological pressure,
+/// by hand and in the Auto Miner alike.
+#[tokio::test]
+async fn fortune_units_of_the_auto_miner_add_geological_pressure() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (discord, player) = register(&store).await;
+    let key = || format!("test:automation:{}", Uuid::now_v7());
+    let pickaxe = Uuid::now_v7();
+    let mut tx = store.pool().begin().await.unwrap();
+    sqlx::query(
+        "INSERT INTO item_instances (id, definition_key, definition_version, owner_player_id, \
+         created_by_operation_id, location, current_durability, max_durability) \
+         SELECT $1, 'equipment.pickaxe.iron', 1, $2, id, 'TOOL_LOCKER', 2300, 2300 \
+           FROM operations WHERE player_id = $2 LIMIT 1",
+    )
+    .bind(pickaxe)
+    .bind(player)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO item_instance_equipment_structural_state (item_instance_id, \
+         creation_roll_numerator, creation_roll_denominator, upgrade_level, \
+         normal_enchant_slot_capacity, special_enchant_slot_capacity) VALUES ($1, 1, 2, 0, 4, 3)",
+    )
+    .bind(pickaxe)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO item_instance_embedded_enchants (item_instance_id, enchant_key, level) \
+         VALUES ($1, 'FORTUNE', 10)",
+    )
+    .bind(pickaxe)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO automation_machines (player_id, machine, levels, fuel_coal) \
+         VALUES ($1, 'MINER', '{\"deepseek\": 15, \"storage\": 100, \"pool\": 100}'::jsonb, 32)",
+    )
+    .bind(player)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    let tx = store.pool().begin().await.unwrap();
+    commit_automation_tool_request_v1(tx, discord, &key(), Machine::Miner, Some(pickaxe))
+        .await
+        .unwrap();
+    // Dripstone Cavern: a fifth of the rolls are ore that Fortune multiplies.
+    let (left, right) = issue_miner_challenge(store.pool(), discord, 3)
+        .await
+        .unwrap();
+    let answer = i32::from(left) + i32::from(right);
+    commit_automation_start_v1(store.pool(), discord, &key(), Machine::Miner, 3, answer)
+        .await
+        .unwrap();
+    let (drops, pressure): (serde_json::Value, i64) = sqlx::query_as(
+        "SELECT t.drops, g.pressure_scaled FROM automation_trips t \
+           JOIN player_mining_geological_pressure g ON g.player_id = t.player_id \
+            AND g.depth_index = t.depth_index WHERE t.player_id = $1",
+    )
+    .bind(player)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    let delivered: Vec<(String, i64)> = drops
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|drop| {
+            (
+                drop["content_key"].as_str().unwrap().to_owned(),
+                drop["quantity"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    let units: i64 = delivered.iter().map(|drop| drop.1).sum();
+    let rock = ["resource.cobblestone", "resource.deepslate"];
+    let ore: Vec<i64> = delivered
+        .iter()
+        .filter(|drop| !rock.contains(&drop.0.as_str()))
+        .map(|drop| drop.1)
+        .collect();
+    // Fortune X makes six units out of five, so a sixth of the ore is extra.
+    let extra = ore.iter().sum::<i64>() / 6;
+    assert!(extra > 50, "a long trip was expected: {delivered:?}");
+    let quarters = i64::try_from(
+        (i128::from(pressure) * 8_800 * 4 + 500_000_000_000) / 1_000_000_000_000,
+    )
+    .unwrap();
+    let expected = 4 * (units - extra) + extra;
+    let tolerance = 3 * i64::try_from(ore.len()).unwrap();
+    assert!(
+        (quarters - expected).abs() <= tolerance,
+        "{quarters} quarter units of pressure, expected about {expected}"
+    );
+}
+
 async fn register(store: &PgStore) -> (u64, Uuid) {
     let version = match store.current_tos().await.unwrap() {
         Some(current) => current.version,

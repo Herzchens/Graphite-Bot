@@ -302,7 +302,9 @@ async fn start(
             break;
         }
     }
+    let mined: i64 = totals.values().sum();
     apply_fortune(&mut totals, pickaxe.fortune, root, operation)?;
+    let fortune_units = totals.values().sum::<i64>() - mined;
     let mut drops: Vec<ManualMiningDropV1> = totals
         .into_iter()
         .map(|(content_key, quantity)| ManualMiningDropV1 {
@@ -317,7 +319,11 @@ async fn start(
         tx,
         player_id,
         depth,
-        physical_block_pressure_contribution(blocks),
+        physical_block_pressure_contribution(blocks)
+            .checked_add(crate::fortune_extra_material_pressure_contribution(
+                fortune_units.unsigned_abs(),
+            ))
+            .map_err(|_| AutomationError::InvalidStoredState)?,
     )
     .await?;
     let activity_xp = settle_tool(tx, tool, wear, pickaxe.mending, manual_aexp * 27 / 25).await?;
