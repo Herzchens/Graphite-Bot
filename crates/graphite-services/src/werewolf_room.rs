@@ -1,12 +1,11 @@
 //! Werewolf room (Spec §93.19): the persisted lobby, phase machine and private actions around the
 //! pure rules in [`crate::werewolf`]. NON_MONETARY.
 //!
-//! PROPOSED: this is the text-mode room. It runs the whole lifecycle (lobby, role assignment, the
-//! staged night call script with pre-sampled timing, Day nomination, runoff, defense, final vote,
-//! GAME_OVER role reveal) with every private action going through slash commands. There is no voice
-//! room, TTS narration, MP3 voice pack or mute control yet; the typed [`WerewolfEvent`] cues are
-//! the narration script a voice layer will speak. Night windows always run their full sampled
-//! duration so timing leaks nothing. Players who leave mid-game die and the win check runs.
+//! It runs the whole lifecycle: lobby with a ready check, role assignment, the staged night call
+//! script with pre-sampled timing, Day nomination, runoff, defense, final vote and the GAME_OVER
+//! role reveal. The typed [`WerewolfEvent`] cues are the script the voice layer speaks
+//! ([`crate::werewolf_table`] and the bot). Night windows always run their full duration, so timing
+//! leaks nothing. PROPOSED: players who leave mid-game die and the win check runs.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -126,8 +125,8 @@ pub enum Note {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-struct Room {
-    phase: Phase,
+pub(crate) struct Room {
+    pub(crate) phase: Phase,
     original: usize,
     players: Vec<i64>,
     game: Game,
@@ -135,7 +134,7 @@ struct Room {
     durations: Vec<u32>,
     night: NightActions,
     noms: BTreeMap<usize, Option<usize>>,
-    early: BTreeSet<usize>,
+    pub(crate) early: BTreeSet<usize>,
     runoff: Vec<usize>,
     defendant: Option<usize>,
     fin: BTreeMap<usize, Ballot>,
@@ -145,17 +144,17 @@ type Pick<'a> = &'a mut dyn FnMut(usize) -> usize;
 
 const fn message(error: &WerewolfError) -> &'static str {
     match error {
-        WerewolfError::PlayerCount => "Werewolf needs 6 to 16 players",
-        WerewolfError::NoSuchPlayer => "there is no such player",
-        WerewolfError::NotAlive => "that player is not alive",
-        WerewolfError::WrongRole => "your role cannot do that",
-        WerewolfError::GuardRepeat => "you cannot protect the same player two nights in a row",
-        WerewolfError::PotionUsed => "that potion is already used",
-        WerewolfError::NoVictimToHeal => "nobody was bitten, so there is nothing to heal",
-        WerewolfError::CupidChoice => "Cupid picks two different players on Night 1 only",
-        WerewolfError::HunterFixed => "your target is already fixed",
-        WerewolfError::SelfTarget => "you cannot target yourself with that",
-        WerewolfError::WolfVote => "that Wolf vote is not valid",
+        WerewolfError::PlayerCount => "cần 6 đến 16 người chơi",
+        WerewolfError::NoSuchPlayer => "không có người chơi này",
+        WerewolfError::NotAlive => "người này không còn sống",
+        WerewolfError::WrongRole => "vai của bạn không làm được việc này",
+        WerewolfError::GuardRepeat => "không được bảo vệ cùng một người hai đêm liền",
+        WerewolfError::PotionUsed => "bình thuốc này đã dùng rồi",
+        WerewolfError::NoVictimToHeal => "không ai bị cắn nên không có gì để cứu",
+        WerewolfError::CupidChoice => "Cupid chỉ chọn hai người khác nhau, và chỉ trong Đêm 1",
+        WerewolfError::HunterFixed => "mục tiêu của bạn đã chốt rồi",
+        WerewolfError::SelfTarget => "không được chọn chính mình",
+        WerewolfError::WolfVote => "phiếu cắn không hợp lệ",
     }
 }
 
@@ -174,6 +173,37 @@ impl Room {
 
     fn alive(&self, seat: usize) -> bool {
         self.game.alive().get(seat).copied().unwrap_or(false)
+    }
+
+    pub(crate) fn living(&self) -> Vec<u64> {
+        let seats: Vec<usize> = (0..self.players.len())
+            .filter(|seat| self.alive(*seat))
+            .collect();
+        self.ids(&seats)
+    }
+
+    pub(crate) fn living_wolves(&self) -> Vec<u64> {
+        let seats: Vec<usize> = (0..self.players.len())
+            .filter(|seat| self.alive(*seat) && self.game.roles()[*seat].is_wolf())
+            .collect();
+        self.ids(&seats)
+    }
+
+    pub(crate) fn calling(&self) -> Option<Role> {
+        (self.phase == Phase::Night).then(|| self.step_role())
+    }
+
+    pub(crate) fn accused(&self) -> Option<u64> {
+        self.defendant.map(|seat| self.uid(seat))
+    }
+
+    /// Living players who voted in the running phase. A count only, never a tally (§93.19).
+    pub(crate) fn votes_cast(&self) -> usize {
+        if self.phase == Phase::Final {
+            self.fin.keys().filter(|voter| self.alive(**voter)).count()
+        } else {
+            self.noms.keys().filter(|voter| self.alive(**voter)).count()
+        }
     }
 
     fn pacing(&self) -> DayPacing {
@@ -199,7 +229,13 @@ impl Room {
         let pacing = self.pacing();
         self.durations = order
             .iter()
-            .map(|_| sample_mask_seconds(&pacing, pick))
+            .map(|role| {
+                if *role == Role::Werewolf {
+                    pacing.wolf_discussion
+                } else {
+                    sample_mask_seconds(&pacing, pick)
+                }
+            })
             .collect();
         self.phase = Phase::Night;
         self.step = 0;
@@ -426,18 +462,20 @@ impl Room {
             return Err(BombError::WrongPhase);
         }
         if !self.alive(seat) {
-            return Err(BombError::BadStatement("dead players cannot act"));
+            return Err(BombError::BadStatement("người đã chết không thể hành động"));
         }
         match (self.phase, act) {
             (Phase::Night, act) => self.night_act(seat, act).map(|note| (note, false)),
             (Phase::Discussion | Phase::Lock | Phase::Runoff, Act::Nominate(target)) => {
                 if let Some(target) = target {
                     if !self.alive(target) || target == seat {
-                        return Err(BombError::BadStatement("choose another living player"));
+                        return Err(BombError::BadStatement(
+                            "hãy chọn một người còn sống khác bạn",
+                        ));
                     }
                     if self.phase == Phase::Runoff && !self.runoff.contains(&target) {
                         return Err(BombError::BadStatement(
-                            "choose one of the runoff candidates",
+                            "hãy chọn một trong những người bằng phiếu",
                         ));
                     }
                 }
@@ -447,7 +485,7 @@ impl Room {
             (Phase::Discussion, Act::EarlyEnd) => {
                 if elapsed < f64::from(MIN_DISCUSSION_SECONDS) {
                     return Err(BombError::BadStatement(
-                        "discussion cannot end before 45 seconds",
+                        "chưa thể kết thúc thảo luận trước 45 giây",
                     ));
                 }
                 self.early.insert(seat);
@@ -457,7 +495,7 @@ impl Room {
             (Phase::Defense, Act::DefenseDone) => {
                 if self.defendant != Some(seat) {
                     return Err(BombError::BadStatement(
-                        "only the defendant can end the defense",
+                        "chỉ người biện hộ mới kết thúc được phần biện hộ",
                     ));
                 }
                 Ok((Note::Accepted, true))
@@ -485,7 +523,7 @@ impl Room {
             return Err(fail(&WerewolfError::WrongRole));
         }
         if self.step_role() != needed {
-            return Err(BombError::BadStatement("it is not your turn in the night"));
+            return Err(BombError::BadStatement("chưa tới lượt của bạn trong đêm"));
         }
         let mut candidate = self.night.clone();
         let mut note = Note::Accepted;
@@ -608,7 +646,7 @@ async fn require_account(tx: &mut Transaction<'_, Postgres>, user: i64) -> Resul
         Ok(())
     } else {
         Err(BombError::BadStatement(
-            "players need a Graphite account; use /register first",
+            "người chơi cần tài khoản Graphite, hãy dùng `/register` trước",
         ))
     }
 }
@@ -691,10 +729,12 @@ pub async fn werewolf_join_v1(
     Ok(vec![WerewolfEvent::Joined { players: count + 1 }])
 }
 
+/// `present` lists who is in the bound voice room; every player must be there and ready.
 pub async fn werewolf_start_v1(
     pool: &PgPool,
     channel_id: u64,
     user: u64,
+    present: &[u64],
 ) -> Result<Vec<WerewolfEvent>, BombError> {
     let (channel, user) = (snowflake(channel_id)?, snowflake(user)?);
     let mut tx = pool.begin().await?;
@@ -704,16 +744,27 @@ pub async fn werewolf_start_v1(
     if open.owner != user {
         return Err(BombError::NotOwner);
     }
-    let players: Vec<i64> = sqlx::query_scalar(
-        "SELECT discord_user_id FROM minigame_match_players WHERE match_id = $1 \
+    let seats: Vec<(i64, bool)> = sqlx::query_as(
+        "SELECT discord_user_id, ready FROM minigame_match_players WHERE match_id = $1 \
          ORDER BY seat, discord_user_id",
     )
     .bind(open.id)
     .fetch_all(&mut *tx)
     .await?;
-    if players.len() < MIN_PLAYERS {
+    if seats.len() < MIN_PLAYERS {
         return Err(BombError::TooFewPlayers);
     }
+    for (player, ready) in &seats {
+        if !ready {
+            return Err(BombError::BadStatement("vẫn còn người chưa sẵn sàng"));
+        }
+        if !present.contains(&unsnowflake(*player)?) {
+            return Err(BombError::BadStatement(
+                "mọi người chơi phải có mặt trong phòng thoại của bàn",
+            ));
+        }
+    }
+    let players: Vec<i64> = seats.into_iter().map(|(player, _)| player).collect();
     let mut pick = picker(seed(&mut tx).await?);
     let roles = assign_roles(players.len(), &mut pick).map_err(|error| fail(&error))?;
     let game = Game::new(roles).map_err(|error| fail(&error))?;
@@ -841,6 +892,15 @@ pub struct RoleCard {
     /// Whether the Wolves chose a victim (all the Witch ever learns about the night).
     pub victim_exists: bool,
     pub your_turn: bool,
+    /// Cupid linked this player with someone; never with whom.
+    pub paired: bool,
+    pub heal_left: bool,
+    pub poison_left: bool,
+    pub hunter_ready: bool,
+    /// Seats still alive.
+    pub living: Vec<usize>,
+    /// The seats of a nomination runoff.
+    pub runoff: Vec<usize>,
 }
 
 async fn player_match(
@@ -887,6 +947,17 @@ pub async fn werewolf_card_v1(pool: &PgPool, user: u64) -> Result<RoleCard, Bomb
         phase: room.phase,
         victim_exists: !room.night.wolf_votes.is_empty(),
         your_turn: room.phase == Phase::Night && room.step_role() == role,
+        paired: room
+            .game
+            .cupid_pair()
+            .is_some_and(|(a, b)| a == seat || b == seat),
+        heal_left: room.game.heal_left(),
+        poison_left: room.game.poison_left(),
+        hunter_ready: room.game.hunter_target().is_none(),
+        living: (0..room.players.len())
+            .filter(|other| room.alive(*other))
+            .collect(),
+        runoff: room.runoff.clone(),
     })
 }
 
@@ -902,6 +973,17 @@ pub async fn werewolf_act_v1(pool: &PgPool, user: u64, act: Act) -> Result<ActOu
     let user = snowflake(user)?;
     let mut tx = pool.begin().await?;
     let (id, channel) = player_match(&mut tx, user).await?;
+    let paused: bool = sqlx::query_scalar(
+        "SELECT paused_at IS NOT NULL FROM minigame_werewolf WHERE match_id = $1",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if paused {
+        return Err(BombError::BadStatement(
+            "ván chơi đang tạm dừng, hãy chờ quản trò nói tiếp",
+        ));
+    }
     let (mut room, age) = load(&mut tx, id).await?;
     let seat = room
         .players
@@ -933,7 +1015,8 @@ pub async fn werewolf_sweep_v1(pool: &PgPool) -> Result<Vec<(u64, WerewolfEvent)
     let due: Vec<i64> = sqlx::query_scalar(
         "SELECT m.channel_id FROM minigame_matches m \
            JOIN minigame_werewolf w ON w.match_id = m.id \
-          WHERE m.state = 'ACTIVE' AND m.game = $1 AND w.phase_deadline <= clock_timestamp()",
+          WHERE m.state = 'ACTIVE' AND m.game = $1 AND w.phase_deadline <= clock_timestamp() \
+            AND w.paused_at IS NULL",
     )
     .bind(GAME)
     .fetch_all(pool)

@@ -1,6 +1,6 @@
 //! Voice Werewolf narration pipeline (Spec §93.19), without any Discord voice dependency.
 //!
-//! PROPOSED. This module turns the typed room events into narration cues, gives each cue its
+//! This module turns the typed room events into narration cues, gives each cue its
 //! Vietnamese (default) or English text, and resolves a cue to an MP3 clip: a validated custom voice
 //! pack clip first, otherwise a gTTS clip that is fetched once and cached on disk. Every clip is
 //! validated as MPEG Layer III audio of bounded size and length before it is stored or played. It
@@ -8,8 +8,7 @@
 //! other user-controlled text are never sent to a TTS service. If no clip can be produced the caller
 //! must treat that as SYSTEM_PAUSED rather than skip the cue.
 //!
-//! Not here: joining a voice channel, playing audio, muting players and the Voice Integrity
-//! Controller. Those need a Discord voice stack that is not in the workspace yet.
+//! Joining the voice room, playing the clips and muting people is the bot's part.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -40,7 +39,7 @@ pub enum Cue {
 }
 
 /// Every cue with a fixed key; `DawnDeaths` is keyed by count class so packs stay finite.
-pub const ALL_KEYS: [&str; 22] = [
+pub const ALL_KEYS: [&str; 23] = [
     "night_falls",
     "call_werewolf",
     "call_seer",
@@ -63,7 +62,36 @@ pub const ALL_KEYS: [&str; 22] = [
     "game_over_village",
     "game_over_wolves",
     "system_paused",
+    "system_resumed",
 ];
+
+/// Every cue a game can need, so all clips can be fetched before it starts.
+#[must_use]
+pub fn all_cues() -> Vec<Cue> {
+    use Role::{Cupid, Guard, Hunter, Seer, Werewolf, Witch};
+    let mut cues: Vec<Cue> = [Werewolf, Seer, Guard, Witch, Hunter, Cupid]
+        .map(Cue::Call)
+        .to_vec();
+    // Two wolves, a poison, a Hunter's shot and a Cupid pair can fall in one night.
+    cues.extend((1..=6).map(Cue::DawnDeaths));
+    cues.extend([
+        Cue::NightFalls,
+        Cue::DawnQuiet,
+        Cue::DayOpens,
+        Cue::NominationLocks,
+        Cue::NominationTie,
+        Cue::NoExecution,
+        Cue::Defense,
+        Cue::FinalVote,
+        Cue::Executed,
+        Cue::Spared,
+        Cue::GameOver(Faction::Village),
+        Cue::GameOver(Faction::Wolves),
+        Cue::SystemPaused,
+        Cue::SystemResumed,
+    ]);
+    cues
+}
 
 impl Cue {
     /// Stable id used for voice pack file names (`<key>.mp3`) and the clip cache.
@@ -91,7 +119,8 @@ impl Cue {
             Self::Spared => "spared",
             Self::GameOver(Faction::Village) => "game_over_village",
             Self::GameOver(Faction::Wolves) => "game_over_wolves",
-            Self::SystemPaused | Self::SystemResumed => "system_paused",
+            Self::SystemPaused => "system_paused",
+            Self::SystemResumed => "system_resumed",
         }
     }
 
@@ -475,7 +504,7 @@ pub async fn resolve_clip<S, F>(
 ) -> Result<(Vec<u8>, ClipSource), ClipError>
 where
     S: ClipStore,
-    F: AsyncFn(&str) -> Result<Vec<u8>, ClipError>,
+    F: AsyncFnOnce(String) -> Result<Vec<u8>, ClipError>,
 {
     if let Some(bytes) = pack.and_then(|pack| pack.clip(cue)) {
         return Ok((bytes.to_vec(), ClipSource::VoicePack));
@@ -487,7 +516,7 @@ where
     {
         return Ok((bytes, ClipSource::CacheHit));
     }
-    let bytes = fetch(&gtts_url(lang, &text)).await?;
+    let bytes = fetch(gtts_url(lang, &text)).await?;
     validate_mp3(&bytes)?;
     store.write(&key, &bytes)?;
     Ok((bytes, ClipSource::Fetched))
@@ -626,8 +655,8 @@ mod tests {
     async fn clips_come_from_the_pack_then_the_cache_then_one_validated_fetch() {
         let store = Memory(RefCell::new(HashMap::new()));
         let fetches = RefCell::new(Vec::new());
-        let fetch = async |url: &str| {
-            fetches.borrow_mut().push(url.to_owned());
+        let fetch = async |url: String| {
+            fetches.borrow_mut().push(url);
             Ok(clip(6))
         };
         let (_, source) = resolve_clip(Cue::NightFalls, "vi", None, &store, fetch)
@@ -652,14 +681,14 @@ mod tests {
     #[tokio::test]
     async fn a_failed_or_invalid_fetch_is_an_error_and_nothing_bad_is_cached() {
         let store = Memory(RefCell::new(HashMap::new()));
-        let failing = async |_: &str| Err(ClipError::Fetch);
+        let failing = async |_: String| Err(ClipError::Fetch);
         assert_eq!(
             resolve_clip(Cue::DayOpens, "vi", None, &store, failing)
                 .await
                 .unwrap_err(),
             ClipError::Fetch
         );
-        let junk = async |_: &str| Ok(b"<html>captcha</html>".to_vec());
+        let junk = async |_: String| Ok(b"<html>captcha</html>".to_vec());
         assert_eq!(
             resolve_clip(Cue::DayOpens, "vi", None, &store, junk)
                 .await
@@ -670,7 +699,7 @@ mod tests {
         // A corrupt cached file is ignored and replaced by a fresh validated fetch.
         let key = cache_key("vi", &Cue::DayOpens.text("vi"));
         store.write(&key, b"corrupt").unwrap();
-        let good = async |_: &str| Ok(clip(4));
+        let good = async |_: String| Ok(clip(4));
         let (_, source) = resolve_clip(Cue::DayOpens, "vi", None, &store, good)
             .await
             .unwrap();

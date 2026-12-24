@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -22,6 +22,7 @@ use tokio_tungstenite::tungstenite::Message;
 pub const BOT: u64 = 100_000_000_000_001_000;
 pub const GUILD: u64 = 100_000_000_000_002_000;
 pub const CHANNEL: u64 = 100_000_000_000_004_000;
+pub const VOICE: u64 = 100_000_000_000_006_000;
 pub const OPERATOR: u64 = 100_000_000_000_009_999;
 /// Direct-message channels are numbered after their recipient.
 const DM_OFFSET: u64 = 1_000_000;
@@ -47,9 +48,24 @@ pub struct Post {
     /// The interaction this one answers.
     pub interaction: Option<u64>,
     pub ephemeral: bool,
+    pub components: Value,
+}
+
+/// A REST call the bot made.
+#[derive(Clone, Debug)]
+pub struct Call {
+    pub method: String,
+    pub path: String,
+    pub body: Value,
 }
 
 struct Shared {
+    calls: Mutex<Vec<Call>>,
+    /// Who sits in which voice room, and whether the server muted them.
+    voice: Mutex<HashMap<u64, (u64, bool)>>,
+    /// Joining a voice room is ignored, as when Discord's voice servers are down.
+    voice_down: AtomicBool,
+    audit: Mutex<Vec<Value>>,
     posts: Mutex<Vec<Post>>,
     commands: Mutex<Vec<Value>>,
     reactions: Mutex<Vec<(u64, String)>>,
@@ -106,6 +122,7 @@ fn guild() -> Value {
         "roles": [{
             "id": GUILD.to_string(), "name": "@everyone", "color": 0, "hoist": false, "icon": null,
             "unicode_emoji": null, "position": 0, "permissions": EVERYTHING, "managed": false,
+            "colors": {"primary_color": 0, "secondary_color": null, "tertiary_color": null},
             "mentionable": false, "flags": 0,
         }],
         "emojis": [], "features": [], "mfa_level": 0, "application_id": null,
@@ -127,6 +144,25 @@ fn message(id: u64, channel: u64, author: u64, content: &str) -> Value {
         "content": content, "timestamp": TS, "edited_timestamp": null, "tts": false,
         "mention_everyone": false, "mentions": [], "mention_roles": [], "attachments": [],
         "embeds": [], "pinned": false, "type": 0, "flags": 0, "components": [],
+    })
+}
+
+/// A short MP3 of ten silent frames.
+fn clip() -> Vec<u8> {
+    let mut clip = Vec::new();
+    for _ in 0..10 {
+        clip.extend_from_slice(&[0xFF, 0xFB, 0x90, 0x00]);
+        clip.resize(clip.len() + 413, 0);
+    }
+    clip
+}
+
+fn voice_state(user: u64, channel: Option<u64>, mute: bool) -> Value {
+    json!({
+        "guild_id": GUILD.to_string(), "channel_id": channel.map(|id| id.to_string()),
+        "user_id": user.to_string(), "member": full_member(user), "session_id": "voice",
+        "deaf": false, "mute": mute, "self_deaf": false, "self_mute": false, "self_video": false,
+        "suppress": false, "request_to_speak_timestamp": null,
     })
 }
 
@@ -156,6 +192,13 @@ async fn serve_rest(shared: Arc<Shared>, stream: TcpStream) -> std::io::Result<(
         let mut words = head.split_whitespace();
         let (method, target) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
         let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        if target.starts_with("/translate_tts") {
+            let clip = clip();
+            let head = format!("HTTP/1.1 200 X\r\nContent-Length: {}\r\n\r\n", clip.len());
+            stream.write_all(head.as_bytes()).await?;
+            stream.write_all(&clip).await?;
+            continue;
+        }
         let (status, answer) = route(&shared, method, target, &body);
         let answer = if status == 204 {
             String::new()
@@ -193,7 +236,66 @@ fn route(shared: &Shared, method: &str, target: &str, body: &Value) -> (u16, Val
             .and_then(|part| part.parse::<u64>().ok())
             .unwrap_or(0)
     };
+    if method != "GET" {
+        shared.calls.lock().unwrap().push(Call {
+            method: method.to_owned(),
+            path: path.to_owned(),
+            body: body.clone(),
+        });
+        shared.arrived.notify_waiters();
+    }
     match (method, parts.as_slice()) {
+        ("GET", ["guilds", _]) => (200, guild()),
+        ("GET", ["guilds", _, "audit-logs"]) => (
+            200,
+            json!({
+                "audit_log_entries": *shared.audit.lock().unwrap(), "users": [], "webhooks": [],
+                "integrations": [], "threads": [], "application_commands": [],
+                "auto_moderation_rules": [], "guild_scheduled_events": [],
+            }),
+        ),
+        ("PATCH", ["guilds", _, "members", _]) => {
+            if let Some(mute) = body["mute"].as_bool() {
+                // Discord changes a mute only for people in a voice room.
+                if !shared.set_mute(number(3), mute) {
+                    return (400, json!({"code": 40032, "message": "Not in voice"}));
+                }
+            }
+            (200, full_member(number(3)))
+        }
+        ("POST", ["guilds", _, "channels"] | ["channels", _, "threads"]) => {
+            let mut channel = text_channel(shared.snowflake());
+            channel["type"] = body["type"].clone();
+            channel["name"] = body["name"].clone();
+            (201, channel)
+        }
+        ("PATCH" | "DELETE", ["channels", _]) => (200, text_channel(number(1))),
+        ("PATCH", ["channels", _, "messages", _]) => (
+            200,
+            message(
+                number(3),
+                number(1),
+                BOT,
+                body["content"].as_str().unwrap_or(""),
+            ),
+        ),
+        ("DELETE", ["channels", _, "messages", _])
+        | ("POST", ["channels", _, "messages", "bulk-delete"]) => (204, Value::Null),
+        // The answer to a deferred interaction; its token names the interaction.
+        ("PATCH", ["webhooks", _, token, "messages", "@original"]) => {
+            let content = body["content"].as_str().unwrap_or("");
+            shared.record(Post {
+                channel: CHANNEL,
+                content: content.to_owned(),
+                embeds: body["embeds"].clone(),
+                reply_to: None,
+                interaction: token.strip_prefix("token").and_then(|id| id.parse().ok()),
+                ephemeral: true,
+                components: body["components"].clone(),
+            });
+            (200, message(shared.snowflake(), CHANNEL, BOT, content))
+        }
+        ("POST", ["interactions", _, _, "callback"]) if body["type"] == 5 => (204, Value::Null),
         ("GET", ["gateway", ..]) => (
             200,
             json!({"url": shared.gateway, "shards": 1, "session_start_limit":
@@ -239,6 +341,7 @@ fn route(shared: &Shared, method: &str, target: &str, body: &Value) -> (u16, Val
                 reply_to: None,
                 interaction: Some(number(1)),
                 ephemeral: data["flags"].as_u64().unwrap_or(0) & 64 != 0,
+                components: data["components"].clone(),
             });
             (204, Value::Null)
         }
@@ -260,6 +363,7 @@ fn route(shared: &Shared, method: &str, target: &str, body: &Value) -> (u16, Val
                 reply_to: id_of(&body["message_reference"]["message_id"]),
                 interaction: None,
                 ephemeral: false,
+                components: body["components"].clone(),
             });
             (200, message(shared.snowflake(), number(1), BOT, content))
         }
@@ -281,6 +385,20 @@ fn route(shared: &Shared, method: &str, target: &str, body: &Value) -> (u16, Val
 }
 
 impl Shared {
+    fn emit(&self, kind: &str, data: Value) {
+        self.events.send((kind.to_owned(), data)).unwrap();
+    }
+
+    fn set_mute(&self, user: u64, mute: bool) -> bool {
+        let mut voice = self.voice.lock().unwrap();
+        let Some(seat) = voice.get_mut(&user) else {
+            return false;
+        };
+        seat.1 = mute;
+        self.emit("VOICE_STATE_UPDATE", voice_state(user, Some(seat.0), mute));
+        true
+    }
+
     fn record(&self, post: Post) {
         self.posts.lock().unwrap().push(post);
         self.arrived.notify_waiters();
@@ -318,6 +436,18 @@ async fn serve_gateway(shared: Arc<Shared>, stream: TcpStream) {
                         ] {
                             sequence += 1;
                             outgoing.push(json!({"op": 0, "t": kind, "s": sequence, "d": data}));
+                        }
+                    }
+                    // The bot joins or leaves a voice room.
+                    Some(4) if !shared.voice_down.load(Ordering::Relaxed) => {
+                        let channel = id_of(&packet["d"]["channel_id"]);
+                        shared.emit("VOICE_STATE_UPDATE", voice_state(BOT, channel, false));
+                        if channel.is_some() {
+                            shared.emit(
+                                "VOICE_SERVER_UPDATE",
+                                json!({"token": "voice", "guild_id": GUILD.to_string(),
+                                    "endpoint": "127.0.0.1:9"}),
+                            );
                         }
                     }
                     Some(6) => outgoing.push(json!({"op": 9, "d": false})),
@@ -391,6 +521,10 @@ impl World {
         let rest = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let gateway = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let shared = Arc::new(Shared {
+            calls: Mutex::default(),
+            voice: Mutex::default(),
+            voice_down: AtomicBool::new(false),
+            audit: Mutex::default(),
             posts: Mutex::default(),
             commands: Mutex::default(),
             reactions: Mutex::default(),
@@ -425,6 +559,13 @@ impl World {
                 ("GRAPHITE_TOS_URL", "https://example.invalid/tos".to_owned()),
                 ("GRAPHITE_TOS_SHA256_HEX", "cd".repeat(32)),
                 ("GRAPHITE_OPERATOR_IDS", OPERATOR.to_string()),
+                (
+                    "GRAPHITE_TTS_CACHE",
+                    std::env::temp_dir()
+                        .join("graphite-e2e-tts")
+                        .to_string_lossy()
+                        .into_owned(),
+                ),
                 ("RUST_LOG", "warn".to_owned()),
             ]))
             .env_remove("GRAPHITE_DEV_GUILD_ID")
@@ -459,7 +600,85 @@ impl World {
     }
 
     fn emit(&self, kind: &str, data: Value) {
-        self.shared.events.send((kind.to_owned(), data)).unwrap();
+        self.shared.emit(kind, data);
+    }
+
+    /// Someone joins, changes or leaves a voice room.
+    pub fn sit(&self, user: u64, channel: Option<u64>) {
+        let mut voice = self.shared.voice.lock().unwrap();
+        let mute = voice.get(&user).is_some_and(|seat| seat.1);
+        match channel {
+            Some(channel) => voice.insert(user, (channel, mute)),
+            None => voice.remove(&user),
+        };
+        self.emit("VOICE_STATE_UPDATE", voice_state(user, channel, mute));
+    }
+
+    /// A moderator lifts a server mute; Discord notes it in the audit log.
+    pub fn unmute_by(&self, moderator: u64, user: u64) {
+        let id = self.shared.snowflake();
+        self.shared.audit.lock().unwrap().push(json!({
+            "id": id.to_string(), "action_type": 24, "user_id": moderator.to_string(),
+            "target_id": user.to_string(),
+            "changes": [{"key": "mute", "old_value": true, "new_value": false}],
+        }));
+        assert!(self.shared.set_mute(user, false));
+    }
+
+    pub fn is_muted(&self, user: u64) -> bool {
+        self.shared.voice.lock().unwrap()[&user].1
+    }
+
+    /// Drops the bot out of its voice room and keeps it out, or lets it join again.
+    pub fn voice_down(&self, down: bool) {
+        self.shared.voice_down.store(down, Ordering::Relaxed);
+        if down {
+            self.emit("VOICE_STATE_UPDATE", voice_state(BOT, None, false));
+        }
+    }
+
+    /// Every changing REST call so far.
+    pub fn calls(&self) -> Vec<Call> {
+        self.shared.calls.lock().unwrap().clone()
+    }
+
+    /// Waits until `check` holds.
+    pub async fn until(&self, what: &str, check: impl Fn() -> bool) {
+        let done = tokio::time::timeout(PATIENCE * 2, async {
+            while !check() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        });
+        assert!(
+            done.await.is_ok(),
+            "{what} never happened: {:#?}",
+            self.calls()
+        );
+    }
+
+    /// Presses a button, or picks `values` in a menu, and returns the bot's answer.
+    pub async fn click(&self, from: u64, channel: u64, custom_id: &str, values: &[&str]) -> Post {
+        let mark = self.mark();
+        let id = self.shared.snowflake();
+        let mut who = member();
+        who["user"] = user(from);
+        let kind = if values.is_empty() { 2 } else { 3 };
+        self.emit(
+            "INTERACTION_CREATE",
+            json!({
+                "id": id.to_string(), "application_id": BOT.to_string(), "type": 3,
+                "data": {"custom_id": custom_id, "component_type": kind, "values": values},
+                "guild_id": GUILD.to_string(), "channel_id": channel.to_string(),
+                "channel": text_channel(channel), "member": who, "token": format!("token{id}"),
+                "message": message(self.shared.snowflake(), channel, BOT, "board"),
+                "version": 1, "app_permissions": EVERYTHING, "locale": "vi",
+                "guild_locale": "en-US", "entitlements": [],
+                "authorizing_integration_owners": {"0": GUILD.to_string()}, "context": 0,
+                "attachment_size_limit": 26_214_400,
+            }),
+        );
+        self.wait_for(mark, custom_id, |post| post.interaction == Some(id))
+            .await
     }
 
     /// Everything posted after the first `mark` posts.

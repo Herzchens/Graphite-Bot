@@ -1,7 +1,9 @@
 use graphite_services::{
     BombError, WerewolfAct, WerewolfBallot, WerewolfEvent, WerewolfNote, WerewolfPhase,
-    werewolf_act_v1, werewolf_card_v1, werewolf_create_v1, werewolf_join_v1, werewolf_leave_v1,
-    werewolf_start_v1, werewolf_sweep_v1,
+    werewolf_act_v1, werewolf_bind_table_v1, werewolf_card_v1, werewolf_close_table_v1,
+    werewolf_create_v1, werewolf_interference_v1, werewolf_join_v1, werewolf_leave_v1,
+    werewolf_pause_v1, werewolf_ready_v1, werewolf_report_v1, werewolf_restricted_v1,
+    werewolf_resume_v1, werewolf_start_v1, werewolf_sweep_v1, werewolf_tables_v1,
 };
 use graphite_store::PgStore;
 use uuid::Uuid;
@@ -70,15 +72,34 @@ async fn a_werewolf_room_runs_from_lobby_through_the_night_script_and_survives_r
         werewolf_join_v1(pool, channel, *player).await.unwrap();
     }
     assert!(matches!(
-        werewolf_start_v1(pool, channel, players[0]).await,
+        werewolf_start_v1(pool, channel, players[0], &players).await,
         Err(BombError::TooFewPlayers)
     ));
     werewolf_join_v1(pool, channel, players[5]).await.unwrap();
     assert!(matches!(
-        werewolf_start_v1(pool, channel, players[1]).await,
+        werewolf_start_v1(pool, channel, players[1], &players).await,
         Err(BombError::NotOwner)
     ));
-    let started = werewolf_start_v1(pool, channel, players[0]).await.unwrap();
+    // Everyone must be ready and in the bound voice room.
+    assert!(
+        werewolf_bind_table_v1(pool, channel, base + 3, base + 4, true)
+            .await
+            .unwrap()
+    );
+    for player in &players {
+        assert!(matches!(
+            werewolf_start_v1(pool, channel, players[0], &players).await,
+            Err(BombError::BadStatement(_))
+        ));
+        assert!(werewolf_ready_v1(pool, channel, *player).await.unwrap());
+    }
+    assert!(matches!(
+        werewolf_start_v1(pool, channel, players[0], &players[..5]).await,
+        Err(BombError::BadStatement(_))
+    ));
+    let started = werewolf_start_v1(pool, channel, players[0], &players)
+        .await
+        .unwrap();
     assert!(matches!(started[0], WerewolfEvent::Started { .. }));
     assert!(started.contains(&WerewolfEvent::NightFalls { night: 1 }));
 
@@ -97,6 +118,19 @@ async fn a_werewolf_room_runs_from_lobby_through_the_night_script_and_survives_r
         }
     }
     assert_eq!(wolves.len(), 2);
+
+    // Nobody may speak at night, and a paused game neither advances nor takes actions.
+    let night = table(&store, guild).await.unwrap();
+    assert_eq!(night.speakers(), Some(Vec::new()));
+    assert_eq!(night.wolves.len(), 2);
+    assert!(werewolf_pause_v1(pool, night.match_id).await.unwrap());
+    assert!(!werewolf_pause_v1(pool, night.match_id).await.unwrap());
+    assert!(tick(&store, channel).await.is_empty());
+    assert!(matches!(
+        werewolf_act_v1(pool, wolves[0], WerewolfAct::Bite(0)).await,
+        Err(BombError::BadStatement(text)) if text.contains("tạm dừng")
+    ));
+    assert!(werewolf_resume_v1(pool, night.match_id).await.unwrap());
 
     // Night 1 opens with Cupid's window, so a bite is not yet allowed even for a Wolf.
     assert!(
@@ -140,6 +174,31 @@ async fn a_werewolf_room_runs_from_lobby_through_the_night_script_and_survives_r
     )));
     let day = werewolf_card_v1(pool, players[0]).await.unwrap();
     assert_eq!(day.phase, WerewolfPhase::Discussion);
+    let day = table(&store, guild).await.unwrap();
+    let speakers = day.speakers().unwrap();
+    assert_eq!(speakers.len(), 5);
+    assert!(!speakers.contains(&players[victim]), "the dead stay muted");
+
+    // Spectators may report; repeated interference by a moderator ends in a one-day ban.
+    let stranger = base + 99;
+    werewolf_report_v1(pool, guild, stranger, "spoiling")
+        .await
+        .unwrap();
+    assert!(
+        werewolf_report_v1(pool, guild, stranger, "nonsense")
+            .await
+            .is_err()
+    );
+    for expected in 1..=4 {
+        assert!(!werewolf_restricted_v1(pool, stranger).await.unwrap());
+        assert_eq!(
+            werewolf_interference_v1(pool, guild, stranger)
+                .await
+                .unwrap(),
+            expected
+        );
+    }
+    assert!(werewolf_restricted_v1(pool, stranger).await.unwrap());
 
     // A player who leaves mid-game dies and is out of the lease, so they can start fresh.
     let leaver = players
@@ -153,6 +212,16 @@ async fn a_werewolf_room_runs_from_lobby_through_the_night_script_and_survives_r
         werewolf_card_v1(pool, leaver).await,
         Err(BombError::NoActiveMatch)
     ));
+    werewolf_close_table_v1(pool, day.match_id).await.unwrap();
+    assert!(table(&store, guild).await.is_none());
+}
+
+async fn table(store: &PgStore, guild: u64) -> Option<graphite_services::WerewolfTable> {
+    werewolf_tables_v1(store.pool())
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|table| table.guild == guild)
 }
 
 async fn test_store() -> Option<PgStore> {

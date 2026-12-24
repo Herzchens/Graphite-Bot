@@ -5,7 +5,7 @@
 mod support;
 
 use serde_json::json;
-use support::{CHANNEL, OPERATOR, World, player};
+use support::{CHANNEL, OPERATOR, VOICE, World, player};
 
 async fn register(world: &World, players: &[u64]) {
     for user in players {
@@ -548,4 +548,292 @@ async fn two_people_form_a_party_and_an_account_is_deleted_only_when_confirmed()
     assert!(deleted.contains("account is deleted"), "{deleted}");
     let after = world.slash(one, "balance", json!([])).await.content;
     assert!(!after.contains("Wallet"), "{after}");
+}
+
+/// Ends the running phase now instead of waiting for its clock.
+async fn end_phase(world: &World) {
+    sqlx::query("UPDATE minigame_werewolf SET phase_deadline = clock_timestamp()")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+}
+
+async fn werewolf_room(world: &World) -> serde_json::Value {
+    sqlx::query_scalar(
+        "SELECT w.room FROM minigame_werewolf w JOIN minigame_matches m ON m.id = w.match_id \
+          ORDER BY m.created_at DESC LIMIT 1",
+    )
+    .fetch_one(&world.pool)
+    .await
+    .unwrap()
+}
+
+/// Ends phases until the game reaches `phase` (and, at night, the role being called).
+async fn play_until(world: &World, phase: &str, role: Option<&str>) {
+    let mark = world.mark();
+    for _ in 0..200 {
+        let room = werewolf_room(world).await;
+        if room["phase"] == phase
+            && role.is_none_or(|role| {
+                world
+                    .posts_since(mark)
+                    .iter()
+                    .rfind(|post| post.content.contains("hãy thức dậy"))
+                    .is_some_and(|post| post.content.contains(role))
+            })
+        {
+            return;
+        }
+        end_phase(world).await;
+        tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+    }
+    panic!("the game never reached {phase}");
+}
+
+async fn open_table(world: &World, owner: u64) -> u64 {
+    let opened = world
+        .slash(
+            owner,
+            "minigame",
+            json!([{"name": "input", "type": 3, "value": "werewolf create"}]),
+        )
+        .await;
+    assert!(opened.content.contains("Đã mở bàn"), "{}", opened.content);
+    channel_in(&opened.content)
+}
+
+/// The first channel a text links to.
+fn channel_in(text: &str) -> u64 {
+    let link = text.split("<#").nth(1).unwrap();
+    link.split('>').next().unwrap().parse().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_werewolf_table_mutes_narrates_pauses_and_cleans_up() {
+    let Some(world) = World::start("werewolf").await else {
+        return;
+    };
+    let players: Vec<u64> = (0..6).map(player).collect();
+    register(&world, &players).await;
+    let owner = players[0];
+    let deleted = |channel: u64| {
+        let path = format!("/channels/{channel}");
+        world
+            .calls()
+            .iter()
+            .any(|call| call.method == "DELETE" && call.path == path)
+    };
+
+    // Without a voice room the bot makes one, and removes it when the lobby is cancelled.
+    let thread = open_table(&world, owner).await;
+    let ping = world
+        .wait_for(0, "the invitation", |post| {
+            post.channel == thread && post.content.contains("hãy vào phòng thoại")
+        })
+        .await;
+    let room = channel_in(&ping.content);
+    world.click(owner, thread, "ww:leave", &[]).await;
+    world
+        .until("the empty room is removed", || deleted(room))
+        .await;
+
+    // The owner's own room is used when they sit in one, and it is never removed.
+    let watcher = player(20);
+    for user in players.iter().chain([&watcher]) {
+        world.sit(*user, Some(VOICE));
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let mark = world.mark();
+    let thread = open_table(&world, owner).await;
+    let board = world
+        .wait_for(mark, "the lobby board", |post| {
+            post.channel == thread && post.content.contains("Sẵn sàng")
+        })
+        .await;
+    assert!(board.content.contains("người chơi văn minh"));
+    assert!(board.components.to_string().contains("ww:start"));
+    for user in &players[1..] {
+        let joined = world.click(*user, thread, "ww:join", &[]).await;
+        assert!(joined.content.contains("đã vào bàn"), "{}", joined.content);
+    }
+    let early = world.click(owner, thread, "ww:start", &[]).await;
+    assert!(early.content.contains("chưa sẵn sàng"), "{}", early.content);
+    for user in &players {
+        let ready = world.click(*user, thread, "ww:ready", &[]).await;
+        assert!(ready.content.contains("đã sẵn sàng"), "{}", ready.content);
+    }
+    let started = world.click(owner, thread, "ww:start", &[]).await;
+    assert!(started.content.contains("bắt đầu"), "{}", started.content);
+
+    // Night: everybody is muted, spectators too, and text in the thread is removed.
+    world
+        .until("the night mute", || {
+            players
+                .iter()
+                .chain([&watcher])
+                .all(|user| world.is_muted(*user))
+        })
+        .await;
+    let whisper = world.type_in(thread, players[1], "tôi là tiên tri");
+    world
+        .until("the night message is removed", || {
+            let path = format!("/channels/{thread}/messages/{whisper}");
+            world.calls().iter().any(|call| call.path == path)
+        })
+        .await;
+
+    let wolves: Vec<u64> = {
+        let room = werewolf_room(&world).await;
+        let roles = room["game"]["roles"].as_array().unwrap().clone();
+        let seats = room["players"].as_array().unwrap().clone();
+        seats
+            .iter()
+            .zip(roles)
+            .filter(|(_, role)| role == "Werewolf")
+            .map(|(id, _)| id.as_u64().unwrap())
+            .collect()
+    };
+    assert_eq!(wolves.len(), 2);
+    let victim = *players.iter().find(|user| !wolves.contains(user)).unwrap();
+    let role = world.click(wolves[0], thread, "ww:menu role", &[]).await;
+    assert!(
+        role.ephemeral && role.content.contains("Ma Sói"),
+        "{}",
+        role.content
+    );
+
+    // The Wolves get a channel nobody else can see, for their turn only.
+    play_until(&world, "Night", Some("Ma Sói")).await;
+    let secret = world
+        .wait_for(mark, "the Wolf channel", |post| {
+            post.components.to_string().contains("ww:menu night")
+                && post.content.contains("bàn bạc")
+        })
+        .await
+        .channel;
+    let made = world
+        .calls()
+        .into_iter()
+        .rfind(|call| call.path.ends_with("/channels") && call.body["name"] == "hang-soi")
+        .unwrap();
+    let access = made.body["permission_overwrites"].to_string();
+    for user in &players {
+        assert_eq!(access.contains(&user.to_string()), wolves.contains(user));
+    }
+    let refused = world.click(victim, thread, "ww:menu night", &[]).await;
+    assert!(
+        refused.content.contains("Chưa tới lượt"),
+        "{}",
+        refused.content
+    );
+    let seat = (1 + werewolf_room(&world).await["players"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|id| id.as_u64() == Some(victim))
+        .unwrap())
+    .to_string();
+    let menu = world.click(wolves[0], secret, "ww:menu night", &[]).await;
+    assert!(menu.components.to_string().contains("ww:bite"));
+    for wolf in &wolves {
+        let bite = world.click(*wolf, secret, "ww:bite", &[&seat]).await;
+        assert!(bite.content.contains("Đã ghi nhận"), "{}", bite.content);
+    }
+
+    // Day: the living may speak; the dead and the spectator stay muted.
+    play_until(&world, "Discussion", None).await;
+    assert!(
+        deleted(secret),
+        "the Wolf channel is gone after the Wolves' turn"
+    );
+    let living: Vec<u64> = players
+        .iter()
+        .copied()
+        .filter(|user| *user != victim)
+        .collect();
+    world
+        .until("the living are unmuted", || {
+            living.iter().all(|user| !world.is_muted(*user))
+        })
+        .await;
+    assert!(world.is_muted(victim) && world.is_muted(watcher));
+    let said = world.type_in(thread, living[0], "tôi nghi ghế 2");
+
+    // A moderator who lifts a mute is named; the muted person is not blamed.
+    let moderator = player(30);
+    let mark = world.mark();
+    world.unmute_by(moderator, victim);
+    let warning = world
+        .wait_for(mark, "the warning", |post| {
+            post.content.contains("bỏ tắt tiếng")
+        })
+        .await;
+    assert!(warning.content.contains(&format!("<@{moderator}>")));
+    assert!(!warning.content.contains(&format!("<@{victim}>")));
+    assert!(world.is_muted(victim));
+
+    // Without the narrator's voice the clock stops, and it goes on once the bot is back.
+    world.voice_down(true);
+    world
+        .wait_for(mark, "the pause", |post| post.content.contains("Tạm dừng"))
+        .await;
+    let paused = world.click(living[0], thread, "ww:early", &[]).await;
+    assert!(paused.content.contains("tạm dừng"), "{}", paused.content);
+    world.voice_down(false);
+    world
+        .wait_for(mark, "the game goes on", |post| {
+            post.content.contains("ván chơi tiếp tục")
+        })
+        .await;
+
+    // At the next night the day's messages disappear, but not from the evidence.
+    play_until(&world, "Night", None).await;
+    world
+        .until("the day messages are removed", || {
+            world.calls().iter().any(|call| {
+                call.path.contains("/messages/")
+                    && (call.path.ends_with(&said.to_string())
+                        || call.body.to_string().contains(&said.to_string()))
+            })
+        })
+        .await;
+    let kept: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM werewolf_day_messages WHERE message_id = $1 AND removed",
+    )
+    .bind(i64::try_from(said).unwrap())
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    assert_eq!(kept, 1);
+
+    // The Wolves leave, the Village wins, and nobody stays muted.
+    for wolf in &wolves {
+        world.click(*wolf, thread, "ww:leave", &[]).await;
+    }
+    world
+        .wait_for(mark, "the result", |post| {
+            post.content.contains("Dân làng thắng")
+        })
+        .await;
+    world
+        .until("everyone is unmuted", || {
+            players
+                .iter()
+                .chain([&watcher])
+                .all(|user| !world.is_muted(*user))
+        })
+        .await;
+    let mut open = 1_i64;
+    for _ in 0..40 {
+        open = sqlx::query_scalar("SELECT COUNT(*) FROM werewolf_tables")
+            .fetch_one(&world.pool)
+            .await
+            .unwrap();
+        if open == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    assert_eq!(open, 0, "the table is closed");
+    assert!(!deleted(VOICE), "a room the bot did not make stays");
 }

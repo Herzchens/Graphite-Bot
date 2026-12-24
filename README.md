@@ -35,6 +35,7 @@ The production baseline is deliberately pinned to stable releases that were re-c
 - PostgreSQL 18.6 for CI and the recommended production baseline.
 - A Discord application/bot token.
 - Discord Message Content intent if text-prefix commands are enabled.
+- For Voice Werewolf, the bot permissions Manage Channels, Manage Messages, Manage Threads, Create Public Threads, Send Messages in Threads, Connect, Speak and Mute Members. View Audit Log and Moderate Members are optional.
 
 Direct Rust dependencies are pinned in the workspace manifest. Upgrade them only after formatting, Clippy, workspace tests, PostgreSQL integration tests, and relevant behavioral regressions pass.
 
