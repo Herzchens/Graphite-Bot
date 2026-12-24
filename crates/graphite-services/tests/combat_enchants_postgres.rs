@@ -1,8 +1,10 @@
 use graphite_core::{DomainRng, OperationId, RootSeed};
 use graphite_services::{
-    MANUAL_MINING_NUKE_DOMAIN, ManualMiningError, ManualMiningOutcome, ManualMiningReceiptV1,
-    MiningDepth, PlayerSettingsError, TOTEM_KEY, TotemPolicy, commit_manual_mining_request_v1,
-    manual_mining_request_hash_v1, player_settings_v1, set_timezone_v1, set_totem_policy_v1,
+    ArmorEffects, ArmorPieceState, ChestPrices, EncounterBias, KitInput, MANUAL_MINING_NUKE_DOMAIN,
+    ManualMiningError, ManualMiningOutcome, ManualMiningReceiptV1, MiningDepth,
+    PlayerSettingsError, SurvivalKit, SwordEffects, TOTEM_KEY, TotemPolicy,
+    commit_manual_mining_request_v1, manual_mining_request_hash_v1, player_settings_v1,
+    run_expedition_combat, set_timezone_v1, set_totem_policy_v1, settle_kill_rewards,
 };
 use graphite_store::{PgStore, TosDocument};
 use uuid::Uuid;
@@ -253,26 +255,15 @@ async fn a_nuke_pays_out_its_blast_and_breaks_the_pickaxe() {
                 < 250
         })
         .unwrap();
-    let key = format!("test:mine:{}", Uuid::now_v7());
-    sqlx::query("UPDATE player_balances SET wallet = 10000 WHERE player_id = $1")
-        .bind(player)
-        .execute(store.pool())
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO operations (id, external_request_key, actor_discord_user_id, player_id, \
-         kind, state, policy_version, request_hash, rng_root) \
-         VALUES ($1, $2, $3, $4, 'MANUAL_MINING', 'PENDING', 1, $5, $6)",
+    let key = plan_trip(
+        &store,
+        discord,
+        player,
+        operation,
+        MiningDepth::Shallow,
+        root,
     )
-    .bind(operation.as_uuid())
-    .bind(&key)
-    .bind(i64::try_from(discord).unwrap())
-    .bind(player)
-    .bind(manual_mining_request_hash_v1(MiningDepth::Shallow).as_slice())
-    .bind(root.as_slice())
-    .execute(store.pool())
-    .await
-    .unwrap();
+    .await;
     give_totems(&store, player, 16).await;
     set_totem_policy_v1(store.pool(), discord, TotemPolicy::Continue)
         .await
@@ -295,6 +286,196 @@ async fn a_nuke_pays_out_its_blast_and_breaks_the_pickaxe() {
         assert_eq!(mined, 100 + i64::from(receipt.roll_count));
         assert_eq!(receipt.mending_xp, 0);
     }
+}
+
+#[tokio::test]
+async fn a_mob_chest_hands_over_its_books_and_equipment() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (discord, player) = register(&store).await;
+    equip_ordinary(&store, player, "SWORD", "equipment.sword.graphite").await;
+    for (slot, _) in ARMOR {
+        let piece = slot.trim_start_matches("ARMOR_").to_lowercase();
+        let definition = format!("equipment.armor.graphite.{piece}");
+        equip_ordinary(&store, player, slot, &definition).await;
+    }
+    let integrity: Vec<i64> = sqlx::query_scalar(
+        "SELECT i.current_durability FROM equipment_slots e JOIN item_instances i ON i.id = e.item_instance_id \
+          WHERE e.player_id = $1 AND e.slot LIKE 'ARMOR%' \
+          ORDER BY array_position(ARRAY['ARMOR_HELMET','ARMOR_CHEST','ARMOR_LEGS','ARMOR_BOOTS'], e.slot)",
+    )
+    .bind(player)
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    let kit = KitInput {
+        sword_damage: 25,
+        sword_level: 0,
+        petrify: false,
+        protection_levels: 0,
+        dodge_level: 0,
+        sword: SwordEffects::default(),
+        set: ArmorEffects::default(),
+        bias: EncounterBias::default(),
+        survival: SurvivalKit::default(),
+        nuke_blast: None,
+        blocks_per_minute: 18,
+        armor: [0, 1, 2, 3].map(|index| {
+            Some(ArmorPieceState {
+                piece_index: index,
+                integrity: u32::try_from(integrity[usize::from(index)]).unwrap(),
+                unbreaking_level: 0,
+                carry_ppm: 0,
+            })
+        }),
+    };
+    let prices: ChestPrices = sqlx::query_as(
+        "SELECT p.content_key, p.canonical_appraisal FROM active_content_registry a \
+           JOIN npc_price_entries p ON p.policy_version = a.version \
+          WHERE p.canonical_appraisal IS NOT NULL",
+    )
+    .fetch_all(store.pool())
+    .await
+    .unwrap()
+    .into_iter()
+    .collect::<ChestPrices>();
+    // Deep enough for frequent fights and generous chests.
+    let depth = MiningDepth::ObsidianChasm;
+    for want_book in [true, false] {
+        let operation = OperationId::from_uuid(Uuid::now_v7());
+        // The first stored root whose trip wins one.
+        let (root, expected) = (0_u64..)
+            .find_map(|seed| {
+                let mut bytes = [0; 32];
+                bytes[..8].copy_from_slice(&seed.to_be_bytes());
+                let root = RootSeed::from_bytes(bytes);
+                let trip = run_expedition_combat(root, operation.as_uuid(), depth, kit).unwrap();
+                if trip.outcome != ManualMiningOutcome::Settled || trip.kills.is_empty() {
+                    return None;
+                }
+                let rewards =
+                    settle_kill_rewards(root, operation.as_uuid(), depth, 0, &trip.kills, &prices)
+                        .unwrap();
+                let won = if want_book {
+                    rewards.books.len()
+                } else {
+                    rewards.gear.len()
+                };
+                (won > 0).then_some((bytes, rewards))
+            })
+            .unwrap();
+        clear_cooldown(&store, player).await;
+        // The seeds were searched with whole armor.
+        sqlx::query(
+            "UPDATE item_instances SET current_durability = max_durability, is_broken = FALSE \
+              WHERE owner_player_id = $1 AND location = 'EQUIPPED'",
+        )
+        .bind(player)
+        .execute(store.pool())
+        .await
+        .unwrap();
+        let key = plan_trip(&store, discord, player, operation, depth, root).await;
+        let trip = async || {
+            let tx = store.pool().begin().await.unwrap();
+            commit_manual_mining_request_v1(tx, discord, &key, depth)
+                .await
+                .unwrap()
+        };
+        let receipt = trip().await;
+        assert_eq!(receipt.outcome, ManualMiningOutcome::Settled);
+        assert_eq!(receipt.kill_money, expected.money);
+        assert_eq!(
+            receipt.chest_items.len(),
+            expected.books.len() + expected.gear.len()
+        );
+        // A retry gives nothing twice.
+        assert_eq!(trip().await, receipt);
+        let issued: Vec<(String, String, Option<i64>)> = sqlx::query_as(
+            "SELECT definition_key, location, current_durability FROM item_instances \
+              WHERE owner_player_id = $1 AND created_by_operation_id = $2 ORDER BY location",
+        )
+        .bind(player)
+        .bind(operation.as_uuid())
+        .fetch_all(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(issued.len(), receipt.chest_items.len());
+        if want_book {
+            assert!(issued.contains(&(
+                "enchant.book.finished".to_owned(),
+                "ITEM_BAG".to_owned(),
+                None
+            )));
+        } else {
+            let (key, _) = &expected.gear[0];
+            assert!(issued.iter().any(|(issued, location, durability)| {
+                issued == key && location == "TOOL_LOCKER" && *durability > Some(0)
+            }));
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_piece_of_chest_equipment_can_be_issued() {
+    use graphite_services::{EquipmentSlot as S, EquipmentTier as T, forge_recipe};
+    let Some(store) = test_store().await else {
+        return;
+    };
+    for tier in [T::Copper, T::Iron, T::Diamond, T::Obsidian] {
+        for slot in [
+            S::Pickaxe,
+            S::Sword,
+            S::FishingRod,
+            S::Helmet,
+            S::Chestplate,
+            S::Leggings,
+            S::Boots,
+        ] {
+            let key = forge_recipe(tier, slot).unwrap().definition_key;
+            let durability: Option<i64> = sqlx::query_scalar(
+                "SELECT (data->>'ordinary_durability')::BIGINT FROM item_definition_versions \
+                  WHERE key = $1 AND version = 1",
+            )
+            .bind(&key)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+            assert!(durability > Some(0), "{key}");
+        }
+    }
+}
+
+/// Stores a pending trip with a chosen random root and funds it. Returns its request key.
+async fn plan_trip(
+    store: &PgStore,
+    discord: u64,
+    player: Uuid,
+    operation: OperationId,
+    depth: MiningDepth,
+    root: [u8; 32],
+) -> String {
+    let key = format!("test:mine:{}", Uuid::now_v7());
+    sqlx::query("UPDATE player_balances SET wallet = 10000 WHERE player_id = $1")
+        .bind(player)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO operations (id, external_request_key, actor_discord_user_id, player_id, \
+         kind, state, policy_version, request_hash, rng_root) \
+         VALUES ($1, $2, $3, $4, 'MANUAL_MINING', 'PENDING', 1, $5, $6)",
+    )
+    .bind(operation.as_uuid())
+    .bind(&key)
+    .bind(i64::try_from(discord).unwrap())
+    .bind(player)
+    .bind(manual_mining_request_hash_v1(depth).as_slice())
+    .bind(root.as_slice())
+    .execute(store.pool())
+    .await
+    .unwrap();
+    key
 }
 
 async fn mine(

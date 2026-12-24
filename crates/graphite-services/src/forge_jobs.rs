@@ -311,6 +311,52 @@ pub async fn commit_forge_start_request_v1(
     Ok(receipt)
 }
 
+/// Puts a new +0 piece of ordinary equipment into the Tool Locker. `roll` is in millionths.
+pub(crate) async fn issue_equipment(
+    tx: &mut Transaction<'_, Postgres>,
+    operation_id: Uuid,
+    player_id: Uuid,
+    definition_key: &str,
+    definition_version: i32,
+    roll: i64,
+) -> Result<Uuid, sqlx::Error> {
+    let capacity = EnchantSlotCapacity::native();
+    let item_id = OperationId::new().as_uuid();
+    let issued = sqlx::query(
+        "INSERT INTO item_instances (id, definition_key, definition_version, owner_player_id, \
+         created_by_operation_id, location, current_durability, max_durability) \
+         SELECT $1, d.key, d.version, $4, $5, 'TOOL_LOCKER', x.durability, x.durability \
+           FROM item_definition_versions d \
+          CROSS JOIN LATERAL (SELECT (d.data->>'ordinary_durability')::BIGINT AS durability) x \
+          WHERE d.key = $2 AND d.version = $3 AND x.durability IS NOT NULL",
+    )
+    .bind(item_id)
+    .bind(definition_key)
+    .bind(definition_version)
+    .bind(player_id)
+    .bind(operation_id)
+    .execute(&mut **tx)
+    .await?;
+    if issued.rows_affected() != 1 {
+        return Err(sqlx::Error::RowNotFound);
+    }
+    // The roll is persisted as a reduced rational.
+    sqlx::query(
+        "INSERT INTO item_instance_equipment_structural_state (item_instance_id, \
+         creation_roll_numerator, creation_roll_denominator, upgrade_level, \
+         normal_enchant_slot_capacity, special_enchant_slot_capacity) \
+         VALUES ($1, $2::NUMERIC / gcd($2::BIGINT, $3::BIGINT), $3::NUMERIC / gcd($2::BIGINT, $3::BIGINT), 0, $4, $5)",
+    )
+    .bind(item_id)
+    .bind(roll)
+    .bind(CREATION_ROLL_SCALE as i64)
+    .bind(i16::from(capacity.normal_class))
+    .bind(i16::from(capacity.special_universal))
+    .execute(&mut **tx)
+    .await?;
+    Ok(item_id)
+}
+
 pub async fn commit_forge_claim_request_v1(
     mut tx: Transaction<'_, Postgres>,
     discord_user_id: u64,
@@ -338,10 +384,8 @@ pub async fn commit_forge_claim_request_v1(
     };
     // A concurrent claim blocks here, then no longer sees the completed rows.
     let jobs = sqlx::query(
-        "SELECT j.id, f.definition_key, f.definition_version, f.creation_roll, \
-                (d.data->>'ordinary_durability')::BIGINT AS durability \
+        "SELECT j.id, f.definition_key, f.definition_version, f.creation_roll \
            FROM service_jobs j JOIN forge_jobs f ON f.job_id = j.id \
-           JOIN item_definition_versions d ON d.key = f.definition_key AND d.version = f.definition_version \
           WHERE j.player_id = $1 AND j.service_kind = $2 AND j.state = 'RUNNING' AND f.ready_at <= now() \
           ORDER BY j.id FOR UPDATE OF j",
     )
@@ -352,39 +396,19 @@ pub async fn commit_forge_claim_request_v1(
     if jobs.is_empty() {
         return Err(ForgeError::NothingReady);
     }
-    let capacity = EnchantSlotCapacity::native();
     let mut items = Vec::with_capacity(jobs.len());
     for job in jobs {
         let job_id: Uuid = job.try_get("id")?;
         let definition_key: String = job.try_get("definition_key")?;
         let roll: i32 = job.try_get("creation_roll")?;
-        let item_id = OperationId::new().as_uuid();
-        sqlx::query(
-            "INSERT INTO item_instances (id, definition_key, definition_version, owner_player_id, \
-             created_by_operation_id, location, current_durability, max_durability) \
-             VALUES ($1, $2, $3, $4, $5, 'TOOL_LOCKER', $6, $6)",
+        let item_id = issue_equipment(
+            &mut tx,
+            operation_id,
+            player_id,
+            &definition_key,
+            job.try_get("definition_version")?,
+            i64::from(roll),
         )
-        .bind(item_id)
-        .bind(&definition_key)
-        .bind(job.try_get::<i32, _>("definition_version")?)
-        .bind(player_id)
-        .bind(operation_id)
-        .bind(job.try_get::<i64, _>("durability")?)
-        .execute(&mut *tx)
-        .await?;
-        // The roll is persisted as a reduced rational.
-        sqlx::query(
-            "INSERT INTO item_instance_equipment_structural_state (item_instance_id, \
-             creation_roll_numerator, creation_roll_denominator, upgrade_level, \
-             normal_enchant_slot_capacity, special_enchant_slot_capacity) \
-             VALUES ($1, $2::NUMERIC / gcd($2::BIGINT, $3::BIGINT), $3::NUMERIC / gcd($2::BIGINT, $3::BIGINT), 0, $4, $5)",
-        )
-        .bind(item_id)
-        .bind(i64::from(roll))
-        .bind(CREATION_ROLL_SCALE as i64)
-        .bind(i16::from(capacity.normal_class))
-        .bind(i16::from(capacity.special_universal))
-        .execute(&mut *tx)
         .await?;
         sqlx::query("UPDATE forge_jobs SET item_instance_id = $2 WHERE job_id = $1")
             .bind(job_id)

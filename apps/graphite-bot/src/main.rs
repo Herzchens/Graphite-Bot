@@ -4136,6 +4136,17 @@ fn render_mine_receipt(receipt: &ManualMiningReceiptV1) -> String {
         write!(text, " Fought {fights}; +{} Money.", receipt.kill_money)
             .expect("writing to a String cannot fail");
     }
+    if !receipt.chest_grades.is_empty() {
+        write!(text, " Mob chest: {}.", receipt.chest_grades.join(", "))
+            .expect("writing to a String cannot fail");
+    }
+    if !receipt.chest_items.is_empty() {
+        write!(text, " It held {}.", receipt.chest_items.join(", "))
+            .expect("writing to a String cannot fail");
+    }
+    if receipt.threat > 0 && !fights.is_empty() {
+        write!(text, " Threat {}/100.", receipt.threat).expect("writing to a String cannot fail");
+    }
     if receipt.trench_blocks > 0 {
         write!(
             text,

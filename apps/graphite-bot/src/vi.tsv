@@ -298,6 +298,7 @@ Invalid Bank request.	Yêu cầu Bank không hợp lệ.
 Invalid Bank syntax. Use `/bank`, `/bank deposit:<amount>`, `/bank withdraw:<amount>`, `g bank`, `g bank deposit <amount>`, or `g bank withdraw <amount>`.	Cú pháp Bank không hợp lệ. Hãy dùng `/bank`, `/bank deposit:<amount>`, `/bank withdraw:<amount>`, `g bank`, `g bank deposit <amount>`, hoặc `g bank withdraw <amount>`.
 Invalid registration request.	Yêu cầu đăng ký không hợp lệ.
 Invite code of a co-op party	Mã mời của nhóm co-op
+It held {}.	Bên trong có {}.
 Item Bag Lv{} — {}/{} slots	Item Bag Lv{} — {}/{} ô
 Item Bag item name, or the UUID of equipment in your Tool Locker	Tên item trong Item Bag, hoặc UUID trang bị trong Tool Locker
 Item SoulBound for {} Money. It now survives death as Broken.	Item đã được SoulBound với giá {} Money. Giờ nó sẽ còn lại ở dạng Broken khi bạn chết.
@@ -368,6 +369,7 @@ Mining enchant {} level {} is outside the frozen 1..={} domain	enchant Mining {}
 Mining geology arithmetic overflowed	phép tính địa chất Mining bị tràn số
 Mining pressure contribution arithmetic exceeded supported integer bounds	phép tính đóng góp áp lực Mining vượt quá giới hạn số nguyên được hỗ trợ
 Mistakes {}/6. Tried: {}	Số lần sai {}/6. Đã thử: {}
+Mob chest: {}.	Rương quái: {}.
 Money, quantity or revision	Money, số lượng hoặc số phiên bản
 Mosaic level must be between I and X; got {}	cấp Mosaic phải từ I đến X; nhận được {}
 Mosaic refund draw must be within 0..1,000,000 PPM; got {}	số bốc hoàn trả Mosaic phải nằm trong 0..1,000,000 PPM; nhận được {}
@@ -637,6 +639,7 @@ This profile is private.	Hồ sơ này ở chế độ riêng tư.
 This server	Server này
 This server plays Minigames in {}.	Server này chơi Minigame ở {}.
 This week's world goal has not opened yet.	Mục tiêu thế giới tuần này chưa mở.
+Threat {}/100.	Mức đe dọa {}/100.
 Three blocks are 1 unit, a monster is 5, an expedition or a cast is 1.	Ba khối là 1 đơn vị, một quái là 5, một chuyến thám hiểm hoặc một lần quăng cần là 1.
 Throw an item away; it can be restored for 24 hours	Vứt một item; có thể khôi phục trong 24 giờ
 Tickets to buy at 10,000 Money each	Số vé muốn mua, mỗi vé 10,000 Money

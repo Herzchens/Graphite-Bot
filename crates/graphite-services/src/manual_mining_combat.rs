@@ -3,8 +3,8 @@
 //! Draws up to two encounter events (spec §77.9), builds packs, runs the encounter engine, resolves
 //! survival and aggregates kill rewards from per-operation RNG domains. No database access: the
 //! caller persists armor wear, rewards, death settlement and the single ledger leg.
-//! Threat Signature is fixed at 0 (PROPOSED): its CPR/MTR inputs are "deterministic simulator
-//! outputs" that the spec does not number, so event/pack/affix pressure is the base table only.
+//! Threat Signature (Spec §77.7) raises event, pack and gear chances for overpowered players. The
+//! spec does not number its two reference values, so `threat_signature` proposes them.
 
 use graphite_core::{DomainRng, OperationId, RngError, RootSeed};
 use serde::{Deserialize, Serialize};
@@ -13,13 +13,14 @@ use uuid::Uuid;
 
 use crate::protection_chance_ppm;
 use crate::{
-    ArmorEffects, ArmorPieceState, ChestFamily, ChestGrade, CombatTableError, EncounterError,
-    EncounterState, EncounterStatus, Kill, KillRewardError, LootDrop,
-    MINING_NUKE_COLLAPSE_PROBABILITY_DENOMINATOR, MINING_NUKE_COLLAPSE_PROBABILITY_NUMERATOR,
-    MONSTER_KILL_ACCOUNT_XP_CAP_PER_EXPEDITION, MiningDepth, MobLoadout, Monster,
-    PlayerCombatProfile, SurvivalContext, SurvivalFamily, SurvivalResolution, SwordEffects,
-    apply_fall_damage, encounter_pool, leave_single_integrity, mining_depth_risk_policy,
-    mining_nuke_collapse_policy, monster_kill_aexp, pack_budget_hundredths, resolve_lethal_state,
+    ArmorEffects, ArmorPieceState, ChestFamily, ChestGood, ChestGrade, ChestPrices,
+    CombatTableError, EncounterError, EncounterState, EncounterStatus, Kill, KillRewardError,
+    LootDrop, MINING_NUKE_COLLAPSE_PROBABILITY_DENOMINATOR,
+    MINING_NUKE_COLLAPSE_PROBABILITY_NUMERATOR, MONSTER_KILL_ACCOUNT_XP_CAP_PER_EXPEDITION,
+    MiningDepth, MobChestError, MobLoadout, Monster, PlayerCombatProfile, SurvivalContext,
+    SurvivalFamily, SurvivalResolution, SwordEffects, apply_fall_damage, encounter_pool,
+    leave_single_integrity, mining_depth_risk_policy, mining_nuke_collapse_policy,
+    monster_kill_aexp, pack_budget_hundredths, resolve_chest_entry, resolve_lethal_state,
     roll_kill_reward,
 };
 
@@ -39,6 +40,8 @@ pub enum ExpeditionCombatError {
     Table(#[from] CombatTableError),
     #[error(transparent)]
     Reward(#[from] KillRewardError),
+    #[error(transparent)]
+    Chest(#[from] MobChestError),
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -127,6 +130,8 @@ pub struct KitInput {
     pub survival: SurvivalKit,
     /// Blocks a Nuke blew up at the start of this trip.
     pub nuke_blast: Option<u32>,
+    /// Average blocks a minute with the current Pickaxe and cooldown.
+    pub blocks_per_minute: u32,
     pub armor: [Option<ArmorPieceState>; 4],
 }
 
@@ -139,6 +144,8 @@ pub struct ExpeditionCombat {
     pub survival: SurvivalUse,
     /// Where the fights took place: one depth deeper after a cave collapse.
     pub depth: MiningDepth,
+    /// Threat Signature, 0-100.
+    pub threat: u8,
     /// Final armor integrity per piece index.
     pub armor_after: Vec<ArmorPieceState>,
 }
@@ -171,9 +178,13 @@ fn roll_loadout(
     rng: &mut DomainRng,
     depth: MiningDepth,
     monster: Monster,
+    threat: u8,
 ) -> Result<MobLoadout, RngError> {
     let (weapon, armor, affix) = gear_chances(depth);
-    let mut roll = |percent: u64| Ok::<_, RngError>(rng.sample_uniform_below(100)? < percent);
+    // Threat multiplies each chance by up to 1.5.
+    let mut roll = |percent: u64| {
+        Ok::<_, RngError>(rng.sample_uniform_below(20_000)? < percent * (200 + u64::from(threat)))
+    };
     Ok(match monster {
         Monster::Spider => MobLoadout {
             agile: roll(affix)?,
@@ -314,6 +325,54 @@ impl SurvivalLayers {
     }
 }
 
+/// PROPOSED blocks a minute a player is expected to manage at a depth: the average roll of Copper,
+/// Iron, Diamond, Obsidian and Netherite Pickaxes on the base ten-second cooldown.
+const fn expected_blocks_per_minute(depth: MiningDepth) -> u64 {
+    match depth.index() {
+        0..=3 => 36,
+        4..=6 => 48,
+        7..=10 => 69,
+        11..=13 => 90,
+        _ => 111,
+    }
+}
+
+/// PROPOSED recommended strength: a player who can kill three ordinary monsters in a row while
+/// taking a hit for every blow has a Combat Power Ratio of 1.
+const RECOMMENDED_KILLS: u64 = 3;
+
+/// `round(100 * [0.65 * clamp((CPR - 1) / 2, 0, 1) + 0.35 * clamp((MTR - 1) / 2, 0, 1)])`.
+#[must_use]
+pub fn threat_signature(depth: MiningDepth, kit: &KitInput) -> u8 {
+    const ONE: u64 = 1_000_000;
+    let policy = mining_depth_risk_policy(depth);
+    let (Some(hp), Some(hit)) = (policy.standard_hp_anchor, policy.base_hit) else {
+        return 0;
+    };
+    // The part of a ratio above 1, halved and clamped, in millionths.
+    let excess = |value: u64, reference: u64| {
+        (value.saturating_mul(ONE) / reference.max(1))
+            .saturating_sub(ONE)
+            .min(2 * ONE)
+            / 2
+    };
+    let integrity: u64 = kit
+        .armor
+        .iter()
+        .flatten()
+        .map(|piece| u64::from(piece.integrity))
+        .sum();
+    let combat = excess(
+        u64::from(kit.sword_damage).saturating_mul(integrity),
+        RECOMMENDED_KILLS * u64::from(hp) * u64::from(hit),
+    );
+    let mining = excess(
+        u64::from(kit.blocks_per_minute),
+        expected_blocks_per_minute(depth),
+    );
+    u8::try_from((65 * combat + 35 * mining + ONE / 2) / ONE).expect("at most 100")
+}
+
 /// Runs the whole encounter phase for a non-Surface expedition.
 pub fn run_expedition_combat(
     root: RootSeed,
@@ -347,6 +406,7 @@ pub fn run_expedition_combat(
                         kills,
                         survival: survival.used,
                         depth,
+                        threat: 0,
                         armor_after: armor,
                     });
                 }
@@ -362,6 +422,7 @@ pub fn run_expedition_combat(
         }
     }
     let policy = mining_depth_risk_policy(depth);
+    let threat = threat_signature(depth, &kit);
     let mut outcome = ManualMiningOutcome::Settled;
 
     for event in 0_u32..2 {
@@ -373,7 +434,8 @@ pub fn run_expedition_combat(
         let bps = if event == 0 {
             policy.first_event_chance_bps
         } else {
-            policy.second_event_chance_given_first_bps
+            // Threat adds up to 8 percentage points.
+            policy.second_event_chance_given_first_bps + 8 * u16::from(threat)
         };
         // Shadow Walker X: 20% fewer encounters.
         let bps = u32::from(bps) * (100 - 2 * u32::from(kit.bias.shadow_walker)) / 100;
@@ -389,7 +451,8 @@ pub fn run_expedition_combat(
         let pack = draw_pack(
             &mut pack_rng,
             depth,
-            policy.pack_two_plus_chance_given_event_bps,
+            // Threat adds up to 12 percentage points.
+            policy.pack_two_plus_chance_given_event_bps + 12 * u16::from(threat),
             kit.bias,
         )?;
         let mut gear_rng = DomainRng::derive(
@@ -399,7 +462,12 @@ pub fn run_expedition_combat(
         );
         let geared = pack
             .iter()
-            .map(|&monster| Ok((monster, roll_loadout(&mut gear_rng, depth, monster)?)))
+            .map(|&monster| {
+                Ok((
+                    monster,
+                    roll_loadout(&mut gear_rng, depth, monster, threat)?,
+                ))
+            })
             .collect::<Result<Vec<_>, RngError>>()?;
         let pack_size = u8::try_from(pack.len()).expect("pack of at most three");
         let profile = PlayerCombatProfile {
@@ -473,6 +541,7 @@ pub fn run_expedition_combat(
         kills,
         survival: survival.used,
         depth,
+        threat,
         armor_after: armor,
     })
 }
@@ -484,8 +553,10 @@ pub struct KillRewardTotals {
     pub account_xp: i64,
     pub drops: Vec<(String, i64)>,
     pub chest_grades: Vec<String>,
-    /// Chest families that carry budget but have no concrete item pool yet (nothing is paid).
-    pub unresolved_chest_families: Vec<String>,
+    /// Finished Enchant Books from Mob Chests: stored enchant key and level.
+    pub books: Vec<(String, u8)>,
+    /// New equipment from Mob Chests: definition key and Creation Roll in millionths.
+    pub gear: Vec<(String, u32)>,
 }
 
 /// Aggregates every kill's reward from its own RNG domain (stable under replay).
@@ -495,6 +566,7 @@ pub fn settle_kill_rewards(
     depth: MiningDepth,
     looting_level: u8,
     kills: &[(Kill, u8)],
+    prices: &ChestPrices,
 ) -> Result<KillRewardTotals, ExpeditionCombatError> {
     let operation = OperationId::from_uuid(operation_id);
     let mut totals = KillRewardTotals::default();
@@ -518,7 +590,7 @@ pub fn settle_kill_rewards(
         }
         if let Some(chest) = reward.chest {
             totals.chest_grades.push(format!("{:?}", chest.grade));
-            for entry in chest.entries {
+            for (slot, entry) in chest.entries.into_iter().enumerate() {
                 match entry.family {
                     ChestFamily::Money => {
                         totals.money += i64::try_from(entry.budget).unwrap_or(i64::MAX);
@@ -532,7 +604,43 @@ pub fn settle_kill_rewards(
                     ChestFamily::RuneSpecial if chest.grade == ChestGrade::Mythic => {
                         *drops.entry(SOULBIND_RUNE_KEY.to_owned()).or_insert(0) += 1;
                     }
-                    other => totals.unresolved_chest_families.push(format!("{other:?}")),
+                    _ => {
+                        let mut rng = DomainRng::derive(
+                            root,
+                            operation,
+                            &format!("mining.manual.v1.kill.{index}.chest.{slot}"),
+                        );
+                        let paid = resolve_chest_entry(
+                            &mut rng,
+                            depth,
+                            chest.grade,
+                            entry,
+                            looting_level,
+                            prices,
+                        )?;
+                        let Some(paid) = paid else { continue };
+                        totals.money += paid.money;
+                        match paid.good {
+                            Some((ChestGood::Stack { key }, units)) => {
+                                *drops.entry(key).or_insert(0) += units;
+                            }
+                            Some((ChestGood::Book { enchant, level }, _)) => {
+                                totals
+                                    .books
+                                    .push((enchant.persisted_key().to_owned(), level));
+                            }
+                            Some((
+                                ChestGood::Gear {
+                                    definition_key,
+                                    roll,
+                                },
+                                _,
+                            )) => {
+                                totals.gear.push((definition_key, roll));
+                            }
+                            None => {}
+                        }
+                    }
                 }
             }
         }
@@ -585,6 +693,7 @@ mod tests {
             bias: EncounterBias::default(),
             survival: SurvivalKit::default(),
             nuke_blast: None,
+            blocks_per_minute: 18,
             armor: [
                 piece(0, armor_each),
                 piece(1, armor_each),
@@ -686,6 +795,7 @@ mod tests {
             MiningDepth::Shallow,
             0,
             &kills,
+            &ChestPrices::new(),
         )
         .unwrap();
         let b = settle_kill_rewards(
@@ -694,6 +804,7 @@ mod tests {
             MiningDepth::Shallow,
             0,
             &kills,
+            &ChestPrices::new(),
         )
         .unwrap();
         assert_eq!(a, b);
@@ -705,9 +816,25 @@ mod tests {
             MiningDepth::Shallow,
             0,
             &[],
+            &ChestPrices::new(),
         )
         .unwrap();
         assert_eq!(none, KillRewardTotals::default());
+    }
+
+    #[test]
+    fn threat_follows_strength_and_never_leaves_its_range() {
+        let weak = kit(1);
+        assert_eq!(threat_signature(MiningDepth::Shallow, &weak), 0);
+        assert_eq!(threat_signature(MiningDepth::Surface, &kit(1_000_000)), 0);
+        let mut strong = kit(1_000_000);
+        assert_eq!(threat_signature(MiningDepth::Shallow, &strong), 65);
+        // Twice the expected mining speed is half of its share: 35 * 0.5, rounded half up.
+        strong.blocks_per_minute = 72;
+        assert_eq!(threat_signature(MiningDepth::Shallow, &strong), 83);
+        strong.blocks_per_minute = u32::MAX;
+        assert_eq!(threat_signature(MiningDepth::Shallow, &strong), 100);
+        assert_eq!(threat_signature(MiningDepth::Shallow, &weak), 0);
     }
 
     #[test]

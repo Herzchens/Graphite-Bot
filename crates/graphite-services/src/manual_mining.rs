@@ -28,12 +28,15 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::enchant_book::enchant_is_composed;
+use crate::fishing_book_delivery::issue_finished_book;
+use crate::forge_jobs::issue_equipment;
 use crate::manual_mining_combat::SOULBIND_RUNE_KEY;
 use crate::player_settings::{TotemPolicy, player_settings};
 use crate::{ActionSpeedBonus, CanonicalEnchant};
 use crate::{
-    ArmorEffects, ArmorPieceState, EncounterBias, EquipmentTier, ExpeditionCombatError,
-    KillRewardTotals, KitInput, MAX_LIVE_UPGRADE_LEVEL, MENDING_MANUAL_AEXP_PER_DURABILITY,
+    ArmorEffects, ArmorPieceState, ChestPrices, EncounterBias, EquipmentTier,
+    ExpeditionCombatError, FishingDirectBookDeliveryError, KillRewardTotals, KitInput,
+    MAX_LIVE_UPGRADE_LEVEL, MENDING_MANUAL_AEXP_PER_DURABILITY,
     MINING_SPECIAL_PROC_PROBABILITY_SCALE_PPM, ManualActionCooldownError, ManualActionKind,
     ManualMiningEncounterV1, ManualMiningOutcome, MiningCapabilityError, MiningDeathError,
     MiningDepth, MiningGeologyError, MiningPressurePolicyError, MiningPressureStateError,
@@ -91,8 +94,12 @@ pub struct ManualMiningReceiptV1 {
     pub monster_drops: Vec<ManualMiningDropV1>,
     #[serde(default)]
     pub chest_grades: Vec<String>,
+    /// Enchant Books and equipment from Mob Chests, described with their item numbers.
     #[serde(default)]
-    pub unresolved_chest_families: Vec<String>,
+    pub chest_items: Vec<String>,
+    /// Threat Signature of the trip, 0-100.
+    #[serde(default)]
+    pub threat: u8,
     #[serde(default)]
     pub wallet_burn: i64,
     #[serde(default)]
@@ -172,6 +179,8 @@ pub enum ManualMiningError {
     InsufficientOperatingCost { available: i64, required: i64 },
     #[error(transparent)]
     Stack(#[from] StackDeliveryMutationError),
+    #[error(transparent)]
+    Book(#[from] FishingDirectBookDeliveryError),
     #[error(transparent)]
     Totem(#[from] StackConsumptionMutationError),
     #[error(transparent)]
@@ -396,6 +405,9 @@ pub async fn commit_manual_mining_request_v1(
     )
     .await?;
 
+    // Average roll times actions a minute.
+    let blocks_per_minute =
+        (u32::from(roll_min) + u32::from(roll_max)) * 30_000 / cooldown.cooldown_millis.max(1);
     let combat = if combat_enabled {
         let totems = lock_totems(&mut tx, player_id).await?;
         let escape = settings.totem_policy == TotemPolicy::Escape;
@@ -403,7 +415,7 @@ pub async fn commit_manual_mining_request_v1(
             root,
             operation_id,
             depth,
-            kit.combat_input(totems, escape, nuke_blast),
+            kit.combat_input(totems, escape, nuke_blast, blocks_per_minute),
         )?)
     } else {
         None
@@ -418,7 +430,19 @@ pub async fn commit_manual_mining_request_v1(
     let returned = outcome == ManualMiningOutcome::Settled;
     let rewards = match (&combat, returned) {
         (Some(combat), true) => {
-            settle_kill_rewards(root, operation_id, combat_depth, kit.looting, &combat.kills)?
+            let prices = if combat.kills.is_empty() {
+                ChestPrices::new()
+            } else {
+                chest_prices(&mut tx).await?
+            };
+            settle_kill_rewards(
+                root,
+                operation_id,
+                combat_depth,
+                kit.looting,
+                &combat.kills,
+                &prices,
+            )?
         }
         _ => KillRewardTotals::default(),
     };
@@ -521,6 +545,35 @@ pub async fn commit_manual_mining_request_v1(
             },
         )
         .await?;
+    }
+
+    let mut chest_items = Vec::with_capacity(rewards.books.len() + rewards.gear.len());
+    for (index, (key, level)) in rewards.books.iter().enumerate() {
+        let enchant = CanonicalEnchant::from_persisted_key(key)
+            .ok_or(ManualMiningError::EquipmentIntegrityMismatch)?;
+        let book = issue_finished_book(
+            &mut tx,
+            operation_id,
+            player_id,
+            format!("mining:chest:book:{index}"),
+            (enchant, *level),
+            "MOB_CHEST",
+            json!({"depth": combat_depth.index()}),
+        )
+        .await?;
+        chest_items.push(format!("{key} {level} `{}`", book.item_instance_id));
+    }
+    for (definition_key, roll) in &rewards.gear {
+        let item_id = issue_equipment(
+            &mut tx,
+            operation_id,
+            player_id,
+            definition_key,
+            1,
+            i64::from(*roll),
+        )
+        .await?;
+        chest_items.push(format!("{definition_key} `{item_id}`"));
     }
 
     let mut mending_xp = 0;
@@ -635,6 +688,7 @@ pub async fn commit_manual_mining_request_v1(
         .await?;
     }
 
+    let threat = combat.as_ref().map_or(0, |combat| combat.threat);
     let receipt = ManualMiningReceiptV1 {
         operation_id,
         player_id,
@@ -660,7 +714,8 @@ pub async fn commit_manual_mining_request_v1(
         kill_activity_xp: rewards.activity_xp,
         monster_drops,
         chest_grades: rewards.chest_grades,
-        unresolved_chest_families: rewards.unresolved_chest_families,
+        chest_items,
+        threat,
         wallet_burn,
         activity_xp_lost,
         destroyed_item_stacks,
@@ -669,6 +724,18 @@ pub async fn commit_manual_mining_request_v1(
     finalize(&mut tx, &receipt).await?;
     tx.commit().await?;
     Ok(receipt)
+}
+
+/// Canonical appraisals of the active registry.
+async fn chest_prices(tx: &mut Transaction<'_, Postgres>) -> Result<ChestPrices, sqlx::Error> {
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT p.content_key, p.canonical_appraisal FROM active_content_registry a \
+           JOIN npc_price_entries p ON p.policy_version = a.version \
+          WHERE p.canonical_appraisal IS NOT NULL",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(rows.into_iter().collect())
 }
 
 enum Resolution {
@@ -1201,6 +1268,7 @@ impl ExpeditionKit {
         totems: u32,
         escape_after_totem: bool,
         nuke_blast: Option<u32>,
+        blocks_per_minute: u32,
     ) -> KitInput {
         use CanonicalEnchant as E;
         KitInput {
@@ -1229,6 +1297,7 @@ impl ExpeditionKit {
                 escape_after_totem,
             },
             nuke_blast,
+            blocks_per_minute,
             armor: [0, 1, 2, 3].map(|index| self.armor[index].as_ref().map(|piece| piece.state)),
         }
     }
