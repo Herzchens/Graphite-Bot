@@ -569,6 +569,21 @@ pub(crate) fn render_notification(row: &Notification) -> String {
         ),
         "TRADE_OPENED" => format!("{} opened a trade with you. See `/trade`.", user()),
         "MONEY_RECEIVED" => format!("{} sent you {} Money.", user(), row.amount),
+        "BANK_AUTO_PULL" => format!(
+            "Auto-pull took {} Money from your Bank to pay a cost. Withdrawal fee: {} Money.",
+            row.amount,
+            number("fee").unwrap_or_default()
+        ),
+        "LIABILITY_REPAID" => format!(
+            "{} Money from your Wallet went to your liability. See `/balance`.",
+            row.amount
+        ),
+        "ROLLBACK" => format!(
+            "An operator rolled back a transaction. Money taken: {}, refunded: {}, still owed: {}.",
+            number("taken").unwrap_or_default(),
+            number("refunded").unwrap_or_default(),
+            number("owed").unwrap_or_default()
+        ),
         "LOTTERY_WON" => format!(
             "You won Lottery round #{}!",
             number("round").unwrap_or_default()

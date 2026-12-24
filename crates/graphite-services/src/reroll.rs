@@ -11,6 +11,7 @@ use blake3::Hasher;
 use graphite_core::{CanonicalEnchant, DomainRng, OperationId, RngError, RootSeed};
 use graphite_economy::{
     WalletSpendError, WalletSpendRequest, apply_wallet_spend, lock_new_wallet_spend_context,
+    spendable_money,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -177,7 +178,7 @@ pub async fn commit_reroll_request_v1(
         .bind(player_id)
         .fetch_one(&mut *tx)
         .await?;
-    if wallet < maximum {
+    if wallet < maximum && spendable_money(&mut tx, player_id).await? < maximum {
         return Err(RerollError::InsufficientMoney { needed: maximum });
     }
 
