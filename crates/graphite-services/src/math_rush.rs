@@ -2,7 +2,7 @@
 //!
 //! PROPOSED: the performance index is `correct - mistakes / 2` times the weight of the profile, with
 //! Bronze/Silver/Gold/Elite at 5/10/15/20; a finished run is settled by the player's next Minigame
-//! input. Verification bursts and reward holds are not implemented.
+//! input. Verification bursts are not implemented; reward holds are in `reward_hold`.
 
 use graphite_core::RootSeed;
 use graphite_progression::lock_account_xp_settlement_context;
@@ -39,6 +39,8 @@ pub struct MathRushResultV1 {
     pub money: i64,
     pub activity_xp: i64,
     pub account_xp: i64,
+    #[serde(default)]
+    pub held: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -305,6 +307,7 @@ async fn settle(
         money: reward.money,
         activity_xp: reward.activity_xp,
         account_xp: reward.account_xp,
+        held: reward.held,
     })
 }
 

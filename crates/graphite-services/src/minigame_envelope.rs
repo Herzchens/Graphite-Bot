@@ -11,6 +11,8 @@ use sqlx::{Postgres, Row, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::reward_hold::hold_if_under_review;
+
 const MONEY_CAPACITY_MILLIS: i64 = 10_000_000;
 const MONEY_DAILY_CAP: i64 = 300_000;
 const AEXP_CAPACITY_MILLIS: i64 = 800_000;
@@ -23,6 +25,9 @@ pub struct MinigameRewardV1 {
     pub money: i64,
     pub activity_xp: i64,
     pub account_xp: i64,
+    /// Not paid yet: the account is under review.
+    #[serde(default)]
+    pub held: bool,
 }
 
 #[derive(Debug, Error)]
@@ -103,6 +108,21 @@ pub(crate) async fn pay_minigame_reward(
     .bind(account_xp)
     .execute(&mut **tx)
     .await?;
+    let bonus = crate::events::activity_xp_gain_bonus(tx, player_id)
+        .await
+        .map_err(|error| EnvelopeError::Progression(error.to_string()))?;
+    let activity_xp = crate::apply_modifier_bonus(activity_xp, bonus.applied_bp)
+        .map_err(|error| EnvelopeError::Progression(error.to_string()))?;
+    let mut reward = MinigameRewardV1 {
+        money,
+        activity_xp,
+        account_xp,
+        held: false,
+    };
+    reward.held = hold_if_under_review(tx, operation_id, player_id, reward, &provenance).await?;
+    if reward.held {
+        return Ok(reward);
+    }
     let level_money = if account_xp > 0 {
         apply_account_xp_settlement_with_deferred_ledger(
             tx,
@@ -120,11 +140,6 @@ pub(crate) async fn pay_minigame_reward(
     } else {
         0
     };
-    let bonus = crate::events::activity_xp_gain_bonus(tx, player_id)
-        .await
-        .map_err(|error| EnvelopeError::Progression(error.to_string()))?;
-    let activity_xp = crate::apply_modifier_bonus(activity_xp, bonus.applied_bp)
-        .map_err(|error| EnvelopeError::Progression(error.to_string()))?;
     if activity_xp > 0 {
         apply_activity_xp_mutation(
             tx,
@@ -145,15 +160,11 @@ pub(crate) async fn pay_minigame_reward(
         .checked_add(level_money)
         .ok_or(EnvelopeError::Overflow)?;
     credit_wallet(tx, operation_id, player_id, wallet, net, provenance).await?;
-    Ok(MinigameRewardV1 {
-        money,
-        activity_xp,
-        account_xp,
-    })
+    Ok(reward)
 }
 
 /// Credits `net` Money to the Wallet with its single `MINIGAME_REWARD` ledger transaction.
-async fn credit_wallet(
+pub(crate) async fn credit_wallet(
     tx: &mut Transaction<'_, Postgres>,
     operation_id: Uuid,
     player_id: Uuid,
@@ -204,12 +215,17 @@ pub(crate) async fn pay_daily_reward(
     base: i64,
     provenance: Value,
 ) -> Result<MinigameRewardV1, EnvelopeError> {
-    credit_wallet(tx, operation_id, player_id, wallet, base, provenance).await?;
-    Ok(MinigameRewardV1 {
+    let mut reward = MinigameRewardV1 {
         money: base,
         activity_xp: 0,
         account_xp: 0,
-    })
+        held: false,
+    };
+    reward.held = hold_if_under_review(tx, operation_id, player_id, reward, &provenance).await?;
+    if !reward.held {
+        credit_wallet(tx, operation_id, player_id, wallet, base, provenance).await?;
+    }
+    Ok(reward)
 }
 
 /// Serialises "is this user already playing?" between Solo starts and multiplayer seats, so that

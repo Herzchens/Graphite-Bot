@@ -548,6 +548,42 @@ impl App {
         result.unwrap_or_else(|error| format!("Detectors: {error}"))
     }
 
+    /// `g op partner <guild id> <percent>`: a partner server's chat XP modifier (operators only).
+    async fn operator_partner(&self, operator: u64, args: Vec<&str>) -> String {
+        const USAGE: &str =
+            "Usage: `g op partner <guild id> <percent>` (chat XP, 50 to 150; 100 is normal).";
+        let [guild, percent] = args.as_slice() else {
+            return USAGE.to_owned();
+        };
+        let (Ok(guild), Ok(percent)) = (
+            guild.parse::<u64>(),
+            percent.trim_end_matches('%').parse::<u32>(),
+        ) else {
+            return USAGE.to_owned();
+        };
+        match graphite_services::set_partner_xp_modifier_v1(
+            self.store.pool(),
+            operator,
+            guild,
+            percent,
+        )
+        .await
+        {
+            Ok((old, new)) => format!(
+                "Chat XP in server {guild} is now {}% (was {}%).",
+                new / 100,
+                old / 100
+            ),
+            Err(error @ graphite_services::GuildSettingsError::InvalidModifier) => {
+                format!("Partner: {error}.")
+            }
+            Err(error) => {
+                warn!(%error, "could not set the partner modifier");
+                "Partner settings are unavailable right now.".to_owned()
+            }
+        }
+    }
+
     /// `g appeal <case> <statement>` (DM only; works while frozen).
     async fn appeal_command(&self, user: u64, args: &str) -> String {
         let mut parts = args.splitn(2, char::is_whitespace);
@@ -574,7 +610,7 @@ impl App {
     }
 
     async fn operator_command(&self, operator: u64, args: &str) -> String {
-        const USAGE: &str = "`g op case open <user> <automation|chat|economy|exploit|account> <reason>`, `case escalate <n> [signals=N] [objective] [association]`, `case verdict <n> guilty|not_guilty`, `case release <n>`, `case duration <n> 15m|1h|24h|1d|7d|30d|permanent`, `case show <user>`, `rollback <operation id> [confirm <reason>]`, plus `report`, `werewolf [report number]`, `event`, `appeal`, `compensation`.";
+        const USAGE: &str = "`g op case open <user> <automation|chat|economy|exploit|account> <reason>`, `case escalate <n> [signals=N] [objective] [association]`, `case verdict <n> guilty|not_guilty`, `case release <n>`, `case duration <n> 15m|1h|24h|1d|7d|30d|permanent`, `case show <user>`, `rollback <operation id> [confirm <reason>]`, plus `report`, `werewolf [report number]`, `event`, `appeal`, `compensation`, `partner`.";
         let pool = self.store.pool();
         let mut parts = args.split_whitespace();
         let first = parts.next();
@@ -594,6 +630,9 @@ impl App {
         }
         if first == Some("werewolf") {
             return self.operator_werewolf(parts.next()).await;
+        }
+        if first == Some("partner") {
+            return self.operator_partner(operator, parts.collect()).await;
         }
         if first == Some("report") {
             return self.operator_report(operator, parts.collect()).await;
@@ -750,7 +789,7 @@ impl App {
     /// `g op event ...` (operators only): the event lifecycle.
     async fn operator_event(&self, operator: u64, args: Vec<&str>) -> String {
         use graphite_services::{EventScope, EventSpec, ModifierFamily};
-        const USAGE: &str = "`g op event create <global|system|guild=<id>> <aexp|speed> <percent> <minutes> [auto] <name>`, `event list`, `event show|start|pause|resume|end|cancel <n>`, `event schedule <n> <minutes from now>`.";
+        const USAGE: &str = "`g op event create <global|system|guild=<id>> <aexp|speed|jobspeed> <percent> <minutes> [auto] <name>`, `event list`, `event show|start|pause|resume|end|cancel <n>`, `event schedule <n> <minutes from now>`.";
         let pool = self.store.pool();
         let number = args.get(1).and_then(|token| token.parse::<i64>().ok());
         let render = |event: &graphite_services::Event| {
@@ -793,6 +832,7 @@ impl App {
                 let family = match args.get(2).copied() {
                     Some("aexp") => ModifierFamily::ActivityExp,
                     Some("speed") => ModifierFamily::ActionSpeed,
+                    Some("jobspeed") => ModifierFamily::ProcessingSpeed,
                     _ => return format!("Usage: {USAGE}"),
                 };
                 let (Some(percent), Some(minutes)) = (
@@ -1307,6 +1347,7 @@ impl App {
             CommandId::Smelt => {
                 self.smelt_reply(
                     request.discord_user_id,
+                    request.guild_id,
                     request.external_request_key,
                     request.payload,
                 )
@@ -1355,6 +1396,7 @@ impl App {
             CommandId::Repair => {
                 self.repair_reply(
                     request.discord_user_id,
+                    request.guild_id,
                     request.external_request_key,
                     request.payload,
                 )
@@ -1363,6 +1405,7 @@ impl App {
             CommandId::Forge => {
                 self.forge_reply(
                     request.discord_user_id,
+                    request.guild_id,
                     request.external_request_key,
                     request.payload,
                 )
@@ -2930,6 +2973,7 @@ impl App {
     async fn forge_reply(
         &self,
         discord_user_id: u64,
+        guild_id: Option<u64>,
         external_request_key: String,
         payload: CommandPayload,
     ) -> Reply {
@@ -2962,13 +3006,20 @@ impl App {
                 confirmed: true,
             })));
         }
-        let tx = match self.store.pool().begin().await {
+        let mut tx = match self.store.pool().begin().await {
             Ok(tx) => tx,
             Err(error) => {
                 error!(%error, "failed to begin the forge transaction");
                 return Reply::private("The Forge is unavailable right now.");
             }
         };
+        if let Some(guild) = guild_id
+            && graphite_services::set_event_guild_context_v1(&mut tx, guild)
+                .await
+                .is_err()
+        {
+            return Reply::private("The Forge is unavailable right now.");
+        }
         let result = match request {
             ForgeRequest::Alloy { name, batches } => {
                 let result = graphite_services::commit_alloy_request_v1(
@@ -3094,19 +3145,27 @@ impl App {
     async fn repair_reply(
         &self,
         discord_user_id: u64,
+        guild_id: Option<u64>,
         external_request_key: String,
         payload: CommandPayload,
     ) -> Reply {
         let CommandPayload::Repair(Some(action)) = payload else {
             return Reply::private(REPAIR_USAGE);
         };
-        let tx = match self.store.pool().begin().await {
+        let mut tx = match self.store.pool().begin().await {
             Ok(tx) => tx,
             Err(error) => {
                 error!(%error, "failed to begin the repair transaction");
                 return Reply::private("Repair is unavailable right now.");
             }
         };
+        if let Some(guild) = guild_id
+            && graphite_services::set_event_guild_context_v1(&mut tx, guild)
+                .await
+                .is_err()
+        {
+            return Reply::private("Repair is unavailable right now.");
+        }
         match graphite_services::commit_repair_request_v1(
             tx,
             discord_user_id,
@@ -3399,19 +3458,27 @@ impl App {
     async fn smelt_reply(
         &self,
         discord_user_id: u64,
+        guild_id: Option<u64>,
         external_request_key: String,
         payload: CommandPayload,
     ) -> Reply {
         let CommandPayload::Smelt(Some(action)) = payload else {
             return Reply::private(SMELT_USAGE);
         };
-        let tx = match self.store.pool().begin().await {
+        let mut tx = match self.store.pool().begin().await {
             Ok(tx) => tx,
             Err(error) => {
                 error!(%error, "failed to begin the smelt transaction");
                 return Reply::private("Smelting is unavailable right now.");
             }
         };
+        if let Some(guild) = guild_id
+            && graphite_services::set_event_guild_context_v1(&mut tx, guild)
+                .await
+                .is_err()
+        {
+            return Reply::private("Smelting is unavailable right now.");
+        }
         match graphite_services::commit_smelt_request_v1(
             tx,
             discord_user_id,
@@ -5430,6 +5497,15 @@ fn parse_minigame(args: &str) -> Option<MinigameRequest> {
     })
 }
 
+/// Added to a Minigame reward line; on its own line so that it translates by itself.
+fn held_note(held: bool) -> &'static str {
+    if held {
+        "\nThis reward is held while your account is under review."
+    } else {
+        ""
+    }
+}
+
 fn render_wordle(receipt: &graphite_services::WordleReceiptV1, hint: &str) -> String {
     use graphite_services::WordleStatus;
     let mut lines: Vec<String> = receipt
@@ -5455,8 +5531,11 @@ fn render_wordle(receipt: &graphite_services::WordleReceiptV1, hint: &str) -> St
         WordleStatus::Active => format!("{} tries left.", 6 - receipt.board.len().min(6)),
         WordleStatus::Solved => receipt.reward.map_or_else(String::new, |reward| {
             format!(
-                "Solved! {} Money, {} Activity EXP, {} Account XP.",
-                reward.money, reward.activity_xp, reward.account_xp
+                "Solved! {} Money, {} Activity EXP, {} Account XP.{}",
+                reward.money,
+                reward.activity_xp,
+                reward.account_xp,
+                held_note(reward.held)
             )
         }),
         WordleStatus::Failed => format!("Out of tries; the word was `{secret}`."),
@@ -5475,13 +5554,14 @@ fn render_typing(receipt: &graphite_services::TypingReceiptV1) -> String {
         ),
         TypingStatus::Solved => receipt.reward.map_or_else(String::new, |reward| {
             format!(
-                "Perfect! {} Money, {} Activity EXP, {} Account XP.{}",
+                "Perfect! {} Money, {} Activity EXP, {} Account XP.{}{}",
                 reward.money,
                 reward.activity_xp,
                 reward.account_xp,
                 receipt.wpm.map_or_else(String::new, |(speed, best)| {
                     format!("\n{speed} words per minute; your best is {best}.")
-                })
+                }),
+                held_note(reward.held)
             )
         }),
         TypingStatus::Failed => "That did not match exactly; the run is over.".to_owned(),
@@ -5509,7 +5589,11 @@ fn render_daily_guessr(receipt: &graphite_services::DailyGuessrReceiptV1) -> Str
             receipt.correct,
             receipt
                 .reward
-                .map_or_else(String::new, |reward| format!("+{} Money", reward.money))
+                .map_or_else(String::new, |reward| format!(
+                    "+{} Money{}",
+                    reward.money,
+                    held_note(reward.held)
+                ))
         )),
     }
     lines.join("\n")
@@ -5534,8 +5618,11 @@ fn render_streak(receipt: &graphite_services::GuessrStreakReceiptV1) -> String {
             "Streak over with {} correct. {}",
             receipt.correct,
             receipt.reward.map_or_else(String::new, |reward| format!(
-                "+{} Money, +{} AEXP, +{} Account XP",
-                reward.money, reward.activity_xp, reward.account_xp
+                "+{} Money, +{} AEXP, +{} Account XP{}",
+                reward.money,
+                reward.activity_xp,
+                reward.account_xp,
+                held_note(reward.held)
             ))
         )),
     }
@@ -5560,8 +5647,11 @@ fn render_guessr(receipt: &graphite_services::GuessrReceiptV1) -> String {
             "Correct: {}. {}",
             receipt.answer.clone().unwrap_or_default(),
             receipt.reward.map_or_else(String::new, |reward| format!(
-                "+{} Money, +{} AEXP, +{} Account XP",
-                reward.money, reward.activity_xp, reward.account_xp
+                "+{} Money, +{} AEXP, +{} Account XP{}",
+                reward.money,
+                reward.activity_xp,
+                reward.account_xp,
+                held_note(reward.held)
             ))
         ),
         GuessrStatus::Wrong => format!(
@@ -5661,8 +5751,11 @@ fn render_hangman(receipt: &graphite_services::HangmanReceiptV1) -> String {
         ),
         HangmanStatus::Solved => receipt.reward.map_or_else(String::new, |reward| {
             format!(
-                "Solved! {} Money, {} Activity EXP, {} Account XP.",
-                reward.money, reward.activity_xp, reward.account_xp
+                "Solved! {} Money, {} Activity EXP, {} Account XP.{}",
+                reward.money,
+                reward.activity_xp,
+                reward.account_xp,
+                held_note(reward.held)
             )
         }),
         HangmanStatus::Failed => format!("Six mistakes; the word was `{secret}`."),
@@ -5680,8 +5773,13 @@ fn render_math_rush(receipt: &graphite_services::MathRushReceiptV1) -> String {
     let mut lines = Vec::new();
     if let Some(done) = &receipt.finished {
         lines.push(format!(
-            "Run over: {} correct, {} wrong. Earned {} Money, {} Activity EXP, {} Account XP.",
-            done.correct, done.mistakes, done.money, done.activity_xp, done.account_xp
+            "Run over: {} correct, {} wrong. Earned {} Money, {} Activity EXP, {} Account XP.{}",
+            done.correct,
+            done.mistakes,
+            done.money,
+            done.activity_xp,
+            done.account_xp,
+            held_note(done.held)
         ));
     }
     match receipt.accepted {
@@ -6737,6 +6835,13 @@ async fn bomb_party_sweeper(
                 Ok(0) => {}
                 Ok(found) => info!(found, "detector findings recorded"),
                 Err(error) => warn!(%error, "detector run failed"),
+            }
+        }
+        if ticks % 15 == 8 {
+            match graphite_services::held_rewards_resolve_v1(app.store.pool()).await {
+                Ok(0) => {}
+                Ok(settled) => info!(settled, "held Minigame rewards settled"),
+                Err(error) => warn!(%error, "held reward settlement failed"),
             }
         }
         if ticks % 15 == 3
@@ -9132,6 +9237,11 @@ impl Handler {
             Ok(WordChainOutcome::Rejected(WordChainRejection::Repeated)) => '🔁',
             Ok(WordChainOutcome::Rejected(WordChainRejection::SameActor)) => '🚫',
             Ok(WordChainOutcome::Accepted(accepted)) => {
+                if accepted.reward.is_some_and(|reward| reward.held) {
+                    let text = held_note(true).trim_start().to_owned();
+                    self.reply(&ctx.http, message, CommandId::Minigame, Reply::public(text))
+                        .await;
+                }
                 if let Some(next) = accepted.finished_next {
                     let text = format!("Chain finished! New word: **{next}**");
                     self.reply(&ctx.http, message, CommandId::Minigame, Reply::public(text))
@@ -9213,8 +9323,11 @@ impl Handler {
                 reward,
             }) => {
                 let text = format!(
-                    "Correct: **{answer}** ({difficulty}). +{} Money, +{} AEXP, +{} Account XP",
-                    reward.money, reward.activity_xp, reward.account_xp
+                    "Correct: **{answer}** ({difficulty}). +{} Money, +{} AEXP, +{} Account XP{}",
+                    reward.money,
+                    reward.activity_xp,
+                    reward.account_xp,
+                    held_note(reward.held)
                 );
                 self.reply(&ctx.http, message, CommandId::Minigame, Reply::public(text))
                     .await;
@@ -9400,7 +9513,10 @@ impl Handler {
     /// so it never races it, keeps chatter from reaching the database more than once a minute.
     async fn chat_xp_message(&self, ctx: &Context, message: &Message) {
         let author = message.author.id.get();
-        if message.guild_id.is_none() || message.webhook_id.is_some() {
+        let Some(guild) = message.guild_id else {
+            return;
+        };
+        if message.webhook_id.is_some() {
             return;
         }
         let Some(text) = graphite_services::eligible_chat_text(&message.content) else {
@@ -9416,6 +9532,7 @@ impl Handler {
         match graphite_services::commit_chat_xp_v1(
             self.app.store.pool(),
             author,
+            guild.get(),
             message.channel_id.get(),
             message.id.get(),
             &text,

@@ -46,6 +46,8 @@ pub enum GuildSettingsError {
         "a prefix has 1 to {PREFIX_MAX_CHARS} characters, no spaces, and does not start with `/`, `<` or `@`"
     )]
     InvalidPrefix,
+    #[error("the partner chat XP modifier is 50 to 150 percent")]
+    InvalidModifier,
     #[error("Discord snowflake is outside the signed database range")]
     SnowflakeOutOfRange,
     #[error("database error: {0}")]
@@ -181,6 +183,59 @@ pub async fn change_guild_settings_v1(
         }
     }
     guild_settings_v1(pool, guild_id).await
+}
+
+/// Sets a partner server's chat XP modifier and records who changed it; returns the old and new
+/// values in basis points. The caller checks that the actor is an operator.
+pub async fn set_partner_xp_modifier_v1(
+    pool: &PgPool,
+    operator: u64,
+    guild_id: u64,
+    percent: u32,
+) -> Result<(i32, i32), GuildSettingsError> {
+    let new = i32::try_from(percent)
+        .ok()
+        .and_then(|percent| percent.checked_mul(100))
+        .filter(|bps| crate::CHAT_XP_MODIFIER_BPS.contains(bps))
+        .ok_or(GuildSettingsError::InvalidModifier)?;
+    let guild = snowflake(guild_id)?;
+    let actor = snowflake(operator)?;
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO guild_settings (guild_id, changed_by) VALUES ($1, $2) \
+         ON CONFLICT (guild_id) DO NOTHING",
+    )
+    .bind(guild)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await?;
+    let old: i32 = sqlx::query_scalar(
+        "SELECT xp_modifier_bps FROM guild_settings WHERE guild_id = $1 FOR UPDATE",
+    )
+    .bind(guild)
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE guild_settings SET xp_modifier_bps = $2, changed_by = $3, updated_at = now() \
+          WHERE guild_id = $1",
+    )
+    .bind(guild)
+    .bind(new)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO partner_xp_changes (guild_id, old_bps, new_bps, changed_by) \
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(guild)
+    .bind(old)
+    .bind(new)
+    .bind(actor)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok((old, new))
 }
 
 /// Remembers that this person plays in this server. Does nothing without an account.

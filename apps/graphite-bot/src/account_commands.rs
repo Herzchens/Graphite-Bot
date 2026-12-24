@@ -720,6 +720,14 @@ pub(crate) fn render_notification(row: &Notification) -> String {
             }
             line
         }
+        "REWARD_RELEASED" => format!(
+            "A held Minigame reward was paid to you ({} Money).",
+            row.amount
+        ),
+        "REWARD_VOIDED" => format!(
+            "A held Minigame reward was cancelled after a review ({} Money).",
+            row.amount
+        ),
         "JOB_READY_REPAIR" => "A repair is finished. Collect it with `/repair`.".to_owned(),
         "JOB_READY_SMELT" => "Smelting is finished. Collect it with `/smelt`.".to_owned(),
         kind if kind.starts_with("JOB_READY_") => {

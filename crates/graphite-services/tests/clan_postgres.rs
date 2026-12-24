@@ -107,6 +107,7 @@ async fn creation_costs_are_atomic_and_membership_follows_roles_and_cooldowns() 
             store.pool(),
             other,
             1,
+            1,
             Uuid::now_v7().as_u64_pair().0 >> 1,
             &message,
         )

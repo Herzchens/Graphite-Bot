@@ -15,6 +15,8 @@ pub enum ModifierFamily {
     ActivityExp,
     MoneyReward,
     BankInterest,
+    /// Smelting, Forge and Repair job speed. PROPOSED cap: the shared action-speed cap.
+    ProcessingSpeed,
 }
 
 /// Maximum total bonus in basis points for a family.
@@ -24,7 +26,7 @@ pub enum ModifierFamily {
 #[must_use]
 pub const fn modifier_family_cap_bp(family: ModifierFamily) -> i64 {
     match family {
-        ModifierFamily::ActionSpeed => 3_333,
+        ModifierFamily::ActionSpeed | ModifierFamily::ProcessingSpeed => 3_333,
         ModifierFamily::AccountXp => 10_000,
         ModifierFamily::ActivityExp => 7_500,
         ModifierFamily::MoneyReward | ModifierFamily::BankInterest => 5_000,

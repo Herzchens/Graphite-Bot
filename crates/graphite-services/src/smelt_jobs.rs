@@ -1,4 +1,4 @@
-//! Live ordinary Smelting (Spec §40): 20 seconds per input, whole-item fuel, one input and one fuel
+//! Live ordinary Smelting (Spec §40): 20 seconds per input (less under a job-speed event), whole-item fuel, one input and one fuel
 //! kind per job, unlimited parallel jobs.
 //!
 //! Starting reserves the raw input and the fuel that can actually be burned. Claiming settles one job:
@@ -68,6 +68,10 @@ pub enum SmeltError {
     Output(#[from] StackDeliveryMutationError),
     #[error(transparent)]
     ActivityXp(#[from] ActivityXpError),
+    #[error(transparent)]
+    Events(#[from] crate::events::EventError),
+    #[error(transparent)]
+    Modifier(#[from] crate::modifier_registry::ModifierError),
     #[error("serialization failed: {0}")]
     Serde(#[from] serde_json::Error),
     #[error("database error: {0}")]
@@ -251,10 +255,17 @@ async fn start(
     .bind(SERVICE_KIND)
     .execute(&mut **tx)
     .await?;
+    // Modifiers in force now stay with this job.
+    let unit_millis =
+        crate::events::job_duration(tx, ORDINARY_SMELT_SECONDS_PER_UNIT * 1_000).await?;
+    let aexp_bonus = crate::events::activity_xp_gain_bonus(tx, receipt.player_id)
+        .await?
+        .applied_bp;
     let ready: i64 = sqlx::query_scalar(
-        "INSERT INTO smelt_jobs (job_id, input_key, output_key, fuel_kind, fuel_items, units) \
-         VALUES ($1, $2, $3, $4, $5, $6) \
-         RETURNING EXTRACT(EPOCH FROM started_at)::BIGINT + $7",
+        "INSERT INTO smelt_jobs (job_id, input_key, output_key, fuel_kind, fuel_items, units, \
+                unit_millis, aexp_bonus_bp) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+         RETURNING CEIL(EXTRACT(EPOCH FROM started_at) + units * unit_millis / 1000.0)::BIGINT",
     )
     .bind(job_id)
     .bind(input_key)
@@ -262,7 +273,8 @@ async fn start(
     .bind(fuel_name)
     .bind(preview.fuel_items_to_reserve)
     .bind(preview.processable_units)
-    .bind(preview.processable_units * ORDINARY_SMELT_SECONDS_PER_UNIT)
+    .bind(unit_millis)
+    .bind(i32::try_from(aexp_bonus).unwrap_or_default())
     .fetch_one(&mut **tx)
     .await?;
     receipt.output_key = output_key;
@@ -283,15 +295,17 @@ async fn settle(
         .await?;
     let job = sqlx::query(
         "SELECT j.id, s.input_key, s.output_key, s.fuel_kind, s.fuel_items, s.units, \
-                FLOOR(EXTRACT(EPOCH FROM (now() - s.started_at)) / $3)::BIGINT AS elapsed_units \
+                s.aexp_bonus_bp, \
+                FLOOR(EXTRACT(EPOCH FROM (now() - s.started_at)) * 1000 / s.unit_millis)::BIGINT \
+                    AS elapsed_units \
            FROM service_jobs j JOIN smelt_jobs s ON s.job_id = j.id \
           WHERE j.player_id = $1 AND j.service_kind = $2 AND j.state = 'RUNNING' \
-            AND (s.started_at + make_interval(secs => s.units * $3) <= now()) = $4 \
+            AND (s.started_at + make_interval(secs => s.units * s.unit_millis / 1000.0) <= now()) \
+                = $3 \
           ORDER BY s.started_at, j.id LIMIT 1 FOR UPDATE OF j",
     )
     .bind(receipt.player_id)
     .bind(SERVICE_KIND)
-    .bind(ORDINARY_SMELT_SECONDS_PER_UNIT as f64)
     .bind(finished)
     .fetch_optional(&mut **tx)
     .await?
@@ -316,7 +330,10 @@ async fn settle(
     receipt.units = completed;
     receipt.returned_raw = stopped.remaining_accepted_units;
     receipt.returned_fuel = stopped.returnable_whole_fuel_items;
-    receipt.activity_xp = smelting_aexp_progress(0, completed, false)?.newly_awarded_activity_xp;
+    receipt.activity_xp = crate::apply_modifier_bonus(
+        smelting_aexp_progress(0, completed, false)?.newly_awarded_activity_xp,
+        i64::from(job.try_get::<i32, _>("aexp_bonus_bp")?),
+    )?;
     receipt.output_key = output_key.clone();
 
     if receipt.activity_xp > 0 {

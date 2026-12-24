@@ -63,6 +63,8 @@
 <@{}>, you are the next author: `/minigame input:truths submit <statement> | <statement> | <statement> | <number of the lie>` (90 s).	<@{}>, đến lượt bạn viết: `/minigame input:truths submit <statement> | <statement> | <statement> | <number of the lie>` (90 s).
 <@{}>: {} Money{}{}{}	<@{}>: {} Money{}{}{}
 A Totem saved you in the mine ({}) and you left at once: {} Totem(s) used, the trip's loot is lost and your armor has 1 Integrity left. Operating cost {} Money. Next mine in {}s.	Một Totem đã cứu bạn trong hầm mỏ ({}) và bạn rời đi ngay: đã dùng {} Totem, chiến lợi phẩm của chuyến đi đã mất và giáp của bạn còn 1 Integrity. Chi phí vận hành {} Money. Lượt đào tiếp theo sau {}s.
+A held Minigame reward was cancelled after a review ({} Money).	Một phần thưởng Minigame bị giữ đã bị hủy sau khi xem xét ({} Money).
+A held Minigame reward was paid to you ({} Money).	Một phần thưởng Minigame bị giữ đã được trả cho bạn ({} Money).
 A repair is finished. Collect it with `/repair`.	Đã sửa xong. Nhận bằng `/repair`.
 A server weekly quest is finished. Claim it there with `g quest server claim`.	Một quest tuần của máy chủ đã hoàn thành. Vào đó nhận thưởng bằng `g quest server claim`.
 A text prefix besides g and graphite, or none	Tiền tố chữ ngoài g và graphite, hoặc none
@@ -161,6 +163,7 @@ Category: {} | Rarity: {}	Loại: {} | Độ hiếm: {}
 Chain finished! New word: **{}**	Đã hoàn thành chuỗi! Từ mới: **{}**
 Changing chat XP needs the Manage Channels permission.	Đổi chat XP cần quyền Manage Channels.
 Changing server settings needs the Manage Server permission.	Đổi cài đặt server cần quyền Manage Server.
+Chat XP in server {} is now {}% (was {}%).	XP chat ở server {} giờ là {}% (trước đó là {}%).
 Chat XP is set up inside a server channel.	Chat XP được thiết lập trong một kênh của server.
 Claim completed	Nhận phần đã xong
 Claimed {} quest(s): {} Money, {} Activity EXP, {} Account XP.{}{} Wallet: {}.	Đã nhận thưởng {} nhiệm vụ: {} Money, {} Activity EXP, {} Account XP.{}{} Wallet: {}.
@@ -444,6 +447,8 @@ Operating cost {} Money.	Chi phí vận hành {} Money.
 Out of guesses. The word was `{}`.	Hết lượt đoán. Từ đó là `{}`.
 Out of tries; the word was `{}`.	Hết lượt thử; từ đó là `{}`.
 Partner (open)	Đối tác (khi mở)
+Partner settings are unavailable right now.	Hiện không dùng được cài đặt đối tác.
+Partner: {}.	Đối tác: {}.
 Pay what your Wallet lacks from your Bank, with the withdrawal fee	Trả phần Wallet còn thiếu bằng tiền Bank, có tính phí rút
 Perfect! {} Money, {} Activity EXP, {} Account XP.	Hoàn hảo! {} Money, {} Activity EXP, {} Account XP.
 Phoenix saved you and is used up.	Phoenix đã cứu bạn và đã dùng hết.
@@ -658,6 +663,7 @@ This cast was already committed earlier; its details are in your catch history.	
 This channel	Kênh này
 This channel is used for WordChain, so Ambient Trivia cannot run here.	Kênh này đang dùng cho WordChain, nên không thể chạy Ambient Trivia ở đây.
 This profile is private.	Hồ sơ này ở chế độ riêng tư.
+This reward is held while your account is under review.	Phần thưởng này đang được giữ lại trong lúc tài khoản của bạn được xem xét.
 This server	Server này
 This server plays Minigames in {}.	Server này chơi Minigame ở {}.
 This week's world goal has not opened yet.	Mục tiêu thế giới tuần này chưa mở.
@@ -785,6 +791,7 @@ Usage: `g mg relay create [en|vi] [sprint|standard|endurance]`.	Cách dùng: `g 
 Usage: `g mg troom create [coop|room|team] [en|vi] [easy|normal|hard|expert]`.	Cách dùng: `g mg troom create [coop|room|team] [en|vi] [easy|normal|hard|expert]`.
 Usage: `g mg truths create [author seconds 30-180] [vote seconds 15-90]`.	Cách dùng: `g mg truths create [author seconds 30-180] [vote seconds 15-90]`.
 Usage: `g mg wroom create [coop|race]`.	Cách dùng: `g mg wroom create [coop|race]`.
+Usage: `g op partner <guild id> <percent>` (chat XP, 50 to 150; 100 is normal).	Cách dùng: `g op partner <guild id> <percent>` (XP chat, từ 50 đến 150; 100 là bình thường).
 Usage: `g op werewolf [report number]`.	Cách dùng: `g op werewolf [report number]`.
 Usage: `g quest`, `g quest claim`, `g quest reroll <daily|weekly> <1-3>`, `g quest coop`, `g quest coop <create|public|queue> <1-3>`, `g quest coop join <code>`, `g quest coop <start|leave|claim>`, `g quest server [claim]` or `g quest world`.	Cách dùng: `g quest`, `g quest claim`, `g quest reroll <daily|weekly> <1-3>`, `g quest coop`, `g quest coop <create|public|queue> <1-3>`, `g quest coop join <code>`, `g quest coop <start|leave|claim>`, `g quest server [claim]` hoặc `g quest world`.
 Usage: `g repair <item id> [confirm <cost>]`, `g repair claim` or `g repair cancel <item id>`.	Cách dùng: `g repair <item id> [confirm <cost>]`, `g repair claim` hoặc `g repair cancel <item id>`.
@@ -908,7 +915,7 @@ Your {} sold on the Market for {} Money before fees.	{} của bạn đã bán tr
 `/upgrade`, `/enchant`, `/combine`, `/slot`, `/soulbind`: improve gear	`/upgrade`, `/enchant`, `/combine`, `/slot`, `/soulbind`: cải thiện trang bị
 `<item id>` for a quote, then `<item id> <money>`	`<item id>` để xem báo giá, rồi `<item id> <money>`
 `<item id>` for a quote, then `<item id> <target> <money>`	`<item id>` để xem báo giá, rồi `<item id> <target> <money>`
-`g op case open <user> <automation|chat|economy|exploit|account> <reason>`, `case escalate <n> [signals=N] [objective] [association]`, `case verdict <n> guilty|not_guilty`, `case release <n>`, `case duration <n> 15m|1h|24h|1d|7d|30d|permanent`, `case show <user>`, plus `report`, `werewolf [report number]`, `event`, `appeal`, `compensation`.	`g op case open <user> <automation|chat|economy|exploit|account> <reason>`, `case escalate <n> [signals=N] [objective] [association]`, `case verdict <n> guilty|not_guilty`, `case release <n>`, `case duration <n> 15m|1h|24h|1d|7d|30d|permanent`, `case show <user>`, cùng với `report`, `werewolf [report number]`, `event`, `appeal`, `compensation`.
+`g op case open <user> <automation|chat|economy|exploit|account> <reason>`, `case escalate <n> [signals=N] [objective] [association]`, `case verdict <n> guilty|not_guilty`, `case release <n>`, `case duration <n> 15m|1h|24h|1d|7d|30d|permanent`, `case show <user>`, plus `report`, `werewolf [report number]`, `event`, `appeal`, `compensation`, `partner`.	`g op case open <user> <automation|chat|economy|exploit|account> <reason>`, `case escalate <n> [signals=N] [objective] [association]`, `case verdict <n> guilty|not_guilty`, `case release <n>`, `case duration <n> 15m|1h|24h|1d|7d|30d|permanent`, `case show <user>`, cùng với `report`, `werewolf [report number]`, `event`, `appeal`, `compensation`, `partner`.
 `g op detector list`, `detector stage <code> draft|shadow|measure|limited_enforcement|active` (one step forward, or back), `detector findings <user>`.	`g op detector list`, `detector stage <code> draft|shadow|measure|limited_enforcement|active` (tiến một bước, hoặc lùi lại), `detector findings <user>`.
 `g op report list`, `report show <n>`, `report close <n> actioned|dismissed`, `report hold <n>`, `report unhold <n>`. Closing never sanctions anyone; open an enforcement case for that.	`g op report list`, `report show <n>`, `report close <n> actioned|dismissed`, `report hold <n>`, `report unhold <n>`. Đóng báo cáo không bao giờ xử phạt ai; hãy mở hồ sơ xử lý để làm việc đó.
 `{}` failed; the inputs are gone.	Chế tạo `{}` thất bại; nguyên liệu đã mất.
@@ -1303,6 +1310,7 @@ the owner banned you from this room	chủ phòng đã cấm bạn vào phòng n�
 the owner locked this room; ask for an invitation	chủ phòng đã khóa phòng này; hãy xin một lời mời
 the owner must transfer ownership or disband before leaving	chủ clan phải chuyển quyền hoặc giải tán trước khi rời đi
 the owning operation already has a different monetary ledger mutation	thao tác chủ quản đã có một thay đổi sổ cái tiền khác
+the partner chat XP modifier is 50 to 150 percent	hệ số XP chat của đối tác nằm trong khoảng 50 đến 150 phần trăm
 the price is {} AEXP; confirm that exact amount	giá là {} AEXP; hãy xác nhận đúng số đó
 the quantity must be between 1 and what you own ({})	số lượng phải từ 1 đến số bạn đang có ({})
 the recipient is not registered	người nhận chưa đăng ký
