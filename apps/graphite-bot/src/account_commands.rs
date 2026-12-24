@@ -1,16 +1,16 @@
 //! What a player sees about themselves, other players and their server: profile and its privacy,
 //! single statistics, notifications, active events, cases and server settings.
 
-use graphite_core::GameCommand;
+use graphite_core::{GameCommand, IdentityFingerprint};
 use graphite_services::{
-    GuildSettings, GuildSettingsChange, GuildSettingsError, Notification, NotificationError,
-    NotificationMode, PROFILE_FIELDS, PlayerSettingsError, PrivacyChange,
+    CoopAction, CoopError, GuildSettings, GuildSettingsChange, GuildSettingsError, Notification,
+    NotificationError, NotificationMode, PROFILE_FIELDS, PlayerSettingsError, PrivacyChange,
 };
 use tracing::error;
 
 use crate::{
-    App, CommandPayload, NO_ACCOUNT, Reply, internal_error, parse_user_id, render_achievements,
-    render_case, render_stats,
+    App, CommandPayload, NO_ACCOUNT, Reply, internal_error, parse_user_id, quest_objective,
+    render_achievements, render_case, render_stats,
 };
 
 const NOTIFICATIONS_USAGE: &str = "Usage: `/notifications` or `/notifications category:<name> delivery:<off|inbox|dm|channel|both>`.";
@@ -249,6 +249,132 @@ impl App {
                     .join("\n\n"),
             ),
             Err(error) => internal_error("read your cases", error),
+        }
+    }
+
+    /// `/settings delete_account`: nothing happens until the exact confirmation.
+    pub(crate) async fn delete_account_reply(&self, user: u64, key: &str, words: &[&str]) -> Reply {
+        use graphite_services::AccountDeletionError;
+        if *words != ["confirm"] {
+            return Reply::private(
+                "Deleting your account destroys all your Money, items, levels, machines and quests at once, and nobody can restore them. Running jobs and Market listings are cancelled without a refund, and a Clan with no other members is disbanded. Records we must keep lose your Discord ID. You can register again after 14 days.\nTo go ahead: `/settings delete_account:Delete everything now, permanently` or `g settings delete confirm`.",
+            );
+        }
+        let tx = match self.store.pool().begin().await {
+            Ok(tx) => tx,
+            Err(error) => return internal_error("delete your account", error),
+        };
+        let fingerprint =
+            IdentityFingerprint::for_discord_user(self.identity_hmac_key.as_slice(), user);
+        match graphite_services::commit_account_deletion_v1(tx, user, key, fingerprint.as_bytes())
+            .await
+        {
+            Ok(receipt) => Reply::private(format!(
+                "Your account is deleted. You can register again <t:{}:R>.",
+                receipt.register_again_at_unix
+            )),
+            Err(AccountDeletionError::Database(error)) => {
+                internal_error("delete your account", error)
+            }
+            Err(error) => Reply::private(format!("Account not deleted: {error}.")),
+        }
+    }
+
+    /// `/quest` co-op actions.
+    pub(crate) async fn coop_reply(
+        &self,
+        user: u64,
+        key: String,
+        action: Option<CoopAction>,
+    ) -> Reply {
+        let tx = match self.store.pool().begin().await {
+            Ok(tx) => tx,
+            Err(error) => return internal_error("open co-op contracts", error),
+        };
+        let result = match &action {
+            None => graphite_services::load_coop_v1(tx, user)
+                .await
+                .map(|view| render_coop(&view)),
+            Some(action) => graphite_services::commit_coop_request_v1(tx, user, &key, action)
+                .await
+                .map(|receipt| match action {
+                    CoopAction::Claim => coop_paid("Contract", &receipt),
+                    CoopAction::Leave => "You left the party.".to_owned(),
+                    CoopAction::Start => format!(
+                        "Contract started with {} people. You have 24 hours; see `/quest action:Co-op: show contracts`.",
+                        receipt.members
+                    ),
+                    _ => format!(
+                        "You are in party `{}` ({}/4). Others join with `g quest coop join {}`. Its creator starts it.",
+                        receipt.code, receipt.members, receipt.code
+                    ),
+                }),
+        };
+        coop_result(result)
+    }
+
+    pub(crate) async fn guild_quest_reply(
+        &self,
+        user: u64,
+        key: String,
+        guild: Option<u64>,
+        claim: bool,
+    ) -> Reply {
+        use graphite_services::{
+            GUILD_QUEST_GOAL, GUILD_QUEST_MIN_ACTIONS, GUILD_QUEST_MIN_MEMBERS,
+        };
+        let Some(guild) = guild else {
+            return Reply::private("Use this in a server.");
+        };
+        let pool = self.store.pool();
+        if claim {
+            let tx = match pool.begin().await {
+                Ok(tx) => tx,
+                Err(error) => return internal_error("claim the server quest", error),
+            };
+            return coop_result(
+                graphite_services::commit_guild_quest_claim_v1(tx, guild, user, &key)
+                    .await
+                    .map(|receipt| coop_paid("Server quest", &receipt)),
+            );
+        }
+        coop_result(
+            graphite_services::load_guild_quest_v1(pool, guild, user)
+                .await
+                .map(|quest| {
+                    format!(
+                        "**Server weekly quest**: {}/{GUILD_QUEST_GOAL} `/mine` and `/fish` actions by {} people (at least {GUILD_QUEST_MIN_MEMBERS}), {} of them yours (at least {GUILD_QUEST_MIN_ACTIONS} for the reward). Ends <t:{}:R>.{}",
+                        quest.progress,
+                        quest.members,
+                        quest.yours,
+                        quest.ends_at_unix,
+                        if quest.claimed {
+                            " You already claimed a server quest this week."
+                        } else if quest.finished() {
+                            " Finished: claim it with `g quest server claim`."
+                        } else {
+                            ""
+                        }
+                    )
+                }),
+        )
+    }
+
+    pub(crate) async fn world_objective_reply(&self) -> Reply {
+        match graphite_services::load_global_objective_v1(self.store.pool()).await {
+            Ok(None) => Reply::private("This week's world goal has not opened yet."),
+            Ok(Some(goal)) => Reply::private(format!(
+                "**World weekly goal**: {}/{} manual actions by everyone. Ends <t:{}:R>.\n{}",
+                goal.progress,
+                goal.target,
+                goal.ends_at_unix,
+                if goal.completed {
+                    "Reached: everyone gets 10% more Activity EXP for 24 hours; see `/events`."
+                } else {
+                    "Reaching it gives everyone 10% more Activity EXP for 24 hours."
+                }
+            )),
+            Err(error) => internal_error("read the world goal", error),
         }
     }
 
@@ -529,6 +655,82 @@ pub(crate) fn game_input(game: GameCommand, args: &str) -> String {
         (GameCommand::Werewolf, _) => format!("werewolf {args}"),
     };
     text.trim().to_owned()
+}
+
+fn coop_result(result: Result<String, CoopError>) -> Reply {
+    match result {
+        Ok(text) => Reply::private(text),
+        Err(CoopError::Database(error)) => internal_error("open co-op contracts", error),
+        Err(error) => Reply::private(format!("Quest: {error}.")),
+    }
+}
+
+fn coop_paid(what: &str, receipt: &graphite_services::CoopReceiptV1) -> String {
+    format!(
+        "{what} claimed: {} Money, {} Activity EXP, {} Account XP.",
+        receipt.money, receipt.activity_xp, receipt.account_xp
+    )
+}
+
+fn render_coop(view: &graphite_services::CoopView) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::from(
+        "**Co-op contracts** (2-4 people, new ones at 00:00 Asia/Bangkok). Numbers are for two people and grow with the party.",
+    );
+    for (index, offer) in view.offers.iter().enumerate() {
+        write!(
+            text,
+            "\n{}. [{}] {} — {} units — {} Money, {} AEXP, {} XP shared",
+            index + 1,
+            offer.difficulty,
+            quest_objective(offer.template),
+            offer.goal,
+            offer.reward.money,
+            offer.reward.aexp,
+            offer.reward.account_xp
+        )
+        .expect("writing to a String cannot fail");
+    }
+    text.push_str("\nThree blocks are 1 unit, a monster is 5, an expedition or a cast is 1.");
+    if let Some(party) = &view.party {
+        write!(
+            text,
+            "\n**Your party** `{}` ({}): [{}] {}",
+            party.code,
+            if party.public {
+                "public"
+            } else {
+                "invite only"
+            },
+            party.difficulty,
+            quest_objective(&party.template)
+        )
+        .expect("writing to a String cannot fail");
+        if let (Some(goal), Some(ends)) = (party.goal, party.ends_at_unix) {
+            let done: i64 = party.members.iter().map(|member| member.units).sum();
+            write!(text, " — {done}/{goal}, ends <t:{ends}:R>")
+        } else {
+            write!(text, " — waiting for its creator to start")
+        }
+        .expect("writing to a String cannot fail");
+        for member in &party.members {
+            write!(
+                text,
+                "\n- <@{}>: {} units",
+                member.discord_user_id, member.units
+            )
+            .expect("writing to a String cannot fail");
+        }
+    }
+    if view.claimable > 0 {
+        write!(
+            text,
+            "\n{} finished contract(s) to claim ({}/2 claimed today).",
+            view.claimable, view.claimed_today
+        )
+        .expect("writing to a String cannot fail");
+    }
+    text
 }
 
 #[cfg(test)]

@@ -4,13 +4,15 @@
 //! is derived from committed manual operations (never from Automation, Pay, Trade or Market), so it
 //! needs no hook in the activity settlements. Claiming pays every completed quest in one
 //! request-keyed operation with one ledger leg. Difficulty weights, objective goals and the template
-//! pool are PROPOSED (`docs/PLAN_DEVIATIONS.md`). Rare crate/item pools are not versioned yet, so a
-//! Rare quest pays only its base Money, Activity EXP and Account XP.
+//! pool are PROPOSED (`docs/PLAN_DEVIATIONS.md`), as is the sealed container a Rare quest adds.
 
 use blake3::Hasher;
 use graphite_core::OperationId;
 use graphite_economy::{
     WalletSpendError, WalletSpendRequest, apply_wallet_spend, lock_new_wallet_spend_context,
+};
+use graphite_items::{
+    StackDeliveryMutationError, StackDeliveryMutationRequest, apply_stack_delivery_mutation,
 };
 use graphite_progression::{
     AccountXpSettlementError, AccountXpSettlementRequest, ActivityXpError, ActivityXpMutationKind,
@@ -24,11 +26,12 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::request_operation::{
-    RequestOperationError, RequestResolution, finalize_request_operation, lock_request_operation,
+    RequestOperationError, RequestResolution, child_operation, close_child_operation,
+    finalize_request_operation, lock_request_operation,
 };
 use crate::{
-    DAILY_QUEST_SLOTS, QuestBoard, QuestDifficulty, QuestRerollCost, WEEKLY_QUEST_SLOTS,
-    quest_base_reward, quest_reroll_cost,
+    DAILY_QUEST_SLOTS, QuestBoard, QuestDifficulty, QuestRerollCost, QuestReward,
+    WEEKLY_QUEST_SLOTS, quest_base_reward, quest_reroll_cost,
 };
 
 pub const QUEST_CLAIM_OPERATION_KIND: &str = "QUEST_CLAIM";
@@ -73,6 +76,8 @@ pub enum QuestBoardError {
     Serde(#[from] serde_json::Error),
     #[error(transparent)]
     Event(#[from] crate::EventError),
+    #[error(transparent)]
+    Delivery(#[from] StackDeliveryMutationError),
     #[error("database error: {0}")]
     Database(Box<sqlx::Error>),
 }
@@ -110,6 +115,9 @@ pub struct QuestClaimReceiptV1 {
     pub account_xp: i64,
     pub level_money_reward: i64,
     pub wallet_after: i64,
+    /// Sealed containers from Rare quests, as `(item, quantity)`.
+    #[serde(default)]
+    pub containers: Vec<(String, i64)>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -137,7 +145,7 @@ const fn board_slots(board: QuestBoard) -> u8 {
     }
 }
 
-const fn difficulty_code(difficulty: QuestDifficulty) -> &'static str {
+pub(crate) const fn difficulty_code(difficulty: QuestDifficulty) -> &'static str {
     match difficulty {
         QuestDifficulty::Easy => "EASY",
         QuestDifficulty::Normal => "NORMAL",
@@ -147,7 +155,7 @@ const fn difficulty_code(difficulty: QuestDifficulty) -> &'static str {
 }
 
 /// PROPOSED weights: Easy 40%, Normal 35%, Hard 20%, Rare 5%.
-const fn difficulty_for(roll: u8) -> QuestDifficulty {
+pub(crate) const fn difficulty_for(roll: u8) -> QuestDifficulty {
     match roll % 100 {
         0..=39 => QuestDifficulty::Easy,
         40..=74 => QuestDifficulty::Normal,
@@ -340,6 +348,7 @@ pub async fn commit_quest_claim_request_v1(
         .fetch_all(&mut *tx)
         .await?;
     let mut ids = Vec::new();
+    let mut containers = Vec::<(String, i64)>::new();
     let (mut money, mut activity_xp, mut account_xp) = (0_i64, 0_i64, 0_i64);
     for row in &rows {
         let quest = view(row)?;
@@ -347,6 +356,13 @@ pub async fn commit_quest_claim_request_v1(
             continue;
         }
         ids.push(row.try_get::<Uuid, _>("id")?);
+        if quest.difficulty == "RARE" {
+            let key = rare_container(&quest.board);
+            match containers.iter_mut().find(|(owned, _)| owned == key) {
+                Some((_, quantity)) => *quantity += 1,
+                None => containers.push((key.to_owned(), 1)),
+            }
+        }
         money = money
             .checked_add(quest.reward_money)
             .ok_or(QuestBoardError::Overflow)?;
@@ -360,75 +376,47 @@ pub async fn commit_quest_claim_request_v1(
     if ids.is_empty() {
         return Err(QuestBoardError::NothingToClaim);
     }
-    let bonus = crate::events::activity_xp_gain_bonus(&mut tx, player_id).await?;
-    let activity_xp = crate::apply_modifier_bonus(activity_xp, bonus.applied_bp)
-        .map_err(|_| QuestBoardError::Overflow)?;
     let provenance = json!({"quest_ids": ids});
-    let level_money_reward = if account_xp > 0 {
-        apply_account_xp_settlement_with_deferred_ledger(
+    let QuestPayout {
+        activity_xp,
+        level_money_reward,
+        wallet_after,
+    } = pay_quest_reward(
+        &mut tx,
+        operation_id,
+        player_id,
+        context.wallet,
+        QuestReward {
+            money,
+            aexp: activity_xp,
+            account_xp,
+        },
+        &provenance,
+    )
+    .await?;
+    for (key, quantity) in &containers {
+        let child = child_operation(
             &mut tx,
-            &AccountXpSettlementRequest {
-                operation_id,
+            player_id,
+            "QUEST_CONTAINER",
+            &format!("quest:{operation_id}:{key}"),
+        )
+        .await?;
+        apply_stack_delivery_mutation(
+            &mut tx,
+            &StackDeliveryMutationRequest {
+                operation_id: child,
                 player_id,
-                amount: account_xp,
+                mutation_key: "quest:container".to_owned(),
+                definition_key: key.clone(),
+                definition_version: 1,
+                quantity: *quantity,
                 source: "QUEST".to_owned(),
                 provenance: provenance.clone(),
             },
         )
-        .await?
-        .level_money_reward
-    } else {
-        0
-    };
-    if activity_xp > 0 {
-        apply_activity_xp_mutation(
-            &mut tx,
-            &ActivityXpMutationRequest {
-                operation_id,
-                player_id,
-                mutation_key: "quest:aexp".to_owned(),
-                kind: ActivityXpMutationKind::Grant,
-                amount: activity_xp,
-                source: "QUEST".to_owned(),
-                provenance: provenance.clone(),
-            },
-        )
         .await?;
-    }
-    let net = money
-        .checked_add(level_money_reward)
-        .ok_or(QuestBoardError::Overflow)?;
-    let wallet_after = context
-        .wallet
-        .checked_add(net)
-        .ok_or(QuestBoardError::Overflow)?;
-    if net > 0 {
-        sqlx::query(
-            "UPDATE player_balances SET wallet = $1, updated_at = now() WHERE player_id = $2",
-        )
-        .bind(wallet_after)
-        .bind(player_id)
-        .execute(&mut *tx)
-        .await?;
-        let ledger_id = OperationId::new().as_uuid();
-        sqlx::query(
-            "INSERT INTO ledger_transactions (id, operation_id, kind, provenance) VALUES ($1, $2, 'QUEST_REWARD', $3)",
-        )
-        .bind(ledger_id)
-        .bind(operation_id)
-        .bind(json!({"quest_money": money, "level_reward": level_money_reward, "quest_ids": ids}))
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query(
-            "INSERT INTO ledger_postings (transaction_id, sequence, player_id, account_kind, amount) \
-             VALUES ($1, 0, $2, 'WALLET', $3), ($1, 1, NULL, 'SYSTEM', $4)",
-        )
-        .bind(ledger_id)
-        .bind(player_id)
-        .bind(net)
-        .bind(-net)
-        .execute(&mut *tx)
-        .await?;
+        close_child_operation(&mut tx, child, player_id, "quest.container").await?;
     }
     sqlx::query(
         "UPDATE player_quests SET state = 'CLAIMED', claimed_operation_id = $1 WHERE id = ANY($2)",
@@ -446,6 +434,7 @@ pub async fn commit_quest_claim_request_v1(
         account_xp,
         level_money_reward,
         wallet_after,
+        containers,
     };
     finalize_request_operation(
         &mut tx,
@@ -457,6 +446,127 @@ pub async fn commit_quest_claim_request_v1(
     .await?;
     tx.commit().await?;
     Ok(receipt)
+}
+
+pub(crate) struct QuestPayout {
+    /// After the player's Activity EXP bonuses.
+    pub activity_xp: i64,
+    pub level_money_reward: i64,
+    pub wallet_after: i64,
+}
+
+/// Pays one quest-like reward with one ledger leg. The caller holds the Account XP settlement
+/// context, whose Wallet is `wallet`.
+pub(crate) async fn pay_quest_reward(
+    tx: &mut Transaction<'_, Postgres>,
+    operation_id: Uuid,
+    player_id: Uuid,
+    wallet: i64,
+    reward: QuestReward,
+    provenance: &serde_json::Value,
+) -> Result<QuestPayout, QuestBoardError> {
+    let bonus = crate::events::activity_xp_gain_bonus(tx, player_id).await?;
+    let activity_xp = crate::apply_modifier_bonus(reward.aexp, bonus.applied_bp)
+        .map_err(|_| QuestBoardError::Overflow)?;
+    let level_money_reward = if reward.account_xp > 0 {
+        apply_account_xp_settlement_with_deferred_ledger(
+            tx,
+            &AccountXpSettlementRequest {
+                operation_id,
+                player_id,
+                amount: reward.account_xp,
+                source: "QUEST".to_owned(),
+                provenance: provenance.clone(),
+            },
+        )
+        .await?
+        .level_money_reward
+    } else {
+        0
+    };
+    if activity_xp > 0 {
+        apply_activity_xp_mutation(
+            tx,
+            &ActivityXpMutationRequest {
+                operation_id,
+                player_id,
+                mutation_key: "quest:aexp".to_owned(),
+                kind: ActivityXpMutationKind::Grant,
+                amount: activity_xp,
+                source: "QUEST".to_owned(),
+                provenance: provenance.clone(),
+            },
+        )
+        .await?;
+    }
+    let net = reward
+        .money
+        .checked_add(level_money_reward)
+        .ok_or(QuestBoardError::Overflow)?;
+    let wallet_after = wallet.checked_add(net).ok_or(QuestBoardError::Overflow)?;
+    if net > 0 {
+        sqlx::query(
+            "UPDATE player_balances SET wallet = $1, updated_at = now() WHERE player_id = $2",
+        )
+        .bind(wallet_after)
+        .bind(player_id)
+        .execute(&mut **tx)
+        .await?;
+        let ledger_id = OperationId::new().as_uuid();
+        sqlx::query(
+            "INSERT INTO ledger_transactions (id, operation_id, kind, provenance) VALUES ($1, $2, 'QUEST_REWARD', $3)",
+        )
+        .bind(ledger_id)
+        .bind(operation_id)
+        .bind(json!({"quest_money": reward.money, "level_reward": level_money_reward, "for": provenance}))
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO ledger_postings (transaction_id, sequence, player_id, account_kind, amount) \
+             VALUES ($1, 0, $2, 'WALLET', $3), ($1, 1, NULL, 'SYSTEM', $4)",
+        )
+        .bind(ledger_id)
+        .bind(player_id)
+        .bind(net)
+        .bind(-net)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(QuestPayout {
+        activity_xp,
+        level_money_reward,
+        wallet_after,
+    })
+}
+
+/// PROPOSED: what a Rare quest adds to its base reward.
+fn rare_container(board: &str) -> &'static str {
+    if board == "WEEKLY" {
+        "fishing.container.ironbound_chest"
+    } else {
+        "fishing.container.weathered_crate"
+    }
+}
+
+/// Days in a row, up to today or yesterday, with a claimed Daily quest. PROPOSED: display only.
+pub async fn daily_quest_streak_v1(
+    pool: &sqlx::PgPool,
+    discord_user_id: u64,
+) -> Result<i64, QuestBoardError> {
+    let actor = i64::try_from(discord_user_id).map_err(|_| QuestBoardError::SnowflakeOutOfRange)?;
+    Ok(sqlx::query_scalar(
+        "WITH days AS ( \
+             SELECT DISTINCT q.period_start AS day FROM player_quests q JOIN players p ON p.id = q.player_id \
+              WHERE p.discord_user_id = $1 AND q.board = 'DAILY' AND q.state = 'CLAIMED'), \
+         runs AS ( \
+             SELECT day, day + (ROW_NUMBER() OVER (ORDER BY day DESC)) * INTERVAL '1 day' AS run FROM days) \
+         SELECT COUNT(*) FROM runs \
+          WHERE run = (SELECT run FROM runs ORDER BY day DESC LIMIT 1) \
+            AND (SELECT MAX(day) FROM days) > now() - INTERVAL '2 days'",
+    )
+    .bind(actor)
+    .fetch_one(pool)
+    .await?)
 }
 
 #[must_use]

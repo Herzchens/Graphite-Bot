@@ -4168,3 +4168,13 @@ Migration 0091. Values below are PROPOSED unless the specification fixes them.
 - **Event speed** now also shortens `/fish`, in the same capped bucket as Lure and Gold rods.
 - **Hard Freeze** on the ACCOUNT, ECONOMY or EXPLOIT scope pauses smelting, forging, repairs and machine trips, as it already paused Bank interest. The five-minute maintenance sweep moves their end times, so up to one sweep at the start of a freeze still counts as working time.
 - **Starter tools** work in both machines, as the specification says. They never wear, so Coal, storage and the Experience Pool end the trip.
+
+## Co-op contracts, server and world goals, account deletion
+
+Migrations 0093 and 0094. The specification fixes the co-op goals, reward budget, shares and claim limit, the global target formula, and the 14-day deletion cooldown. The rest is PROPOSED.
+
+- **Co-op contracts**: three a day, the same for everyone. A party joins by an 8-character code or the public queue, its creator starts it, and it then has 24 hours. A contract unit is one cast, one expedition, three blocks or a fifth of a monster. A member below the minimum share gets nothing. Manual actions only.
+- **Global weekly objective**: one unit per manual expedition, cast or claimed smelting job. The target counts people with at least ten such actions in the last 14 days and is fixed when the week opens. Reaching it starts a 24-hour event with 10% more Activity EXP, inside the usual event cap; it never touches Money. The five-minute maintenance worker checks it.
+- **Server weekly quest**: 500 `/mine` and `/fish` actions in the server by at least three people. Whoever did 25 of them may claim the reward of one Normal weekly quest, once per person and week over all servers.
+- **Rare quests** also give a Weathered Crate (Daily) or an Ironbound Chest (Weekly). The daily streak is only displayed.
+- **Account deletion** is refused during an open case, trade or game, and while the Clan has other members. Money is burned through the ledger, items are destroyed, jobs and listings are cancelled without a refund. Ledger, operation and enforcement rows stay, with a random number in place of the Discord ID; the only trace of the person is the keyed fingerprint that blocks registration, removed after 14 days. Decisions someone made as an operator keep their ID, because they are the audit trail of other people's cases.

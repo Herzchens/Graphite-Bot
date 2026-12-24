@@ -1,9 +1,11 @@
+mod account_deletion;
 mod action_speed;
 mod advanced_forge_jobs;
 mod aquarium;
 mod automation;
 mod automation_fisher;
 mod chat_xp;
+mod coop_quests;
 mod enchant_remove;
 mod guessr_room;
 mod guessr_solo;
@@ -190,6 +192,10 @@ mod upgrade_cost;
 mod upgrade_outcome;
 mod upgrade_state_writer;
 
+pub use account_deletion::{
+    AccountDeletionError, AccountDeletionReceiptV1, commit_account_deletion_v1,
+    expire_deletion_cooldowns_v1,
+};
 pub use action_speed::{
     ActionSpeedBonus, ActionSpeedPolicyError, BASE_REPEATABLE_MANUAL_REWARD_ACTION_COOLDOWN_MILLIS,
     MAX_SHARED_ACTION_SPEED_BONUS_DENOMINATOR, MAX_SHARED_ACTION_SPEED_BONUS_NUMERATOR,
@@ -270,6 +276,12 @@ pub use combat_rewards::{
 pub use content_report::{
     ContentReport, ReportCategory, ReportError, ReportOutcome, report_close_v1, report_get_v1,
     report_hold_v1, report_truths_v1, reports_open_v1, reports_purge_v1,
+};
+pub use coop_quests::{
+    CoopAction, CoopError, CoopMember, CoopOffer, CoopParty, CoopReceiptV1, CoopView,
+    GUILD_QUEST_GOAL, GUILD_QUEST_MIN_ACTIONS, GUILD_QUEST_MIN_MEMBERS, GlobalObjective,
+    GuildQuest, commit_coop_request_v1, commit_guild_quest_claim_v1, global_objective_tick_v1,
+    load_coop_v1, load_global_objective_v1, load_guild_quest_v1,
 };
 pub use daily_guessr::{DailyGuessrReceiptV1, commit_daily_guessr_request_v1};
 pub use daily_hangman::commit_daily_hangman_request_v1;
@@ -828,8 +840,8 @@ pub use player_stats::{
 pub use quest_board::{
     QUEST_CLAIM_OPERATION_KIND, QUEST_OPERATION_POLICY_VERSION, QUEST_REROLL_OPERATION_KIND,
     QuestBoardError, QuestClaimReceiptV1, QuestRerollReceiptV1, QuestView,
-    commit_quest_claim_request_v1, commit_quest_reroll_request_v1, load_quest_boards_v1,
-    quest_claim_request_hash_v1, quest_reroll_request_hash_v1,
+    commit_quest_claim_request_v1, commit_quest_reroll_request_v1, daily_quest_streak_v1,
+    load_quest_boards_v1, quest_claim_request_hash_v1, quest_reroll_request_hash_v1,
 };
 pub use quest_policy::{
     CHAT_XP_COOLDOWN_SECONDS, CHAT_XP_MAX, CHAT_XP_MIN, COOP_MAX_CLAIMS_PER_DAY, COOP_MAX_PARTY,
