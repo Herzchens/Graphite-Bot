@@ -47,6 +47,32 @@ async fn deletion_burns_everything_forgets_the_person_and_blocks_a_quick_return(
     .await
     .unwrap();
 
+    // Traces in another host's finished minigame room.
+    let room = Uuid::now_v7();
+    let other = i64::from_be_bytes(room.as_bytes()[8..].try_into().unwrap()).unsigned_abs() >> 2;
+    sqlx::query(
+        "INSERT INTO minigame_matches (id, game, guild_id, channel_id, language, owner_discord, \
+                state, lobby_expires_at, ended_at) \
+         VALUES ($1, 'BOMB_PARTY', $2, $2, 'EN', $2, 'SETTLED', now(), now())",
+    )
+    .bind(room)
+    .bind(i64::try_from(other).unwrap())
+    .execute(store.pool())
+    .await
+    .unwrap();
+    for insert in [
+        "INSERT INTO minigame_match_guests (match_id, discord_user_id, access) VALUES ($1, $2, 'INVITED')",
+        "INSERT INTO minigame_match_spectators (match_id, discord_user_id) VALUES ($1, $2)",
+        "INSERT INTO minigame_match_queue (match_id, discord_user_id) VALUES ($1, $2)",
+    ] {
+        sqlx::query(insert)
+            .bind(room)
+            .bind(i64::try_from(discord).unwrap())
+            .execute(store.pool())
+            .await
+            .unwrap();
+    }
+
     let identity = blake3::hash(player.as_bytes());
     let request = key();
     let receipt = delete(&store, discord, &request, identity.as_bytes())
