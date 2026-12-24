@@ -48,6 +48,8 @@ pub enum ForgeError {
     #[error(transparent)]
     Operation(#[from] RequestOperationError),
     #[error(transparent)]
+    Events(#[from] crate::events::EventError),
+    #[error(transparent)]
     Wallet(#[from] WalletSpendError),
     #[error(transparent)]
     ActivityXp(#[from] ActivityXpError),
@@ -279,6 +281,7 @@ pub async fn commit_forge_start_request_v1(
     .bind(POLICY_VERSION)
     .execute(&mut *tx)
     .await?;
+    let seconds = crate::events::job_duration(&mut tx, recipe.duration_seconds).await?;
     let ready_at_unix: i64 = sqlx::query_scalar(
         "INSERT INTO forge_jobs (job_id, definition_key, definition_version, creation_roll, ready_at) \
          VALUES ($1, $2, 1, $3, now() + make_interval(secs => $4)) \
@@ -287,7 +290,7 @@ pub async fn commit_forge_start_request_v1(
     .bind(job_id)
     .bind(&definition_key)
     .bind(creation_roll(&rng_root))
-    .bind(recipe.duration_seconds as f64)
+    .bind(seconds as f64)
     .fetch_one(&mut *tx)
     .await?;
     let receipt = ForgeStartReceiptV1 {

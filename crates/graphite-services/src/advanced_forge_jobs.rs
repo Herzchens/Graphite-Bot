@@ -81,6 +81,8 @@ pub enum AdvancedForgeError {
     #[error(transparent)]
     Operation(#[from] RequestOperationError),
     #[error(transparent)]
+    Events(#[from] crate::events::EventError),
+    #[error(transparent)]
     Policy(#[from] ForgePolicyError),
     #[error(transparent)]
     Upgrade(#[from] crate::UpgradeLevelStateWriterError),
@@ -300,6 +302,8 @@ async fn start(
     plan: Plan,
     confirmed: bool,
 ) -> Result<(), AdvancedForgeError> {
+    // A job-speed event in force now stays with this job.
+    let seconds = crate::events::job_duration(tx, plan.seconds).await?;
     if !confirmed {
         return Err(AdvancedForgeError::Quote {
             money: plan.money,
@@ -310,7 +314,7 @@ async fn start(
                 .map(|(key, quantity)| format!("{quantity} x {key}"))
                 .collect::<Vec<_>>()
                 .join(", "),
-            minutes: plan.seconds / 60,
+            minutes: seconds / 60,
         });
     }
     let (operation_id, player_id) = (receipt.operation_id, receipt.player_id);
@@ -386,7 +390,7 @@ async fn start(
     .bind(&plan.output_key)
     .bind(plan.item)
     .bind(succeeded)
-    .bind(plan.seconds as f64)
+    .bind(seconds as f64)
     .fetch_one(&mut **tx)
     .await?;
     receipt.output_key = plan.output_key;

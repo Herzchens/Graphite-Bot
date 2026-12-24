@@ -1,5 +1,8 @@
 //! Account XP from chat (Spec §49, §77.5): 15-25 XP for an eligible server message, at most once a
 //! minute per player across every server. Length never matters.
+//!
+//! PROPOSED: a partner server multiplies the roll by its modifier (core.md §2.3), 50% to 150%,
+//! rounded half up and never below 1 XP. It is set by an operator (`guild_settings`).
 
 use graphite_core::{DomainRng, OperationId, RngError, RootSeed};
 use graphite_progression::{
@@ -77,6 +80,15 @@ pub fn eligible_chat_text(content: &str) -> Option<String> {
     (count >= 3 && varied).then_some(text)
 }
 
+/// Range of a partner server's chat XP modifier, in basis points (10,000 = unchanged).
+pub const CHAT_XP_MODIFIER_BPS: std::ops::RangeInclusive<i32> = 5_000..=15_000;
+
+/// The roll after the server's modifier: half up, at least 1 XP.
+fn modified_chat_xp(rolled: i64, bps: i32) -> i64 {
+    let bps = bps.clamp(*CHAT_XP_MODIFIER_BPS.start(), *CHAT_XP_MODIFIER_BPS.end());
+    ((rolled * i64::from(bps) + 5_000) / 10_000).max(1)
+}
+
 /// Pays one eligible message. `None` means nothing was due: the channel is blocked, a minute has
 /// not passed, the message repeats a recent one, or the author has no account.
 ///
@@ -84,11 +96,13 @@ pub fn eligible_chat_text(content: &str) -> Option<String> {
 pub async fn commit_chat_xp_v1(
     pool: &PgPool,
     discord_user_id: u64,
+    guild_id: u64,
     channel_id: u64,
     message_id: u64,
     text: &str,
 ) -> Result<Option<ChatXpReceiptV1>, ChatXpError> {
     let actor = snowflake(discord_user_id)?;
+    let guild = snowflake(guild_id)?;
     let channel = snowflake(channel_id)?;
     let due: Option<bool> = sqlx::query_scalar(
         "SELECT NOT EXISTS (SELECT 1 FROM chat_xp_blocked_channels WHERE channel_id = $2) \
@@ -149,7 +163,14 @@ pub async fn commit_chat_xp_v1(
         "chat-xp.amount.v1",
     );
     let above_minimum = rng.sample_uniform_below((CHAT_XP_MAX - CHAT_XP_MIN + 1).unsigned_abs())?;
-    let rolled_xp = CHAT_XP_MIN + i64::try_from(above_minimum).expect("at most CHAT_XP_MAX");
+    let base_xp = CHAT_XP_MIN + i64::try_from(above_minimum).expect("at most CHAT_XP_MAX");
+    let modifier: Option<i32> =
+        sqlx::query_scalar("SELECT xp_modifier_bps FROM guild_settings WHERE guild_id = $1")
+            .bind(guild)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let modifier = modifier.unwrap_or(10_000);
+    let rolled_xp = modified_chat_xp(base_xp, modifier);
     let settled = apply_account_xp_settlement(
         &mut tx,
         &AccountXpSettlementRequest {
@@ -157,7 +178,8 @@ pub async fn commit_chat_xp_v1(
             player_id,
             amount: rolled_xp,
             source: OPERATION_KIND.to_owned(),
-            provenance: json!({"channel_id": channel_id.to_string()}),
+            provenance: json!({"channel_id": channel_id.to_string(),
+                "base_xp": base_xp, "partner_modifier_bps": modifier}),
         },
     )
     .await?;
@@ -211,7 +233,16 @@ pub async fn set_chat_xp_channel_v1(
 
 #[cfg(test)]
 mod tests {
-    use super::eligible_chat_text;
+    use super::{eligible_chat_text, modified_chat_xp};
+
+    #[test]
+    fn partner_modifier_is_bounded_and_rounds_half_up() {
+        assert_eq!(modified_chat_xp(15, 10_000), 15);
+        assert_eq!(modified_chat_xp(15, 11_000), 17);
+        assert_eq!(modified_chat_xp(25, 100_000), 38);
+        assert_eq!(modified_chat_xp(25, 0), 13);
+        assert_eq!(modified_chat_xp(1, 5_000), 1);
+    }
 
     #[test]
     fn only_real_words_count_as_chat() {

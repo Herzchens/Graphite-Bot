@@ -161,6 +161,8 @@ mod quest_policy;
 mod repair;
 mod repair_jobs;
 mod request_operation;
+mod reward_hold;
+pub use reward_hold::held_rewards_resolve_v1;
 mod reroll;
 mod reservation;
 mod shadow_walker_mutation;
@@ -237,7 +239,8 @@ pub use catch_sale::{
     CatchSaleReceiptV1, catch_sale_request_hash_v1, commit_catch_sale_request_v1,
 };
 pub use chat_xp::{
-    ChatXpError, ChatXpReceiptV1, commit_chat_xp_v1, eligible_chat_text, set_chat_xp_channel_v1,
+    CHAT_XP_MODIFIER_BPS, ChatXpError, ChatXpReceiptV1, commit_chat_xp_v1, eligible_chat_text,
+    set_chat_xp_channel_v1,
 };
 pub use clan::{
     ClanAction, ClanError, ClanJoinMode, ClanMemberView, ClanQuestView, ClanReceiptV1, ClanView,
@@ -682,7 +685,7 @@ pub use guessr_streak::{
 };
 pub use guild_settings::{
     GuildSettings, GuildSettingsChange, GuildSettingsError, change_guild_settings_v1,
-    guild_locales_v1, guild_settings_v1, record_guild_player_v1,
+    guild_locales_v1, guild_settings_v1, record_guild_player_v1, set_partner_xp_modifier_v1,
 };
 pub use hangman_room::{
     HangmanRaceGuess, HangmanRoomEvent, HangmanRoomMode, hangman_coop_channel_active,

@@ -86,6 +86,8 @@ pub enum RepairError {
     #[error(transparent)]
     Operation(#[from] RequestOperationError),
     #[error(transparent)]
+    Events(#[from] crate::events::EventError),
+    #[error(transparent)]
     Wallet(#[from] WalletSpendError),
     #[error(transparent)]
     ActivityXp(#[from] ActivityXpError),
@@ -252,6 +254,8 @@ async fn start(
     let reduction = (reduction + grinding_ppm(grinding)?)
         .min(i64::from(REPAIR_TIME_REDUCTION_BUCKET_CAP_BPS) * 100);
     let seconds = (seconds * (1_000_000 - reduction) + 999_999) / 1_000_000;
+    // A job-speed event in force now stays with this job.
+    let seconds = crate::events::job_duration(tx, seconds).await?;
     let provenance = json!({"item_id": item_id});
     apply_wallet_spend(
         tx,

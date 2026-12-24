@@ -202,7 +202,8 @@ pub async fn collect_ready_notifications_v1(pool: &PgPool) -> Result<(), sqlx::E
                LEFT JOIN smelt_jobs s ON s.job_id = j.id \
               WHERE j.state = 'RUNNING' \
                 AND COALESCE(f.ready_at, r.ready_at, a.ready_at, \
-                             s.started_at + make_interval(secs => s.units * $1)) <= now() \
+                             s.started_at + make_interval(secs => s.units * s.unit_millis / 1000.0)) \
+                    <= now() \
              UNION ALL \
              SELECT player_id, 'AUTOMATION', 'TRIP_READY_' || machine, \
                     'trip:' || machine || ':' || EXTRACT(EPOCH FROM ends_at) \
@@ -210,7 +211,6 @@ pub async fn collect_ready_notifications_v1(pool: &PgPool) -> Result<(), sqlx::E
           WHERE NOT EXISTS (SELECT 1 FROM notifications n \
                              WHERE n.player_id = r.player_id AND n.event_key = r.event_key)",
     )
-    .bind(crate::ORDINARY_SMELT_SECONDS_PER_UNIT as f64)
     .execute(pool)
     .await?;
     Ok(())
