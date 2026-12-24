@@ -400,7 +400,7 @@ async fn lock_active_player(
     player_id: Uuid,
 ) -> Result<(), FishingBaitStateError> {
     let status: String = sqlx::query_scalar(
-        "SELECT status FROM players WHERE id = $1 AND status <> 'DELETED' FOR UPDATE",
+        "SELECT status FROM players WHERE id = $1 AND status <> 'DELETED' FOR NO KEY UPDATE",
     )
     .bind(player_id)
     .fetch_optional(&mut **tx)

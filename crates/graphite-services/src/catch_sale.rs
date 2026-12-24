@@ -93,7 +93,7 @@ pub async fn commit_catch_sale_request_v1(
     // Lock order: balance row, then the fish instances (ordered by id).
     let balance = sqlx::query(
         "SELECT p.status, b.wallet FROM players p JOIN player_balances b ON b.player_id = p.id \
-          WHERE p.id = $1 FOR UPDATE OF p, b",
+          WHERE p.id = $1 FOR NO KEY UPDATE OF p, b",
     )
     .bind(player_id)
     .fetch_one(&mut *tx)

@@ -1045,3 +1045,19 @@ async fn a_werewolf_table_mutes_narrates_pauses_and_cleans_up() {
     assert_eq!(open, 0, "the table is closed");
     assert!(!deleted(VOICE), "a room the bot did not make stays");
 }
+
+/// PostgreSQL text cannot hold a NUL byte, so one typed by a person must not reach a query.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_nul_character_is_ignored_and_not_an_internal_error() {
+    let Some(world) = World::start("nul").await else {
+        return;
+    };
+    let user = player(1);
+    world.dm(user, "g register accept 1").await;
+    let typed = world.say(user, "g market browse co\u{0}al").await;
+    let option = json!([{"name": "name", "type": 3, "value": "Vete\u{0}ran"}]);
+    let picked = world.slash(user, "title", option).await.content;
+    for answer in [typed, picked] {
+        assert!(!answer.contains("nternal error"), "{answer}");
+    }
+}

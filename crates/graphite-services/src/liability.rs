@@ -64,7 +64,7 @@ async fn repay(pool: &PgPool, player_id: Uuid) -> Result<i64, LiabilityError> {
     let balances: Option<(i64, i64)> = sqlx::query_as(
         "SELECT b.wallet, b.liability FROM players p \
            JOIN player_balances b ON b.player_id = p.id \
-          WHERE p.id = $1 AND p.status <> 'DELETED' FOR UPDATE OF p, b",
+          WHERE p.id = $1 AND p.status <> 'DELETED' FOR NO KEY UPDATE OF p, b",
     )
     .bind(player_id)
     .fetch_optional(&mut *tx)

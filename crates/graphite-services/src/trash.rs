@@ -127,7 +127,7 @@ pub async fn commit_discard_request_v1(
             player_id,
         } => (operation_id, player_id),
     };
-    sqlx::query("SELECT 1 FROM players WHERE id = $1 FOR UPDATE")
+    sqlx::query("SELECT 1 FROM players WHERE id = $1 FOR NO KEY UPDATE")
         .bind(player_id)
         .execute(&mut *tx)
         .await?;
@@ -315,7 +315,7 @@ pub async fn commit_trash_restore_request_v1(
             player_id,
         } => (operation_id, player_id),
     };
-    sqlx::query("SELECT 1 FROM players WHERE id = $1 FOR UPDATE")
+    sqlx::query("SELECT 1 FROM players WHERE id = $1 FOR NO KEY UPDATE")
         .bind(player_id)
         .execute(&mut *tx)
         .await?;

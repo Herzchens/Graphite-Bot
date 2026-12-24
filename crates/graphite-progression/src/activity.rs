@@ -286,7 +286,7 @@ async fn lock_active_activity_xp_balance(
           JOIN player_progression g ON g.player_id = p.id
          WHERE p.id = $1
            AND p.status <> 'DELETED'
-         FOR UPDATE OF p, g
+         FOR NO KEY UPDATE OF p, g
         "#,
     )
     .bind(player_id)

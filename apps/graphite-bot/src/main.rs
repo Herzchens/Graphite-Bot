@@ -6565,6 +6565,18 @@ impl App {
 }
 
 /// The `input` of a `/minigame` interaction, or of a game's own command.
+/// PostgreSQL text cannot hold a NUL byte, so typed text loses it before anything reads it.
+fn drop_nul(options: &mut [serenity::all::CommandDataOption]) {
+    for option in options {
+        match &mut option.value {
+            CommandDataOptionValue::String(text) => text.retain(|c| c != '\0'),
+            CommandDataOptionValue::SubCommand(options)
+            | CommandDataOptionValue::SubCommandGroup(options) => drop_nul(options),
+            _ => {}
+        }
+    }
+}
+
 fn slash_game_input(command: &serenity::all::CommandInteraction) -> Option<String> {
     let input = option_words(
         &command.data.options,
@@ -6696,7 +6708,10 @@ impl EventHandler for Handler {
 
     async fn interaction_create(&self, ctx: Context, interaction: Interaction) {
         let command = match interaction {
-            Interaction::Command(command) => command,
+            Interaction::Command(mut command) => {
+                drop_nul(&mut command.data.options);
+                command
+            }
             Interaction::Component(component) => {
                 if let Some(key) = component.data.custom_id.strip_prefix("go:") {
                     self.press(&ctx.http, &component, key).await;
@@ -6809,10 +6824,11 @@ impl EventHandler for Handler {
         }
     }
 
-    async fn message(&self, ctx: Context, message: Message) {
+    async fn message(&self, ctx: Context, mut message: Message) {
         if message.author.bot {
             return;
         }
+        message.content.retain(|c| c != '\0');
 
         let bot_user_id = self.bot_user_id.load(Ordering::Relaxed);
         if bot_user_id == 0 {

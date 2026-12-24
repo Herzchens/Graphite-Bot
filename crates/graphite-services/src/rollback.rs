@@ -226,7 +226,7 @@ pub async fn rollback_operation_v1(
     for player in players.values_mut() {
         let (status, discord): (String, i64) = sqlx::query_as(
             "SELECT p.status, p.discord_user_id FROM players p \
-               JOIN player_balances b ON b.player_id = p.id WHERE p.id = $1 FOR UPDATE OF p, b",
+               JOIN player_balances b ON b.player_id = p.id WHERE p.id = $1 FOR NO KEY UPDATE OF p, b",
         )
         .bind(player.player_id)
         .fetch_one(&mut *tx)

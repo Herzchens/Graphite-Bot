@@ -209,11 +209,12 @@ pub async fn lock_validate_equipped_armor_enchant_loadout_for_owned_target(
     player_id: Uuid,
     target_item_id: Uuid,
 ) -> Result<EquippedArmorEnchantLoadout, EquippedArmorEnchantLoadoutError> {
-    let player =
-        sqlx::query("SELECT id FROM players WHERE id = $1 AND status <> 'DELETED' FOR UPDATE")
-            .bind(player_id)
-            .fetch_optional(&mut **tx)
-            .await?;
+    let player = sqlx::query(
+        "SELECT id FROM players WHERE id = $1 AND status <> 'DELETED' FOR NO KEY UPDATE",
+    )
+    .bind(player_id)
+    .fetch_optional(&mut **tx)
+    .await?;
     if player.is_none() {
         return Err(EquippedArmorEnchantLoadoutError::PlayerNotFound);
     }

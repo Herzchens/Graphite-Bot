@@ -48,6 +48,12 @@ pub async fn commit_account_deletion_v1(
     let actor =
         i64::try_from(discord_user_id).map_err(|_| AccountDeletionError::SnowflakeOutOfRange)?;
     let hash = *blake3::hash(b"graphite.operation.account-deletion.v1").as_bytes();
+    // Before the operation row: its foreign key takes a shared lock on the player, and two deletions
+    // that both hold it could never upgrade.
+    sqlx::query("SELECT 1 FROM players WHERE discord_user_id = $1 FOR UPDATE")
+        .bind(actor)
+        .execute(&mut *tx)
+        .await?;
     let (operation_id, player_id) = match lock_request_operation::<AccountDeletionReceiptV1>(
         &mut tx,
         actor,
@@ -67,10 +73,6 @@ pub async fn commit_account_deletion_v1(
             player_id,
         } => (operation_id, player_id),
     };
-    sqlx::query("SELECT 1 FROM players WHERE id = $1 FOR UPDATE")
-        .bind(player_id)
-        .execute(&mut *tx)
-        .await?;
     let (trade, game, clan, case): (bool, bool, bool, bool) = sqlx::query_as(
         "SELECT EXISTS(SELECT 1 FROM trade_sessions WHERE state = 'OPEN' \
                           AND $1 IN (initiator_id, partner_id)), \

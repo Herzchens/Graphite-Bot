@@ -136,7 +136,7 @@ pub async fn attach_smelting_job_runtime(
         return Err(SmeltingRuntimeError::JobIntegrityMismatch);
     }
 
-    let player = sqlx::query("SELECT status FROM players WHERE id = $1 FOR UPDATE")
+    let player = sqlx::query("SELECT status FROM players WHERE id = $1 FOR NO KEY UPDATE")
         .bind(identity.player_id)
         .fetch_optional(&mut **tx)
         .await?

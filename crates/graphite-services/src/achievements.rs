@@ -306,10 +306,11 @@ async fn award(
 ) -> Result<(), AchievementError> {
     let mut tx = pool.begin().await?;
     // The player lock serialises evaluations, so a tier is inserted and paid once.
-    let status: String = sqlx::query_scalar("SELECT status FROM players WHERE id = $1 FOR UPDATE")
-        .bind(player_id)
-        .fetch_one(&mut *tx)
-        .await?;
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM players WHERE id = $1 FOR NO KEY UPDATE")
+            .bind(player_id)
+            .fetch_one(&mut *tx)
+            .await?;
     if status != "ACTIVE" {
         return Ok(());
     }

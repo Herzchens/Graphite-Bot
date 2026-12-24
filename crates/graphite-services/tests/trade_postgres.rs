@@ -186,6 +186,47 @@ async fn cancel_and_timeout_return_escrow() {
     }
 }
 
+/// Every operation holds a key-share lock on its player. Returning escrow used to wait for it while
+/// that operation waited for the trade: a deadlock.
+#[tokio::test]
+async fn returning_escrow_does_not_wait_for_another_operation_of_that_player() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (alice, _) = trader(&store).await;
+    let (bob, bob_id) = trader(&store).await;
+    let (item, _) = shop_item(&store).await;
+    buy(&store, bob, &item, 5).await;
+    act(
+        &store,
+        alice,
+        TradeAction::Open {
+            partner_discord_user_id: bob,
+        },
+    )
+    .await
+    .unwrap();
+    act(&store, bob, offer_item(&item, 5)).await.unwrap();
+    act(&store, bob, TradeAction::Lock).await.unwrap();
+
+    let mut other = store.pool().begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM players WHERE id = $1 FOR KEY SHARE")
+        .bind(bob_id)
+        .execute(&mut *other)
+        .await
+        .unwrap();
+    let mut tx = store.pool().begin().await.unwrap();
+    sqlx::query("SET LOCAL lock_timeout = '2s'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    commit_trade_request_v1(tx, alice, &key(), &TradeAction::Cancel)
+        .await
+        .unwrap();
+    other.rollback().await.unwrap();
+    assert_eq!(held(&store, bob_id, &item).await, 5);
+}
+
 #[tokio::test]
 async fn fresh_accounts_cannot_offer_money() {
     let Some(store) = test_store().await else {

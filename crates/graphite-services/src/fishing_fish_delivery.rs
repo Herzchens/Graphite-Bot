@@ -582,7 +582,7 @@ async fn lock_active_player_storage(
           JOIN player_storage_profiles s ON s.player_id = p.id
          WHERE p.id = $1
            AND p.status <> 'DELETED'
-         FOR UPDATE OF p, s
+         FOR NO KEY UPDATE OF p, s
         "#,
     )
     .bind(player_id)

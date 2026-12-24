@@ -104,7 +104,7 @@ async fn lock_active_rebirth_count(
     player_id: Uuid,
 ) -> Result<u64, OrdinarySoulBindBindPreflightError> {
     let row = sqlx::query(
-        "SELECT status, rebirth_count FROM players WHERE id = $1 AND status <> 'DELETED' FOR UPDATE",
+        "SELECT status, rebirth_count FROM players WHERE id = $1 AND status <> 'DELETED' FOR NO KEY UPDATE",
     )
     .bind(player_id)
     .fetch_optional(&mut **tx)

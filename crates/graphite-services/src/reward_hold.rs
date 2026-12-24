@@ -127,7 +127,7 @@ fn progression(error: impl std::fmt::Display) -> EnvelopeError {
 async fn resolve(pool: &PgPool, held_id: Uuid, player_id: Uuid) -> Result<bool, EnvelopeError> {
     let mut tx = pool.begin().await?;
     // Player and balance first; the held row is checked again under its own lock.
-    sqlx::query("SELECT 1 FROM players WHERE id = $1 FOR UPDATE")
+    sqlx::query("SELECT 1 FROM players WHERE id = $1 FOR NO KEY UPDATE")
         .bind(player_id)
         .execute(&mut *tx)
         .await?;

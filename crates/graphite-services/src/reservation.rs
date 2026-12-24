@@ -147,12 +147,13 @@ pub async fn reserve_service_job_stacks(
         ));
     }
 
-    let player =
-        sqlx::query("SELECT status FROM players WHERE id = $1 AND status <> 'DELETED' FOR UPDATE")
-            .bind(request.player_id)
-            .fetch_optional(&mut **tx)
-            .await?
-            .ok_or(ServiceJobReservationError::PlayerNotFound)?;
+    let player = sqlx::query(
+        "SELECT status FROM players WHERE id = $1 AND status <> 'DELETED' FOR NO KEY UPDATE",
+    )
+    .bind(request.player_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(ServiceJobReservationError::PlayerNotFound)?;
     let status: String = player.try_get("status")?;
     if status != "ACTIVE" {
         return Err(ServiceJobReservationError::AccountFrozen(status));

@@ -560,7 +560,7 @@ async fn lock_progression(
           JOIN player_balances b ON b.player_id = p.id
          WHERE p.discord_user_id = $1
            AND p.status <> 'DELETED'
-         FOR UPDATE OF p, g, b
+         FOR NO KEY UPDATE OF p, g, b
         "#,
     )
     .bind(discord_user_id)
