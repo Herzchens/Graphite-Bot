@@ -6,8 +6,10 @@
 //! Room is PvP: the first authoritative correct answer wins the round point and ends the round, with
 //! 25 s or 35 s per question. A Room that ends tied at the top plays sudden-death rounds of 30 s
 //! between the tied players only, where the first correct answer wins the match, for at most three
-//! extra rounds before it is declared a shared tie. Wrong answers and answers from outside the room
-//! are ignored (the spec's invalidation of a question by outsider interference is not implemented).
+//! extra rounds before it is declared a shared tie. Wrong answers are ignored.
+//! In Room and Team, somebody who does not play and posts the exact answer voids the question: another
+//! one takes its place in the same round. That happens at most twice in a match, so that nobody can
+//! stop a match for good; later answers from outside are ignored, as they always are in Co-op.
 //! Team-v-Team splits 4-8 players (an even number) into two equal teams when the match starts,
 //! alternating by seat order; it uses the Room deadlines, the first correct answer scores the round
 //! for the answerer's team, and each player has at most three valid answer submissions per question
@@ -36,6 +38,7 @@ const ROUNDS: i16 = 5;
 const SUDDEN_ROUNDS: i16 = 3;
 const SUDDEN_SECONDS: i64 = 30;
 const MAX_SUBMISSIONS: i16 = 3;
+const MAX_VOIDED: usize = 2;
 
 /// A short single-line message that could be an answer: at most 60 characters and five words.
 fn answer_shaped(text: &str) -> bool {
@@ -94,6 +97,11 @@ pub enum TriviaRoomEvent {
         answer: String,
     },
     RoundTimedOut {
+        answer: String,
+    },
+    /// Somebody who does not play posted the answer; another question takes its place.
+    QuestionVoided {
+        player: u64,
         answer: String,
     },
     Settled {
@@ -659,7 +667,34 @@ pub async fn trivia_room_answer_v1(
     .fetch_optional(&mut *tx)
     .await?;
     if member.is_none() {
-        return Ok(Vec::new());
+        // Every round uses one item, so the rest of the used ones were voided.
+        let voided = current
+            .used
+            .len()
+            .saturating_sub(usize::try_from(current.round).unwrap_or(0));
+        if current.mode == TriviaRoomMode::CoOp || voided >= MAX_VOIDED || !item.accepts(text) {
+            return Ok(Vec::new());
+        }
+        sqlx::query("UPDATE minigame_matches SET last_message_id = $2 WHERE id = $1")
+            .bind(open.id)
+            .bind(message)
+            .execute(&mut *tx)
+            .await?;
+        // The tries belong to the question, not to the round.
+        sqlx::query("DELETE FROM minigame_trivia_room_attempts WHERE match_id = $1 AND round = $2")
+            .bind(open.id)
+            .bind(current.round)
+            .execute(&mut *tx)
+            .await?;
+        let events = vec![
+            TriviaRoomEvent::QuestionVoided {
+                player: unsnowflake(user)?,
+                answer: item.answer.clone(),
+            },
+            ask(&mut tx, open.id, &current, current.round, current.sudden).await?,
+        ];
+        tx.commit().await?;
+        return Ok(events);
     }
     let mut scorer = user;
     if current.mode == TriviaRoomMode::Team {
