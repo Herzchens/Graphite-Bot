@@ -677,7 +677,7 @@ pub use guessr_streak::{
 };
 pub use guild_settings::{
     GuildSettings, GuildSettingsChange, GuildSettingsError, change_guild_settings_v1,
-    guild_settings_v1, record_guild_player_v1,
+    guild_locales_v1, guild_settings_v1, record_guild_player_v1,
 };
 pub use hangman_room::{
     HangmanRaceGuess, HangmanRoomEvent, HangmanRoomMode, hangman_coop_channel_active,
@@ -831,8 +831,8 @@ pub use pay::{
 pub use pending_claim::{PendingClaimError, claim_pending_deliveries_v1};
 pub use player_settings::{
     PROFILE_FIELDS, PlayerSettings, PlayerSettingsError, PrivacyChange, TIMEZONE_COOLDOWN_DAYS,
-    TotemPolicy, change_privacy_v1, player_settings_v1, public_profile_fields_v1, set_timezone_v1,
-    set_totem_policy_v1,
+    TotemPolicy, change_privacy_v1, player_locale_v1, player_settings_v1, public_profile_fields_v1,
+    set_locale_v1, set_timezone_v1, set_totem_policy_v1,
 };
 pub use player_stats::{
     LEADERBOARD_SIZE, Leaderboard, LeaderboardEntry, PlayerStats, PlayerStatsError,

@@ -14,6 +14,8 @@ pub struct GuildSettings {
     pub level_messages: bool,
     /// Empty: Minigames run in every channel.
     pub game_channels: Vec<u64>,
+    /// `en-US` or `vi`; `None` until the server chooses.
+    pub locale: Option<String>,
 }
 
 impl GuildSettings {
@@ -34,6 +36,8 @@ pub enum GuildSettingsChange {
         allowed: bool,
     },
     GamesEverywhere,
+    /// `en-US` or `vi`.
+    Locale(String),
 }
 
 #[derive(Debug, Error)]
@@ -63,10 +67,15 @@ pub async fn guild_settings_v1(
     pool: &PgPool,
     guild_id: u64,
 ) -> Result<GuildSettings, GuildSettingsError> {
-    let (prefix, level_messages, channels): (Option<String>, bool, Vec<i64>) = sqlx::query_as(
+    let (prefix, level_messages, channels, locale): (
+        Option<String>,
+        bool,
+        Vec<i64>,
+        Option<String>,
+    ) = sqlx::query_as(
         "SELECT g.text_prefix, COALESCE(g.level_messages, TRUE), \
                 ARRAY(SELECT c.channel_id FROM guild_minigame_channels c \
-                       WHERE c.guild_id = w.id ORDER BY c.channel_id) \
+                       WHERE c.guild_id = w.id ORDER BY c.channel_id), g.locale \
            FROM (SELECT $1::BIGINT AS id) w LEFT JOIN guild_settings g ON g.guild_id = w.id",
     )
     .bind(snowflake(guild_id)?)
@@ -79,7 +88,20 @@ pub async fn guild_settings_v1(
             .into_iter()
             .filter_map(|channel| u64::try_from(channel).ok())
             .collect(),
+        locale,
     })
+}
+
+/// Every server that chose a language.
+pub async fn guild_locales_v1(pool: &PgPool) -> Result<Vec<(u64, String)>, GuildSettingsError> {
+    let rows: Vec<(i64, String)> =
+        sqlx::query_as("SELECT guild_id, locale FROM guild_settings WHERE locale IS NOT NULL")
+            .fetch_all(pool)
+            .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(guild, locale)| Some((u64::try_from(guild).ok()?, locale)))
+        .collect())
 }
 
 /// Applies one change and returns the settings after it. The caller checks Manage Guild.
@@ -119,6 +141,18 @@ pub async fn change_guild_settings_v1(
             )
             .bind(guild)
             .bind(enabled)
+            .bind(actor)
+            .execute(pool)
+            .await?;
+        }
+        GuildSettingsChange::Locale(locale) => {
+            sqlx::query(
+                "INSERT INTO guild_settings (guild_id, locale, changed_by) VALUES ($1, $2, $3) \
+                 ON CONFLICT (guild_id) DO UPDATE SET locale = EXCLUDED.locale, \
+                     changed_by = EXCLUDED.changed_by, updated_at = now()",
+            )
+            .bind(guild)
+            .bind(locale)
             .bind(actor)
             .execute(pool)
             .await?;

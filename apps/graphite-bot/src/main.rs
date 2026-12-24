@@ -8,6 +8,7 @@ use std::{
 };
 
 mod account_commands;
+mod i18n;
 mod voice;
 mod werewolf_host;
 
@@ -34,10 +35,11 @@ use graphite_services::{
     commit_supported_manual_fishing_cast_request_v1,
 };
 use graphite_store::{PgStore, TosDocument};
+use i18n::Lang;
 use serenity::{
     all::{
-        Command as DiscordCommand, CommandDataOptionValue, CommandOptionType, Context,
-        EventHandler, GatewayIntents, GuildId, Interaction, Message, Ready,
+        CommandDataOptionValue, CommandOptionType, Context, EventHandler, GatewayIntents, GuildId,
+        Interaction, Message, Ready,
     },
     builder::{
         CreateAllowedMentions, CreateCommand, CreateCommandOption, CreateInteractionResponse,
@@ -63,6 +65,7 @@ struct App {
     items: ItemService,
     soulbind_unbind: SoulBindUnbindService,
     identity_hmac_key: Arc<Vec<u8>>,
+    langs: Arc<LangCache>,
 }
 
 #[derive(Clone, Debug)]
@@ -2062,7 +2065,7 @@ impl App {
         payload: CommandPayload,
     ) -> Reply {
         use graphite_services::{PlayerSettingsError, TotemPolicy};
-        const USAGE: &str = "Usage: `/settings` with one of `timezone:<Area/City>`, `totem:<escape|continue>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` or `delete_account`.";
+        const USAGE: &str = "Usage: `/settings` with one of `language:<vi|en>`, `timezone:<Area/City>`, `totem:<escape|continue>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` or `delete_account`.";
         let CommandPayload::Words(args) = payload else {
             return Reply::private(USAGE);
         };
@@ -2099,6 +2102,17 @@ impl App {
                 return self
                     .delete_account_reply(discord_user_id, &external_request_key, rest)
                     .await;
+            }
+            ["language", language] => {
+                let Some(language) = Lang::parse(language) else {
+                    return Reply::private(USAGE);
+                };
+                let saved =
+                    graphite_services::set_locale_v1(pool, discord_user_id, language.code()).await;
+                if saved.is_ok() {
+                    self.langs.put(discord_user_id, Some(language));
+                }
+                saved.map(|()| "Saved. I will answer you in this language.".to_owned())
             }
             ["timezone", name] => graphite_services::set_timezone_v1(pool, discord_user_id, name)
                 .await
@@ -5689,6 +5703,52 @@ fn voice_seat(state: &serenity::all::VoiceState, bot: bool) -> Option<voice::Sea
     })
 }
 
+/// The languages people chose, read again after ten minutes.
+#[derive(Default)]
+struct LangCache(
+    std::sync::Mutex<std::collections::HashMap<u64, (std::time::Instant, Option<Lang>)>>,
+);
+
+impl LangCache {
+    fn put(&self, user: u64, lang: Option<Lang>) {
+        if let Ok(mut users) = self.0.lock() {
+            if users.len() > 50_000 {
+                users.clear();
+            }
+            users.insert(user, (std::time::Instant::now(), lang));
+        }
+    }
+
+    fn get(&self, user: u64) -> Option<Option<Lang>> {
+        let users = self.0.lock().ok()?;
+        let (at, lang) = users.get(&user)?;
+        (at.elapsed() < Duration::from_secs(600)).then_some(*lang)
+    }
+}
+
+impl App {
+    /// The language to answer someone in: their own choice, the server's, their Discord's.
+    async fn lang(&self, user: u64, guild: Option<u64>, discord: Option<&str>) -> Lang {
+        let own = match self.langs.get(user) {
+            Some(own) => own,
+            None => match graphite_services::player_locale_v1(self.store.pool(), user).await {
+                Ok(own) => {
+                    let own = own.as_deref().and_then(Lang::parse);
+                    self.langs.put(user, own);
+                    own
+                }
+                Err(error) => {
+                    warn!(%error, "could not read a player's language");
+                    None
+                }
+            },
+        };
+        own.or_else(|| guild.and_then(i18n::guild_lang))
+            .or_else(|| discord.and_then(Lang::parse))
+            .unwrap_or_default()
+    }
+}
+
 /// The `input` of a `/minigame` interaction, or of a game's own command.
 fn slash_game_input(command: &serenity::all::CommandInteraction) -> Option<String> {
     let input = option_words(&command.data.options, &["input"]);
@@ -5766,6 +5826,12 @@ impl EventHandler for Handler {
             .filter(|member| member.user.bot)
             .map(|member| member.user.id.get())
             .collect();
+        for channel in guild.channels.keys() {
+            i18n::remember_channel(channel.get(), guild.id.get());
+        }
+        for thread in &guild.threads {
+            i18n::remember_channel(thread.id.get(), guild.id.get());
+        }
         for member in guild.members.values() {
             self.werewolf
                 .remember_name(member.user.id.get(), member.display_name());
@@ -5864,6 +5930,7 @@ impl EventHandler for Handler {
             None
         };
         if let Some(guild) = command.guild_id {
+            i18n::remember_channel(command.channel_id.get(), guild.get());
             self.remember_guild_player(guild.get(), command.user.id.get())
                 .await;
         }
@@ -5885,9 +5952,16 @@ impl EventHandler for Handler {
             };
             self.app.execute(request).await
         };
+        let guild = command.guild_id.map(|guild| guild.get());
+        // Read after the command, which may have changed the language.
+        let lang = self
+            .app
+            .lang(command.user.id.get(), guild, Some(&command.locale))
+            .await;
+        let content = i18n::translate(lang, &reply.content).into_owned();
         if deferred {
             let edit = serenity::builder::EditInteractionResponse::new()
-                .content(reply.content)
+                .content(content)
                 .allowed_mentions(CreateAllowedMentions::new());
             if let Err(error) = command.edit_response(&ctx.http, edit).await {
                 warn!(%error, "failed to answer a deferred Discord interaction");
@@ -5896,7 +5970,7 @@ impl EventHandler for Handler {
         }
         let response = CreateInteractionResponse::Message(
             CreateInteractionResponseMessage::new()
-                .content(reply.content)
+                .content(content)
                 // Replies render mentions but must never notify anyone.
                 .allowed_mentions(CreateAllowedMentions::new())
                 .ephemeral(reply.ephemeral),
@@ -5914,6 +5988,9 @@ impl EventHandler for Handler {
         let bot_user_id = self.bot_user_id.load(Ordering::Relaxed);
         if bot_user_id == 0 {
             return;
+        }
+        if let Some(guild) = message.guild_id {
+            i18n::remember_channel(message.channel_id.get(), guild.get());
         }
         if self.werewolf_message(&ctx.http, &message).await {
             return;
@@ -5962,16 +6039,12 @@ impl EventHandler for Handler {
             } else {
                 self.app.appeal_command(message.author.id.get(), args).await
             };
-            if let Err(error) = message.reply(&ctx.http, text).await {
-                warn!(%error, "failed to respond to an appeal");
-            }
+            self.reply(&ctx.http, &message, &text).await;
             return;
         }
         if let Some(args) = prefixed_args(&message.content, "verify") {
             let text = self.app.verify_command(message.author.id.get(), args).await;
-            if let Err(error) = message.reply(&ctx.http, text).await {
-                warn!(%error, "failed to respond to a verification message");
-            }
+            self.reply(&ctx.http, &message, &text).await;
             return;
         }
         let Some(parsed) = parsed else {
@@ -6021,9 +6094,7 @@ impl EventHandler for Handler {
             self.bomb_text(&ctx.http, &message, &args).await
         };
         if let Some(reply) = game_reply {
-            if let Err(error) = message.reply(&ctx.http, reply.content).await {
-                warn!(%error, "failed to respond to a Bomb Party command");
-            }
+            self.reply(&ctx.http, &message, &reply.content).await;
             return;
         }
         let payload = text_payload(parsed.id, &args);
@@ -6036,9 +6107,7 @@ impl EventHandler for Handler {
             channel_id: message.channel_id.get(),
         };
         let reply = self.app.execute(request).await;
-        if let Err(error) = message.reply(&ctx.http, reply.content).await {
-            warn!(%error, "failed to respond to Discord text command");
-        }
+        self.reply(&ctx.http, &message, &reply.content).await;
     }
 }
 
@@ -6078,7 +6147,7 @@ async fn bomb_party_sweeper(
             match graphite_services::take_notification_deliveries_v1(app.store.pool()).await {
                 Ok(deliveries) => {
                     for delivery in deliveries {
-                        deliver_notification(&http, &delivery).await;
+                        deliver_notification(&app, &http, &delivery).await;
                     }
                 }
                 Err(error) => warn!(%error, "notification delivery failed"),
@@ -6196,10 +6265,12 @@ async fn bomb_party_sweeper(
 
 /// Sends one notification. The inbox keeps it, so a closed DM is not an error.
 async fn deliver_notification(
+    app: &App,
     http: &serenity::http::Http,
     delivery: &graphite_services::NotificationDelivery,
 ) {
-    let text = render_notification(&delivery.notification);
+    let lang = app.lang(delivery.discord_user_id, None, None).await;
+    let text = i18n::translate(lang, &render_notification(&delivery.notification)).into_owned();
     if delivery.direct_message {
         let user = serenity::all::UserId::new(delivery.discord_user_id);
         match user.create_dm_channel(http).await {
@@ -6237,6 +6308,7 @@ async fn post_text(http: &serenity::http::Http, channel: u64, text: Option<Strin
     let Some(text) = text else {
         return;
     };
+    let text = i18n::translate(i18n::channel_lang(channel), &text);
     let message = serenity::builder::CreateMessage::new()
         .content(text)
         .allowed_mentions(CreateAllowedMentions::new());
@@ -7658,6 +7730,16 @@ impl Handler {
         })
     }
 
+    /// Answers a typed message in the author's language.
+    async fn reply(&self, http: &serenity::http::Http, message: &Message, text: &str) {
+        let guild = message.guild_id.map(|guild| guild.get());
+        let lang = self.app.lang(message.author.id.get(), guild, None).await;
+        let text = i18n::translate(lang, text);
+        if let Err(error) = message.reply(http, text).await {
+            warn!(%error, "failed to answer a message");
+        }
+    }
+
     /// A button or menu of a Werewolf table: `ww:<command>`, with the chosen values after it.
     async fn werewolf_component(
         &self,
@@ -8078,9 +8160,7 @@ impl Handler {
             Ok(WordChainOutcome::Accepted(accepted)) => {
                 if let Some(next) = accepted.finished_next {
                     let text = format!("Chain finished! New word: **{next}**");
-                    if let Err(error) = message.reply(&ctx.http, text).await {
-                        warn!(%error, "failed to announce the finished chain");
-                    }
+                    self.reply(&ctx.http, message, &text).await;
                 }
                 '✅'
             }
@@ -8161,9 +8241,7 @@ impl Handler {
                     "Correct: **{answer}** ({difficulty}). +{} Money, +{} AEXP, +{} Account XP",
                     reward.money, reward.activity_xp, reward.account_xp
                 );
-                if let Err(error) = message.reply(&ctx.http, text).await {
-                    warn!(%error, "failed to announce an Ambient Trivia answer");
-                }
+                self.reply(&ctx.http, message, &text).await;
             }
             Err(error) => warn!(%error, "ambient trivia answer failed"),
         }
@@ -8299,6 +8377,10 @@ impl Handler {
             )
             .await;
         if let Some(settings) = settings {
+            i18n::remember_guild(
+                guild.get(),
+                settings.locale.as_deref().and_then(Lang::parse),
+            );
             self.guilds.put(guild.get(), Arc::new(settings));
         }
         reply
@@ -8375,9 +8457,7 @@ impl Handler {
                     "Level {}! +{} Money.",
                     receipt.level_after, receipt.level_money_reward
                 );
-                if let Err(error) = message.reply(&ctx.http, text).await {
-                    warn!(%error, "failed to announce a level");
-                }
+                self.reply(&ctx.http, message, &text).await;
             }
             Ok(_) => {}
             Err(error) => warn!(%error, "chat XP failed"),
@@ -8923,6 +9003,12 @@ fn item_id_command(name: &str, description: &str) -> CreateCommand {
         )
 }
 
+fn language_option(description: &str) -> CreateCommandOption {
+    CreateCommandOption::new(CommandOptionType::String, "language", description)
+        .add_string_choice("Tiếng Việt", "vi")
+        .add_string_choice("English", "en")
+}
+
 async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<()> {
     let commands = vec![
         CreateCommand::new("help").description("Show currently active Graphite commands"),
@@ -9026,7 +9112,8 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                 .add_string_choice("Allow this channel", "allow")
                 .add_string_choice("Remove this channel", "remove")
                 .add_string_choice("Everywhere", "everywhere"),
-            ),
+            )
+            .add_option(language_option("The language for people who chose none")),
         game_command("trivia", "Trivia alone, or `room` for a group"),
         game_command("wordchain", "Turn WordChain on or off here: en, vi or off"),
         game_command("wordle", "Wordle: a guess, `daily`, or `room` for a group"),
@@ -9138,6 +9225,7 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                 "timezone",
                 "Your timezone, such as Asia/Bangkok",
             ))
+            .add_option(language_option("The language I answer you in"))
             .add_option(
                 CreateCommandOption::new(
                     CommandOptionType::String,
@@ -9545,12 +9633,14 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
         ),
     ];
 
+    let mut commands = serenity::json::to_value(commands)?;
+    i18n::localize_commands(&mut commands);
     if let Some(guild_id) = dev_guild_id {
-        GuildId::new(guild_id)
-            .set_commands(&ctx.http, commands)
+        ctx.http
+            .create_guild_commands(GuildId::new(guild_id), &commands)
             .await?;
     } else {
-        DiscordCommand::set_global_commands(&ctx.http, commands).await?;
+        ctx.http.create_global_commands(&commands).await?;
     }
     Ok(())
 }
@@ -9722,6 +9812,9 @@ async fn main() -> Result<()> {
     }
 
     let bank_interest = BankInterestService::new(store.clone());
+    for (guild, locale) in graphite_services::guild_locales_v1(store.pool()).await? {
+        i18n::remember_guild(guild, Lang::parse(&locale));
+    }
     spawn_bank_interest_worker(bank_interest.clone(), store.clone());
     let app = Arc::new(App {
         bank: BankService::new(store.clone()),
@@ -9730,6 +9823,7 @@ async fn main() -> Result<()> {
         soulbind_unbind: SoulBindUnbindService::new(store.pool().clone()),
         store,
         identity_hmac_key: Arc::new(settings.identity_hmac_key),
+        langs: Arc::default(),
     });
     let werewolf = Arc::new(werewolf_host::Host::new(app.store.clone()));
     let handler = Handler {
