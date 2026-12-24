@@ -114,6 +114,8 @@ mod fishing_rod_linear_level;
 mod fishing_rod_state;
 mod fishing_school_bait;
 mod fishing_species;
+#[cfg(test)]
+mod fishing_statistics;
 mod fishing_terminal;
 mod fishing_treasure_x;
 mod fishing_unbreaking_x;

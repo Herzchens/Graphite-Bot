@@ -56,6 +56,9 @@ pub struct StreakReceiptV1 {
     pub seconds: i64,
     pub previous: Option<StreakVerdict>,
     pub reward: Option<MinigameRewardV1>,
+    /// Correct answers of an earlier streak that ran out of time; `reward` is then its reward.
+    #[serde(default)]
+    pub timed_out: Option<i16>,
 }
 
 #[derive(Debug, Error)]
@@ -150,6 +153,23 @@ async fn pick_item(
     Ok(Some(pool[index]))
 }
 
+async fn pay_streak(
+    tx: &mut Transaction<'_, Postgres>,
+    operation_id: Uuid,
+    player_id: Uuid,
+    wallet: i64,
+    correct: i16,
+) -> Result<Option<MinigameRewardV1>, StreakError> {
+    let base = streak_money(i64::from(correct));
+    if base == 0 {
+        return Ok(None);
+    }
+    let provenance = json!({"game": "GUESSR_STREAK", "correct": correct});
+    Ok(Some(
+        pay_minigame_reward(tx, operation_id, player_id, wallet, base, provenance).await?,
+    ))
+}
+
 /// Handles one Streak input in a single request-keyed transaction.
 pub async fn commit_guessr_streak_request_v1(
     mut tx: Transaction<'_, Postgres>,
@@ -210,10 +230,11 @@ pub async fn commit_guessr_streak_request_v1(
         seconds: SECONDS,
         previous: None,
         reward: None,
+        timed_out: None,
     };
     match (input, row) {
         (StreakInput::Start(_), Some(_)) if !expired => return Err(StreakError::RunOpen),
-        (StreakInput::Start(language), _) => {
+        (StreakInput::Start(language), ended) => {
             if solo_game_live(&mut tx, player_id).await? {
                 return Err(StreakError::OtherGameLive);
             }
@@ -228,6 +249,13 @@ pub async fn commit_guessr_streak_request_v1(
             let item = pick_item(&mut tx, operation_id, lang, 0, &[])
                 .await?
                 .ok_or(StreakError::EmptyPool)?;
+            // The last streak ran out of time with nobody answering: it still pays what it earned.
+            if let Some(ended) = ended {
+                let correct = ended.try_get("correct")?;
+                receipt.timed_out = Some(correct);
+                receipt.reward =
+                    pay_streak(&mut tx, operation_id, player_id, context.wallet, correct).await?;
+            }
             sqlx::query(
                 "INSERT INTO minigame_guessr_streaks \
                  (player_id, lang, current_id, used, expires_at, next_input_at) \
@@ -290,20 +318,8 @@ pub async fn commit_guessr_streak_request_v1(
                 receipt.prompt = next.question();
             } else {
                 receipt.status = StreakStatus::Over;
-                let base = streak_money(i64::from(correct));
-                if base > 0 {
-                    receipt.reward = Some(
-                        pay_minigame_reward(
-                            &mut tx,
-                            operation_id,
-                            player_id,
-                            context.wallet,
-                            base,
-                            json!({"game": "GUESSR_STREAK", "correct": correct}),
-                        )
-                        .await?,
-                    );
-                }
+                receipt.reward =
+                    pay_streak(&mut tx, operation_id, player_id, context.wallet, correct).await?;
                 sqlx::query("DELETE FROM minigame_guessr_streaks WHERE player_id = $1")
                     .bind(player_id)
                     .execute(&mut *tx)

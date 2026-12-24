@@ -24,7 +24,7 @@ use crate::fishing_book_delivery::issue_finished_book;
 use crate::request_operation::{
     RequestOperationError, RequestResolution, finalize_request_operation, lock_request_operation,
 };
-use crate::soulbind_state::is_soulbound;
+use crate::soulbind_state::{raise_soulbind_paid_appraisal, soulbind_paid_appraisal};
 use crate::upgrade_attempt::spend_enchant_level;
 use crate::{
     FishingDirectBookDeliveryError, MASTER_I_PURCHASE_AEXP, MASTER_II_UPGRADE_AEXP,
@@ -178,16 +178,17 @@ pub async fn commit_master_request_v1(
             .bind(CanonicalEnchant::Master.persisted_key())
             .execute(&mut *tx)
             .await?;
-            if is_soulbound(&mut tx, item_id).await? {
+            if let Some(paid) = soulbind_paid_appraisal(&mut tx, item_id, before).await? {
                 let after =
                     lock_owned_ordinary_equipment_enhanced_appraisal(&mut tx, player_id, item_id)
                         .await?
                         .enhanced_canonical_appraisal;
-                let top_up = preview_soulbind_top_up(before, after)?.money_charge;
+                let top_up = preview_soulbind_top_up(paid, after)?.money_charge;
                 if top_up != confirmed_top_up {
                     // Returning drops the transaction, so the level above is rolled back.
                     return Err(MasterError::TopUpRequired { money: top_up });
                 }
+                raise_soulbind_paid_appraisal(&mut tx, item_id, after).await?;
                 if top_up > 0 {
                     apply_wallet_spend(
                         &mut tx,

@@ -5808,6 +5808,18 @@ fn render_daily_guessr(receipt: &graphite_services::DailyGuessrReceiptV1) -> Str
 
 fn render_streak(receipt: &graphite_services::GuessrStreakReceiptV1) -> String {
     use graphite_services::GuessrStreakStatus;
+    let over = |correct: i16| {
+        format!(
+            "Streak over with {correct} correct. {}",
+            receipt.reward.map_or_else(String::new, |reward| format!(
+                "+{} Money, +{} AEXP, +{} Account XP{}",
+                reward.money,
+                reward.activity_xp,
+                reward.account_xp,
+                held_note(reward.held)
+            ))
+        )
+    };
     let mut lines = Vec::new();
     if let Some(previous) = &receipt.previous {
         lines.push(if previous.correct {
@@ -5816,22 +5828,13 @@ fn render_streak(receipt: &graphite_services::GuessrStreakReceiptV1) -> String {
             format!("Wrong. It was {}.", previous.answer)
         });
     }
+    lines.extend(receipt.timed_out.map(over));
     match receipt.status {
         GuessrStreakStatus::Active => lines.push(format!(
             "Streak {}: {}\n{} s, one guess: `g mg sguess <name>`.",
             receipt.correct, receipt.prompt, receipt.seconds
         )),
-        GuessrStreakStatus::Over => lines.push(format!(
-            "Streak over with {} correct. {}",
-            receipt.correct,
-            receipt.reward.map_or_else(String::new, |reward| format!(
-                "+{} Money, +{} AEXP, +{} Account XP{}",
-                reward.money,
-                reward.activity_xp,
-                reward.account_xp,
-                held_note(reward.held)
-            ))
-        )),
+        GuessrStreakStatus::Over => lines.push(over(receipt.correct)),
     }
     lines.join("\n")
 }

@@ -19,7 +19,7 @@ use uuid::Uuid;
 use crate::request_operation::{
     RequestOperationError, RequestResolution, finalize_request_operation, lock_request_operation,
 };
-use crate::soulbind_state::is_soulbound;
+use crate::soulbind_state::{raise_soulbind_paid_appraisal, soulbind_paid_appraisal};
 use crate::{
     CanonicalEnchant, OrdinaryEnchantApplyStateWriterError, OrdinaryEquipmentEnhancedResolverError,
     SoulBindPolicyError, lock_owned_ordinary_equipment_enhanced_appraisal, preview_soulbind_top_up,
@@ -235,29 +235,24 @@ pub async fn commit_enchant_book_request_v1(
         return Err(EnchantBookError::TargetUnsupported);
     }
     let level = u8::try_from(stored_level).map_err(|_| EnchantBookError::BookUnavailable)?;
-    let bound = is_soulbound(&mut tx, item_id).await?;
-    let before = if bound {
-        Some(
-            lock_owned_ordinary_equipment_enhanced_appraisal(&mut tx, player_id, item_id)
-                .await?
-                .enhanced_canonical_appraisal,
-        )
-    } else {
-        None
-    };
+    let before = lock_owned_ordinary_equipment_enhanced_appraisal(&mut tx, player_id, item_id)
+        .await?
+        .enhanced_canonical_appraisal;
+    let paid = soulbind_paid_appraisal(&mut tx, item_id, before).await?;
     write_standard_finished_book_application_to_owned_ordinary_equipment(
         &mut tx, player_id, item_id, enchant, level,
     )
     .await?;
-    if let Some(before) = before {
+    if let Some(paid) = paid {
         let after = lock_owned_ordinary_equipment_enhanced_appraisal(&mut tx, player_id, item_id)
             .await?
             .enhanced_canonical_appraisal;
-        let top_up = preview_soulbind_top_up(before, after)?.money_charge;
+        let top_up = preview_soulbind_top_up(paid, after)?.money_charge;
         if top_up != confirmed_top_up {
             // Returning drops the transaction, so the application above is rolled back.
             return Err(EnchantBookError::TopUpRequired { money: top_up });
         }
+        raise_soulbind_paid_appraisal(&mut tx, item_id, after).await?;
         if top_up > 0 {
             apply_wallet_spend(
                 &mut tx,

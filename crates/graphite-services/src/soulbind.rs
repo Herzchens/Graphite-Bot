@@ -157,9 +157,8 @@ pub fn preview_soulbind_binding(
 /// differences telescope exactly to the same charge as binding at the final appraisal.
 ///
 /// Equal or decreasing appraisal has no positive delta and therefore produces no top-up or refund.
-/// This pure policy intentionally does not invent historical-high-watermark state or define a
-/// non-monotonic lifecycle beyond the current mutation; the future owning service must atomically
-/// revalidate the actual previous/new authoritative appraisals before settling a positive mutation.
+/// The caller passes the highest appraisal already paid for since binding (see
+/// `soulbind_state::soulbind_paid_appraisal`), so climbing back to it costs nothing.
 pub fn preview_soulbind_top_up(
     previous_enhanced_appraisal: i64,
     new_enhanced_appraisal: i64,

@@ -107,6 +107,35 @@ async fn a_late_answer_ends_the_streak_and_a_zero_streak_pays_nothing() {
     assert_eq!(wallet(&store, player).await, before);
 }
 
+#[tokio::test]
+async fn a_new_streak_pays_the_one_that_ran_out_of_time() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (user, player) = register(&store).await;
+    let before = wallet(&store, player).await;
+    play(&store, user, start()).await.unwrap();
+    let answer = current_answer(&store, player).await;
+    play(&store, user, GuessrStreakInput::Answer(answer))
+        .await
+        .unwrap();
+    for sql in [
+        "UPDATE minigame_guessr_streaks SET expires_at = clock_timestamp() WHERE player_id = $1",
+        "UPDATE minigame_budgets SET guessr_streak_start_at = clock_timestamp() - interval '11 minutes' \
+          WHERE player_id = $1",
+    ] {
+        sqlx::query(sql)
+            .bind(player)
+            .execute(store.pool())
+            .await
+            .unwrap();
+    }
+    let next = play(&store, user, start()).await.unwrap();
+    assert_eq!((next.status, next.correct), (GuessrStreakStatus::Active, 0));
+    assert_eq!(next.timed_out, Some(1));
+    assert_eq!(wallet(&store, player).await, before + 300);
+}
+
 async fn wallet(store: &PgStore, player: Uuid) -> i64 {
     sqlx::query_scalar("SELECT wallet FROM player_balances WHERE player_id = $1")
         .bind(player)

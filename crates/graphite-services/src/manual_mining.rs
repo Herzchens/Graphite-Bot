@@ -129,6 +129,10 @@ pub enum ManualMiningError {
     Event(#[from] crate::EventError),
     #[error(transparent)]
     Modifier(#[from] crate::ModifierError),
+    #[error(
+        "your Item Bag is full and earlier items still wait for space; sell something, or get more slots with `/storage`"
+    )]
+    ItemBagFull,
     #[error("the Nether is locked; build a portal with `/forge portal` (10 Obsidian)")]
     NetherLocked,
     #[error("cancel your locked trade before a death-risk expedition")]
@@ -287,6 +291,10 @@ pub async fn commit_manual_mining_request_v1(
     let roll_range = kit.roll_range;
 
     let gold_pickaxe = kit.pickaxe_tier == EquipmentTier::Gold;
+    if crate::pending_claim::item_bag_overflows(&mut tx, player_id).await? {
+        return Err(ManualMiningError::ItemBagFull);
+    }
+
     let mut speed = Vec::new();
     if gold_pickaxe {
         // Gold Pickaxe: +10% mining action speed.

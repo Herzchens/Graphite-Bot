@@ -1498,6 +1498,7 @@ your account does not exist	tài khoản của bạn không tồn tại
 your account has already unlocked the Nether	tài khoản của bạn đã mở khóa Nether rồi
 your account has an open case; it can be deleted after the case is closed	tài khoản của bạn có vụ việc đang mở; chỉ xóa được sau khi vụ việc đóng lại
 your account is not active	tài khoản của bạn không hoạt động
+your Item Bag is full and earlier items still wait for space; sell something, or get more slots with `/storage`	Túi đồ của bạn đã đầy và vẫn còn món đang chờ chỗ; hãy bán bớt, hoặc mua thêm ô bằng `/storage`
 your account is not active ({})	tài khoản của bạn không hoạt động ({})
 your role does not allow that	vai trò của bạn không được phép làm việc đó
 your side is already locked	bên của bạn đã khóa rồi

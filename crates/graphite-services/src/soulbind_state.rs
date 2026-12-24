@@ -170,17 +170,21 @@ pub async fn write_resolved_soulbind_bind_to_owned_ordinary_equipment(
         PersistedSoulBindState::NeverBound | PersistedSoulBindState::Unbound { .. } => {}
     }
 
+    // Binding charges protection for the whole current appraisal.
+    let paid_appraisal = snapshot.equipment.enhanced_canonical_appraisal;
     let rows_affected = match &previous_state {
         PersistedSoulBindState::NeverBound => sqlx::query(
             r#"
             INSERT INTO item_instance_soulbind_state (
                 item_instance_id,
                 is_soulbound,
-                rebind_not_before
-            ) VALUES ($1, TRUE, NULL)
+                rebind_not_before,
+                paid_appraisal
+            ) VALUES ($1, TRUE, NULL, $2)
             "#,
         )
         .bind(item_id)
+        .bind(paid_appraisal)
         .execute(&mut **tx)
         .await?
         .rows_affected(),
@@ -188,7 +192,8 @@ pub async fn write_resolved_soulbind_bind_to_owned_ordinary_equipment(
             r#"
             UPDATE item_instance_soulbind_state
                SET is_soulbound = TRUE,
-                   rebind_not_before = NULL
+                   rebind_not_before = NULL,
+                   paid_appraisal = $3
              WHERE item_instance_id = $1
                AND is_soulbound = FALSE
                AND rebind_not_before = $2
@@ -196,6 +201,7 @@ pub async fn write_resolved_soulbind_bind_to_owned_ordinary_equipment(
         )
         .bind(item_id)
         .bind(rebind_not_before)
+        .bind(paid_appraisal)
         .execute(&mut **tx)
         .await?
         .rows_affected(),
@@ -243,6 +249,7 @@ pub async fn write_resolved_soulbind_unbind_to_owned_ordinary_equipment(
         )
         UPDATE item_instance_soulbind_state AS soulbind
            SET is_soulbound = FALSE,
+               paid_appraisal = NULL,
                rebind_not_before = timing.evaluated_at
                    + make_interval(secs => ($2::BIGINT)::DOUBLE PRECISION)
           FROM timing
@@ -284,18 +291,38 @@ async fn database_clock_timestamp(
     Ok(row.try_get("evaluated_at")?)
 }
 
-/// Whether appraisal increases on this item owe the SoulBind top-up.
-pub(crate) async fn is_soulbound(
+/// The highest appraisal whose protection is paid for, or `None` when the item is not SoulBound.
+/// `current` stands in for an item that was bound before the amount was recorded.
+pub(crate) async fn soulbind_paid_appraisal(
     tx: &mut Transaction<'_, Postgres>,
     item_id: Uuid,
-) -> Result<bool, sqlx::Error> {
+    current: i64,
+) -> Result<Option<i64>, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM item_instance_soulbind_state \
-          WHERE item_instance_id = $1 AND is_soulbound)",
+        "UPDATE item_instance_soulbind_state SET paid_appraisal = COALESCE(paid_appraisal, $2) \
+          WHERE item_instance_id = $1 AND is_soulbound RETURNING paid_appraisal",
     )
     .bind(item_id)
-    .fetch_one(&mut **tx)
+    .bind(current)
+    .fetch_optional(&mut **tx)
     .await
+}
+
+/// Records that protection up to `appraisal` is paid; a lower appraisal changes nothing.
+pub(crate) async fn raise_soulbind_paid_appraisal(
+    tx: &mut Transaction<'_, Postgres>,
+    item_id: Uuid,
+    appraisal: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE item_instance_soulbind_state SET paid_appraisal = GREATEST(paid_appraisal, $2) \
+          WHERE item_instance_id = $1 AND is_soulbound",
+    )
+    .bind(item_id)
+    .bind(appraisal)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 #[cfg(test)]

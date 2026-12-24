@@ -46,7 +46,9 @@ The Services helper is only a thin whole-percent-to-basis-points adapter over `M
 
 Adding the existing `graphite-core` path dependency to `graphite-services` does not create a dependency cycle and follows the repository's current layering pattern.
 
-### 3. Historical charged-appraisal watermark was removed
+### 3. Historical charged-appraisal watermark was removed (superseded)
+
+> Superseded by the owner amendment of 6 December 2026, which fixes the missing rule: the watermark exists per binding cycle. See "Same-axis bonuses add, SoulBind remembers what was paid" at the end of this file. The text below is kept as history.
 
 **Initial plan**
 
@@ -3725,6 +3727,8 @@ Evidence: the owner explicitly asked to open `/fish`. The adapter (`apps/graphit
 
 Evidence: `fishing_bait_policy` freezes Treasure Bait (Treasure branch x23/20, Junk x9/10, Fish x1) and Rare Bait (Rare/Epic/Legendary/Mythic species rows x28/25) as independent-axis relative weights applied before normalization. The composed route now applies them inside the leveled branch and species kernels: weights are scaled by the common denominator (Fish x20, Junk x18, Treasure x23; boosted rows x28 vs x25 for the rest), so integer weights stay exact. PROPOSED: they compose multiplicatively with Treasure I-X and Luck of the Sea I-X without a shared cap, because the specification names shared caps but does not freeze them; the owner reviews composition later. Quality Bait (sampled-weight center and non-normal variant factors) and plain Luck still have no composed semantics and fail closed. Unit tests prove the exact ratios and unchanged baseline; the PG test commits and replays 12 Treasure+Rare Bait casts and proves Quality Bait is rejected with the operation left PENDING.
 
+Superseded where it says the bonuses multiply: bonuses of one axis add (owner amendment, see the end of this file).
+
 ## Quality Bait in the composed Fishing route (frozen factors; PROPOSED application)
 
 Evidence: `fishing_bait_policy` freezes Quality Bait as a x21/20 shift of the sampled fish-weight center and x11/10 relative weight for non-normal variants, and `resolve_fish_instance_numeric_v1` already implements the weight-center shift behind `quality_bait_active`. The composed candidate now passes the loadout's Quality flag to that kernel and scales the variant weights (Normal x10, every other variant x11) before the unchanged pinned `FishVariant` draw. PROPOSED: the variant factor is applied as an integer rescale of the 200-point base table, and Quality composes with Luck of the Sea and Rare Bait on independent axes (species vs variant/weight) without a shared cap. The species draw and every RNG domain are unchanged. All five baits are now supported by the composed loadout; plain Luck remains fail-closed. Tests: loadout parsing of three simultaneous bait categories, species-draw invariance and weight-center shift, and a PG commit/replay of Treasure+Rare+Quality casts. The `/fish` renderer is now unit-tested.
@@ -3939,6 +3943,8 @@ Evidence: spec section 43 fixes 8 AEXP per durability, paid before the Experienc
 
 Evidence: the manual kernels for Treasure, Luck of the Sea, Multicatch, School Bait and Bait Rack capacity are reused. PROPOSED: Treasure and Luck of the Sea multiply their CatchBranch weight on top of Radar; Sharp Hook is accepted but has no effect because the machine already loses over-capability fish; a Rod with fewer bait slots than the player's active selection is refused at Start instead of picking baits silently. Not smoke-tested on real Discord.
 
+Superseded where it says Treasure and Luck of the Sea multiply on top of Radar: they add, like in manual fishing (see the end of this file).
+
 ## Math Rush Solo and the Minigame envelope (PROPOSED)
 
 Evidence: spec sections 93.7 and 93.16 fix the 60 s run, 2 s skip delay, 0.4 s answer floor, 90 s start-to-start cooldown, band Money and the shared Money, Activity EXP and Account XP limits. PROPOSED: only the arithmetic profile (add, subtract, multiply); performance index = correct - mistakes/2 with Bronze/Silver/Gold/Elite at 5/10/15/20; a finished run is settled by the player's next Minigame input. Not implemented: other profiles, image rendering, verification bursts and reward holds (so a solver is not detected; exposure is bounded by the envelope), multiplayer modes, quest/stat integration, Money/EXP modifiers. Not smoke-tested on real Discord.
@@ -4053,7 +4059,7 @@ The end-to-end test plays a game against the fake Discord with a silent driver. 
 
 ## Guessr Streak (PROPOSED)
 
-Migration 0075, `guessr_streak.rs`. Flag family only. One guess per question within 60 s: a hit continues the run, a miss or a late answer ends it. Difficulty follows the streak (0-4 Easy, 5-9 Normal, 10-14 Hard, 15+ Expert) with no repeats in a run; when a tier is empty the next unused item of the language is used, and a run that exhausts the language pack ends as a completed run. Reward is the frozen `min(6000, 300 x C + 500 x floor(C / 5))` base Money for C correct answers, paid once at the terminal through the shared envelope (nothing mid-run, nothing at C = 0). The 10 min start-to-start cooldown has its own column and is consumed by an aborted run; every other solo game keeps the 30 s cross-game guard against a Streak start. No reveals. The spec does not say how difficulty moves along a Streak; this ladder is a proposal.
+Migration 0075, `guessr_streak.rs`. Flag family only. One guess per question within 60 s: a hit continues the run, a miss or a late answer ends it. Difficulty follows the streak (0-4 Easy, 5-9 Normal, 10-14 Hard, 15+ Expert) with no repeats in a run; when a tier is empty the next unused item of the language is used, and a run that exhausts the language pack ends as a completed run. Reward is the frozen `min(6000, 300 x C + 500 x floor(C / 5))` base Money for C correct answers, paid once at the terminal through the shared envelope (nothing mid-run, nothing at C = 0). The 10 min start-to-start cooldown has its own column and is consumed by an aborted run; every other solo game keeps the 30 s cross-game guard against a Streak start. No reveals. The spec does not say how difficulty moves along a Streak; this ladder is a proposal. A run whose question timed out is still paid for its correct answers: by the next guess, or by the start of the next run, whose receipt reports it.
 
 ## Werewolf narration pipeline (PROPOSED)
 
