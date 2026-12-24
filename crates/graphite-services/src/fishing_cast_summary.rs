@@ -10,7 +10,7 @@ use crate::{
     FishingArea, FishingFishInstanceDeliveryReceiptV1, ManualFishingModifierTerminalOutcomeV1,
     ManualFishingProgressionSettlementReceiptV1, ManualFishingStarterBaseTerminalOutcomeV1,
     ManualFishingSupportedTerminalReceiptV1, ManualFishingUnmodifiedOrdinaryTerminalOutcomeV1,
-    manual_mine_fish_cooldown_policy,
+    manual_fishing_rod_cooldown_v3,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -68,7 +68,11 @@ impl ManualFishingSupportedTerminalReceiptV1 {
     /// Adapter-facing summary, or `None` for receipts of retired single-modifier owners.
     #[must_use]
     pub fn summary(&self) -> Option<ManualFishingCastSummaryV1> {
-        let base_cooldown = manual_mine_fish_cooldown_policy(&[]).ok()?.cooldown_millis;
+        let unmodified = |event_speed_bp| {
+            manual_fishing_rod_cooldown_v3(None, false, event_speed_bp)
+                .map(|policy| policy.cooldown_millis)
+                .ok()
+        };
         let (operation_id, area, outcome, xp_pair, cooldown, mending) = match self {
             Self::StarterBase(receipt) => {
                 let (outcome, xp_pair) = match &receipt.outcome {
@@ -100,7 +104,7 @@ impl ManualFishingSupportedTerminalReceiptV1 {
                     receipt.area,
                     outcome,
                     xp_pair,
-                    base_cooldown,
+                    unmodified(receipt.event_speed_bp)?,
                     None,
                 )
             }
@@ -143,7 +147,7 @@ impl ManualFishingSupportedTerminalReceiptV1 {
                     receipt.area,
                     outcome,
                     xp_pair,
-                    base_cooldown,
+                    unmodified(receipt.event_speed_bp)?,
                     None,
                 )
             }

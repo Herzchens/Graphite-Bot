@@ -79,13 +79,14 @@ pub fn resolve_manual_fishing_unbreaking_wear_v2(
 pub fn manual_fishing_leveled_cooldown_v2(
     lure_level: Option<u8>,
 ) -> Result<ManualMineFishCooldownPolicy, ManualFishingLeveledKernelError> {
-    manual_fishing_rod_cooldown_v3(lure_level, false)
+    manual_fishing_rod_cooldown_v3(lure_level, false, 0)
 }
 
 /// Lure and the Gold Rod's +10% add in the shared action-speed bucket.
 pub fn manual_fishing_rod_cooldown_v3(
     lure_level: Option<u8>,
     gold_rod: bool,
+    event_speed_bp: u64,
 ) -> Result<ManualMineFishCooldownPolicy, ManualFishingLeveledKernelError> {
     let mut bonuses = Vec::new();
     if let Some(level) = lure_level {
@@ -105,6 +106,9 @@ pub fn manual_fishing_rod_cooldown_v3(
             u64::from(crate::GOLD_ROD_ACTION_SPEED_RATING_PERCENT),
             100,
         )?);
+    }
+    if event_speed_bp > 0 {
+        bonuses.push(ActionSpeedBonus::new(event_speed_bp, 10_000)?);
     }
     Ok(manual_mine_fish_cooldown_policy(&bonuses)?)
 }
@@ -367,6 +371,15 @@ mod tests {
             assert!(cooldown < previous && cooldown >= 7_500);
             previous = cooldown;
         }
+        // Events add to the same capped bucket.
+        let with_event = |lure, bp| {
+            manual_fishing_rod_cooldown_v3(lure, false, bp)
+                .unwrap()
+                .cooldown_millis
+        };
+        assert_eq!(with_event(None, 1_000), 9_091);
+        assert!(with_event(Some(10), 1_000) < 8_696);
+        assert_eq!(with_event(Some(10), 10_000), 7_500);
     }
 
     #[test]

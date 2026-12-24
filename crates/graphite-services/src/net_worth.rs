@@ -78,7 +78,7 @@ pub async fn estimated_net_worth_v1(
                    JOIN npc_price_entries e ON e.policy_version = a.version \
                         AND e.content_key = s.definition_key), 0) \
                + COALESCE((SELECT SUM((state->>'npc_value_money')::BIGINT) FROM item_instances \
-                   WHERE owner_player_id = $1 AND location = 'CATCH_BAG'), 0))::BIGINT",
+                   WHERE owner_player_id = $1 AND location IN ('CATCH_BAG', 'AQUARIUM')), 0))::BIGINT",
     )
     .bind(player_id)
     .fetch_one(&mut *tx)

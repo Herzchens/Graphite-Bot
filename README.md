@@ -11,7 +11,7 @@ Slash and text commands share the same handlers. Text commands use the `g` or `g
 - Account: `/help`, `/tos`, `/register`, `/profile`, `/stats`, `/level`, `/activity`, `/achievements`, `/leaderboard`, `/rebirth`, `/settings`, `/notifications`, `/case`, `/appeal`
 - Server: `/config`, `/chatxp`, `/events`
 - Money: `/balance`, `/bank`, `/transactions`, `/pay`, `/npc`, `/shop`, `/buy`, `/sell`, `/market`, `/trade`, `/lottery`
-- Storage: `/itembag`, `/catchbag`, `/locker`, `/storage`, `/item`, `/open`, `/discard`, `/trash`
+- Storage: `/itembag`, `/catchbag`, `/aquarium`, `/pokedex`, `/locker`, `/storage`, `/item`, `/open`, `/discard`, `/trash`
 - Equipment: `/equipment`, `/equip`, `/unequip`, `/forge`, `/smelt`, `/repair`, `/upgrade`, `/enchant`, `/combine`, `/master`, `/reroll`, `/slot`, `/soulbind`, `/unbind`
 - Gameplay: `/fish`, `/bait`, `/mine`, `/quest`, `/autominer`, `/autofisher`, `/clan`
 - Minigames: `/trivia`, `/wordchain`, `/wordle`, `/hangman`, `/typing`, `/guessr`, `/mathrush`, `/bombparty`, `/twotruths`, `/werewolf`, or `/minigame` for all of them

@@ -977,7 +977,7 @@ pub(crate) async fn automation_pickaxe(
     item_id: Uuid,
 ) -> Result<Option<AutomationPickaxe>, sqlx::Error> {
     let row = sqlx::query(
-        "SELECT i.current_durability, i.is_broken, d.data, \
+        "SELECT i.current_durability, i.is_broken, i.is_starter, d.data, \
                 (SELECT jsonb_object_agg(e.enchant_key, e.level) FROM item_instance_embedded_enchants e \
                   WHERE e.item_instance_id = i.id) AS enchants, \
                 (SELECT LEAST(x.upgrade_level, 1000)::BIGINT FROM item_instance_equipment_structural_state x \
@@ -985,7 +985,7 @@ pub(crate) async fn automation_pickaxe(
            FROM item_instances i \
            JOIN item_definition_versions d ON d.key = i.definition_key AND d.version = i.definition_version \
           WHERE i.id = $1 AND i.owner_player_id = $2 AND i.location = 'AUTOMATION_SLOT' \
-            AND d.is_ordinary_equipment FOR UPDATE OF i",
+            AND (i.is_starter OR d.is_ordinary_equipment) FOR UPDATE OF i",
     )
     .bind(item_id)
     .bind(player_id)
@@ -994,13 +994,20 @@ pub(crate) async fn automation_pickaxe(
     let Some(row) = row else {
         return Ok(None);
     };
+    let starter: bool = row.try_get("is_starter")?;
     let enchants: Option<serde_json::Value> = row.try_get("enchants")?;
     let level = row
         .try_get::<Option<i64>, _>("upgrade_level")?
+        .or(starter.then_some(0))
         .and_then(|level| u64::try_from(level).ok())
         .filter(|level| *level <= MAX_LIVE_UPGRADE_LEVEL);
     let data: serde_json::Value = row.try_get("data")?;
-    let durability: Option<i64> = row.try_get("current_durability")?;
+    // A starter tool never wears: Coal alone ends its trip.
+    let durability = if starter {
+        Some(crate::automation_trip::UNBREAKABLE)
+    } else {
+        row.try_get("current_durability")?
+    };
     let stats = data
         .get("tier")
         .and_then(serde_json::Value::as_str)

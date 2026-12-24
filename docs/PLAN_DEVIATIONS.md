@@ -3909,7 +3909,7 @@ Evidence: spec section 54 gives rules but no catalog. PROPOSED: five cosmetic ca
 
 ## Automation tool slot storage (PROPOSED representation)
 
-Evidence: spec gives each machine exactly one real ItemInstance tool slot. PROPOSED: an installed tool moves to a new `AUTOMATION_SLOT` location, so equip, trade, market, enchant, upgrade and repair (which require other locations) cannot touch it until removed. Starter tools are refused. Not smoke-tested on real Discord.
+Evidence: spec gives each machine exactly one real ItemInstance tool slot. PROPOSED: an installed tool moves to a new `AUTOMATION_SLOT` location, so equip, trade, market, enchant, upgrade and repair (which require other locations) cannot touch it until removed. Starter tools are accepted and never wear, so Coal alone ends their trip. Not smoke-tested on real Discord.
 
 ## Resource stack caps (owner-delegated; PROPOSED value)
 
@@ -4159,3 +4159,12 @@ Migration 0091. Values below are PROPOSED unless the specification fixes them.
 - **Net Worth** counts Money (with trade escrow, less liability), stacks, active listings and items in open trades at the system appraisal, fish at their stored value, books, forged gear, and machines at what they cost. Starter gear is worth nothing. Materials reserved by a running job are not counted.
 - **Restricted accounts** can always read `/case` and `/notifications` and use `/appeal`.
 - **Parser fix**: a message whose first character has several bytes, common in Vietnamese, panicked the message handler, which lost its chat XP and game input.
+
+## Aquarium, Pokédex, activity changes, event speed, freezes and starter tools
+
+- **Aquarium** (migration 0092): any fish in the Catch Bag can move in, and back out when the Catch Bag has room for its weight. Its fish cannot be sold until they are taken out, and count toward Net Worth.
+- **Pokédex** is derived from fish rows created by a manual cast. Rows survive selling and death, so it needs no table of its own. It shows the count and best weight per species.
+- **Switching activity**: after `/mine`, `/fish` waits the full 10 seconds from that action, and the reverse, whatever speed bonuses apply. The same activity still goes down to 7.5 seconds.
+- **Event speed** now also shortens `/fish`, in the same capped bucket as Lure and Gold rods.
+- **Hard Freeze** on the ACCOUNT, ECONOMY or EXPLOIT scope pauses smelting, forging, repairs and machine trips, as it already paused Bank interest. The five-minute maintenance sweep moves their end times, so up to one sweep at the start of a freeze still counts as working time.
+- **Starter tools** work in both machines, as the specification says. They never wear, so Coal, storage and the Experience Pool end the trip.

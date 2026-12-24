@@ -113,15 +113,18 @@ pub(crate) async fn start_fisher(
         .try_get::<Option<Uuid>, _>("tool_item_id")?
         .ok_or(AutomationError::NoTool)?;
     let rod: Option<(serde_json::Value, i64, i64, Option<serde_json::Value>)> = sqlx::query_as(
-        "SELECT d.data, i.current_durability, LEAST(x.upgrade_level, 1000)::BIGINT, \n                (SELECT jsonb_object_agg(e.enchant_key, e.level) FROM item_instance_embedded_enchants e \n                  WHERE e.item_instance_id = i.id) \n           FROM item_instances i \
+        "SELECT d.data, CASE WHEN i.is_starter THEN $3 ELSE i.current_durability END, \
+                LEAST(COALESCE(x.upgrade_level, 0), 1000)::BIGINT, \n                (SELECT jsonb_object_agg(e.enchant_key, e.level) FROM item_instance_embedded_enchants e \n                  WHERE e.item_instance_id = i.id) \n           FROM item_instances i \
            JOIN item_definition_versions d ON d.key = i.definition_key AND d.version = i.definition_version \
-           JOIN item_instance_equipment_structural_state x ON x.item_instance_id = i.id \
+           LEFT JOIN item_instance_equipment_structural_state x ON x.item_instance_id = i.id \
           WHERE i.id = $1 AND i.owner_player_id = $2 AND i.location = 'AUTOMATION_SLOT' \
-            AND d.is_ordinary_equipment AND NOT i.is_broken AND i.current_durability > 0 \
+            AND (i.is_starter OR (d.is_ordinary_equipment AND x.item_instance_id IS NOT NULL \
+                 AND NOT i.is_broken AND i.current_durability > 0)) \
           FOR UPDATE OF i",
     )
     .bind(tool)
     .bind(player_id)
+    .bind(crate::automation_trip::UNBREAKABLE)
     .fetch_optional(&mut **tx)
     .await?;
     let (data, durability, upgrade_level, enchants) =

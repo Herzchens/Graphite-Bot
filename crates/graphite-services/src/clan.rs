@@ -2,8 +2,7 @@
 //!
 //! Every change is one request-keyed operation serialized on the clan row. Weekly contribution is
 //! derived from manual Activity EXP earned since the later of the week start and joining, so leaving
-//! or being kicked removes it. Settlement, quests, rewards, Clan chat contribution and rename are not
-//! implemented. Name/tag charsets and invitation handling are PROPOSED.
+//! or being kicked removes it. Chat adds a third of its Account EXP. Name/tag charsets and invitation handling are PROPOSED.
 
 use blake3::Hasher;
 use graphite_core::OperationId;

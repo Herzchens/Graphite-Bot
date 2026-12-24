@@ -418,6 +418,9 @@ pub(crate) async fn insert_trip(
     Ok(())
 }
 
+/// The durability a trip plans with for a starter tool; far above any trip's wear.
+pub(crate) const UNBREAKABLE: i64 = 1 << 40;
+
 /// Applies a trip's wear. Mending then buys durability back at 8 AEXP each, before the Experience
 /// Pool; returns the AEXP left for the pool.
 pub(crate) async fn settle_tool(
@@ -427,13 +430,16 @@ pub(crate) async fn settle_tool(
     mending: bool,
     activity_xp: i64,
 ) -> Result<i64, AutomationError> {
-    let (current, max): (i64, i64) = sqlx::query_as(
+    let durability: Option<(i64, i64)> = sqlx::query_as(
         "SELECT current_durability::BIGINT, max_durability::BIGINT FROM item_instances \
-          WHERE id = $1 FOR UPDATE",
+          WHERE id = $1 AND NOT is_starter FOR UPDATE",
     )
     .bind(tool)
-    .fetch_one(&mut **tx)
+    .fetch_optional(&mut **tx)
     .await?;
+    let Some((current, max)) = durability else {
+        return Ok(activity_xp);
+    };
     let (left, activity_xp) = mended(current, max, wear, mending, activity_xp);
     sqlx::query(
         "UPDATE item_instances SET current_durability = $2, is_broken = ($2 = 0) WHERE id = $1",

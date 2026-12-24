@@ -234,6 +234,66 @@ async fn unlock_and_upgrade_spend_activity_xp_once_at_the_confirmed_price() {
 }
 
 #[tokio::test]
+async fn starter_tools_work_in_both_machines_and_never_wear() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (discord, player) = register(&store).await;
+    let key = || format!("test:automation:{}", Uuid::now_v7());
+    for (machine, code, tool) in [
+        (Machine::Miner, "MINER", "equipment.pickaxe.wood.starter"),
+        (Machine::Fisher, "FISHER", "equipment.rod.basic.starter"),
+    ] {
+        sqlx::query(
+            "INSERT INTO automation_machines (player_id, machine, levels, fuel_coal) \
+             VALUES ($1, $2, '{}'::jsonb, 1)",
+        )
+        .bind(player)
+        .bind(code)
+        .execute(store.pool())
+        .await
+        .unwrap();
+        let mut tx = store.pool().begin().await.unwrap();
+        let tool: Uuid = sqlx::query_scalar(
+            "UPDATE item_instances SET location = 'TOOL_LOCKER' \
+              WHERE owner_player_id = $1 AND definition_key = $2 RETURNING id",
+        )
+        .bind(player)
+        .bind(tool)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query("DELETE FROM equipment_slots WHERE item_instance_id = $1")
+            .bind(tool)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let tx = store.pool().begin().await.unwrap();
+        commit_automation_tool_request_v1(tx, discord, &key(), machine, Some(tool))
+            .await
+            .unwrap();
+        let (left, right) = issue_miner_challenge(store.pool(), discord, 0)
+            .await
+            .unwrap();
+        let answer = i32::from(left) + i32::from(right);
+        let trip = commit_automation_start_v1(store.pool(), discord, &key(), machine, 0, answer)
+            .await
+            .unwrap();
+        // One Coal's worth of work, not cut short by wear.
+        assert!(trip.cycles >= 3, "{trip:?}");
+        let state: (Option<i64>, bool) = sqlx::query_as(
+            "SELECT current_durability::BIGINT, is_broken FROM item_instances WHERE id = $1",
+        )
+        .bind(tool)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(state, (None, false));
+    }
+}
+
+#[tokio::test]
 async fn auto_fisher_stores_fish_and_delivers_them_once() {
     let Some(store) = test_store().await else {
         return;
