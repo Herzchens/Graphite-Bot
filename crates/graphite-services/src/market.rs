@@ -720,7 +720,7 @@ async fn return_listing(
     .execute(&mut **tx)
     .await?;
     if let Some(item_id) = listing.try_get::<Option<Uuid>, _>("item_instance_id")? {
-        return_from_escrow(tx, item_id, Escrow::Market, seller_id).await?;
+        return_from_escrow(tx, operation_id, item_id, Escrow::Market, seller_id).await?;
         return Ok(());
     }
     apply_stack_delivery_mutation(

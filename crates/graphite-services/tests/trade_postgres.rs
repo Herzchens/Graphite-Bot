@@ -477,3 +477,70 @@ async fn place(store: &PgStore, item: Uuid) -> (Uuid, String) {
         .await
         .unwrap()
 }
+
+#[tokio::test]
+async fn enchant_books_come_back_from_a_cancelled_trade_and_change_hands_once() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (alice, alice_id) = trader(&store).await;
+    let (bob, bob_id) = trader(&store).await;
+    let mut books = Vec::new();
+    for level in [3_i16, 5] {
+        let id = Uuid::now_v7();
+        let mut tx = store.pool().begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO item_instances (id, definition_key, definition_version, owner_player_id, \
+             created_by_operation_id, location) VALUES ($1, 'enchant.book.finished', 1, $2, \
+             (SELECT id FROM operations WHERE player_id = $2 LIMIT 1), 'ITEM_BAG')",
+        )
+        .bind(id)
+        .bind(alice_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO item_instance_finished_enchant_books (item_instance_id, enchant_key, level) \
+             VALUES ($1, 'SHARPNESS', $2)",
+        )
+        .bind(id)
+        .bind(level)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        books.push(id);
+    }
+    for settle in [false, true] {
+        let open = TradeAction::Open {
+            partner_discord_user_id: bob,
+        };
+        act(&store, alice, open).await.unwrap();
+        let mut revision = 0;
+        for book in &books {
+            let offered = act(&store, alice, offer_item(&book.to_string(), 1)).await;
+            revision = offered.unwrap().revision;
+        }
+        act(&store, alice, TradeAction::Lock).await.unwrap();
+        for book in &books {
+            let held = (alice_id, "TRADE_ESCROW".to_owned());
+            assert_eq!(place(&store, *book).await, held);
+        }
+        if !settle {
+            act(&store, alice, TradeAction::Cancel).await.unwrap();
+            for book in &books {
+                let held = (alice_id, "ITEM_BAG".to_owned());
+                assert_eq!(place(&store, *book).await, held);
+            }
+            continue;
+        }
+        act(&store, bob, TradeAction::Lock).await.unwrap();
+        let confirm = TradeAction::Confirm { revision };
+        act(&store, alice, confirm.clone()).await.unwrap();
+        assert!(act(&store, bob, confirm).await.unwrap().committed);
+        for book in &books {
+            let held = (bob_id, "ITEM_BAG".to_owned());
+            assert_eq!(place(&store, *book).await, held);
+        }
+    }
+}

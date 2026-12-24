@@ -508,3 +508,121 @@ async fn place(store: &PgStore, item: Uuid) -> (Uuid, String) {
         .await
         .unwrap()
 }
+
+/// Fills the Item Bag to the last slot, or empties it again.
+async fn fill_bag(store: &PgStore, player: Uuid, full: bool) {
+    let sql = if full {
+        "INSERT INTO item_instances (id, definition_key, definition_version, owner_player_id, \
+         created_by_operation_id, location) \
+         SELECT gen_random_uuid(), 'equipment.sword.iron', 1, $1, \
+                (SELECT id FROM operations WHERE player_id = $1 LIMIT 1), 'ITEM_BAG' \
+           FROM generate_series(1, 2000)"
+    } else {
+        "UPDATE item_instances SET location = 'DESTROYED' WHERE owner_player_id = $1 \
+            AND location = 'ITEM_BAG' AND definition_key = 'equipment.sword.iron'"
+    };
+    sqlx::query(sql)
+        .bind(player)
+        .execute(store.pool())
+        .await
+        .unwrap();
+}
+
+async fn waiting(store: &PgStore, item: Uuid) -> i64 {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pending_asset_deliveries WHERE item_instance_id = $1 AND state = 'PENDING'",
+    )
+    .bind(item)
+    .fetch_one(store.pool())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn an_enchant_book_is_sold_once_and_waits_when_the_bag_is_full() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (seller, seller_id) = register(&store).await;
+    let (buyer, buyer_id) = register(&store).await;
+    let (rival, rival_id) = register(&store).await;
+    for player in [seller_id, buyer_id, rival_id] {
+        set_wallet(&store, player, 100_000_000).await;
+    }
+    let book = Uuid::now_v7();
+    let mut tx = store.pool().begin().await.unwrap();
+    for statement in [
+        "INSERT INTO item_instances (id, definition_key, definition_version, owner_player_id, \
+         created_by_operation_id, location) SELECT $1, 'enchant.book.finished', 1, $2, \
+                (SELECT id FROM operations WHERE player_id = $2 LIMIT 1), 'ITEM_BAG'",
+        "INSERT INTO item_instance_finished_enchant_books (item_instance_id, enchant_key, level) \
+         SELECT $1, 'SHARPNESS', 5 WHERE $2::UUID IS NOT NULL",
+    ] {
+        sqlx::query(statement)
+            .bind(book)
+            .bind(seller_id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+    let text = book.to_string();
+    let list = async |who, price| {
+        let tx = begin(&store).await;
+        commit_market_list_request_v1(tx, who, &key(), &text, 1, price).await
+    };
+    assert!(list(buyer, 60_000).await.is_err(), "not the owner");
+
+    // Listed twice at once: one listing.
+    let (one, two) = tokio::join!(list(seller, 60_000), list(seller, 60_000));
+    assert_eq!(u8::from(one.is_ok()) + u8::from(two.is_ok()), 1);
+    let listed = one.or(two).unwrap();
+    assert!(listed.fee > 0);
+    let label = browse_market(store.pool(), buyer, Some("book sharpness"))
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|listing| listing.number == listed.number)
+        .and_then(|listing| listing.label);
+    assert_eq!(label.as_deref(), Some("Enchant Book: SHARPNESS 5"));
+
+    // Both buyers have a full Item Bag: one pays and the book waits for room.
+    fill_bag(&store, buyer_id, true).await;
+    fill_bag(&store, rival_id, true).await;
+    let buy = async |who| {
+        let tx = begin(&store).await;
+        commit_market_buy_request_v1(tx, who, &key(), listed.number, 1).await
+    };
+    let (one, two) = tokio::join!(buy(buyer), buy(rival));
+    assert_eq!(u8::from(one.is_ok()) + u8::from(two.is_ok()), 1);
+    let (winner, winner_id) = if one.is_ok() {
+        (buyer, buyer_id)
+    } else {
+        (rival, rival_id)
+    };
+    let held = (winner_id, "TEMP_OVERFLOW".to_owned());
+    assert_eq!(place(&store, book).await, held);
+    assert_eq!(waiting(&store, book).await, 1);
+    assert!(list(winner, 60_000).await.is_err(), "it has not arrived");
+
+    fill_bag(&store, winner_id, false).await;
+    graphite_services::claim_pending_deliveries_v1(store.pool(), winner)
+        .await
+        .unwrap();
+    let held = (winner_id, "ITEM_BAG".to_owned());
+    assert_eq!(place(&store, book).await, held);
+    assert_eq!(waiting(&store, book).await, 0);
+
+    // The same book may have to wait a second time, now on its way back from an expired listing.
+    let again = list(winner, 60_000).await.unwrap();
+    fill_bag(&store, winner_id, true).await;
+    sqlx::query("UPDATE market_listings SET expires_at = now() WHERE number = $1")
+        .bind(again.number)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    return_expired_listings_v1(store.pool()).await.unwrap();
+    let held = (winner_id, "TEMP_OVERFLOW".to_owned());
+    assert_eq!(place(&store, book).await, held);
+    assert_eq!(waiting(&store, book).await, 1);
+}

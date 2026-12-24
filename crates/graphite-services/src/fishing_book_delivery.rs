@@ -137,7 +137,7 @@ pub(crate) async fn deliver_direct_book(
         || enchant_key != candidate.enchant.persisted_key()
         || level != i16::from(candidate.level)
         || row.try_get::<bool, _>("is_account_bound")?
-        || row.try_get::<bool, _>("is_tradeable")?
+        || !row.try_get::<bool, _>("is_tradeable")?
         || row.try_get::<bool, _>("is_sellable")?
         || row.try_get::<bool, _>("is_discardable")?
         || row.try_get::<bool, _>("is_enchantable")?
@@ -156,7 +156,7 @@ pub(crate) async fn deliver_direct_book(
     })
 }
 
-/// Delivers one finished Enchant Book to the Item Bag; transfer and liquidation stay disabled.
+/// Delivers one finished Enchant Book to the Item Bag; it can change hands but not be sold to the NPC.
 pub(crate) async fn issue_finished_book(
     tx: &mut Transaction<'_, Postgres>,
     operation_id: Uuid,
@@ -176,7 +176,7 @@ pub(crate) async fn issue_finished_book(
             definition_version: FINISHED_ENCHANT_BOOK_DEFINITION_VERSION,
             flags: UniqueItemInstanceFlags {
                 is_account_bound: false,
-                is_tradeable: false,
+                is_tradeable: true,
                 is_sellable: false,
                 is_discardable: false,
                 is_enchantable: false,

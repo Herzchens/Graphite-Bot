@@ -73,7 +73,7 @@ async fn fishing_finished_book_delivery_is_unique_typed_and_exactly_replay_safe(
     );
     assert_eq!(row.try_get::<String, _>("location").unwrap(), "ITEM_BAG");
     assert!(!row.try_get::<bool, _>("is_account_bound").unwrap());
-    assert!(!row.try_get::<bool, _>("is_tradeable").unwrap());
+    assert!(row.try_get::<bool, _>("is_tradeable").unwrap());
     assert!(!row.try_get::<bool, _>("is_sellable").unwrap());
     assert!(!row.try_get::<bool, _>("is_discardable").unwrap());
     assert!(!row.try_get::<bool, _>("is_enchantable").unwrap());

@@ -349,6 +349,56 @@ pub async fn apply_unique_item_bag_delivery_mutation(
     Ok(receipt)
 }
 
+/// Puts an existing item that belongs to `player_id` and waits in escrow into the Item Bag, or
+/// into the pending deliveries when the bag is full. Returns whether it is pending. The caller
+/// owns the operation and has checked that the item may move.
+pub async fn place_unique_item_in_bag(
+    tx: &mut Transaction<'_, Postgres>,
+    operation_id: Uuid,
+    player_id: Uuid,
+    item_instance_id: Uuid,
+    escrow_location: &str,
+) -> Result<bool, UniqueItemBagDeliveryMutationError> {
+    let level: i64 = sqlx::query_scalar(
+        "SELECT item_bag_level FROM player_storage_profiles WHERE player_id = $1 \
+         FOR NO KEY UPDATE",
+    )
+    .bind(player_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(UniqueItemBagDeliveryMutationError::PlayerNotFound)?;
+    let pending = item_bag_used_slots(tx, player_id).await? >= item_bag_capacity_slots(level)?;
+    let moved = sqlx::query(
+        "UPDATE item_instances SET location = $4 \
+          WHERE id = $1 AND owner_player_id = $2 AND location = $3",
+    )
+    .bind(item_instance_id)
+    .bind(player_id)
+    .bind(escrow_location)
+    .bind(if pending { "TEMP_OVERFLOW" } else { "ITEM_BAG" })
+    .execute(&mut **tx)
+    .await?;
+    if moved.rows_affected() != 1 {
+        return Err(UniqueItemBagDeliveryMutationError::PendingDeliveryIntegrityMismatch);
+    }
+    if pending {
+        sqlx::query(
+            "INSERT INTO pending_asset_deliveries (id, operation_id, mutation_key, player_id, \
+             definition_key, definition_version, quantity, desired_location, reason, \
+             item_instance_id) \
+             SELECT $1, $2, 'item:' || id, $3, definition_key, definition_version, 1, \
+                    'ITEM_BAG', 'CAPACITY', id FROM item_instances WHERE id = $4",
+        )
+        .bind(OperationId::new().as_uuid())
+        .bind(operation_id)
+        .bind(player_id)
+        .bind(item_instance_id)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(pending)
+}
+
 /// Claims item-linked PENDING Item Bag deliveries FIFO until the next unique item would exceed
 /// capacity. The caller owns the operation and transaction; claim replay never moves an item twice.
 pub async fn claim_pending_unique_item_bag_deliveries(

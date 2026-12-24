@@ -16,6 +16,7 @@ pub use transactional_unique_item_bag::{
     UniqueItemBagDeliveryMutationReceipt, UniqueItemBagDeliveryMutationRequest,
     UniqueItemBagPendingClaimReceipt, UniqueItemInstanceFlags,
     apply_unique_item_bag_delivery_mutation, claim_pending_unique_item_bag_deliveries,
+    place_unique_item_in_bag,
 };
 
 use graphite_core::{OperationId, RootSeed};
