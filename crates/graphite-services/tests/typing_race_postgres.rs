@@ -67,11 +67,24 @@ async fn typing_race_requires_the_exact_visible_text() {
     reset_cooldown(&store, player).await;
     play(&store, user, start.clone()).await.unwrap();
     let text = canonical(&store, player).await;
+    // Thirty of the 45 seconds have passed.
+    sqlx::query(
+        "UPDATE minigame_typing_runs SET deadline = clock_timestamp() + interval '15 seconds' \
+          WHERE player_id = $1",
+    )
+    .bind(player)
+    .execute(store.pool())
+    .await
+    .unwrap();
     let solved = play(&store, user, TypingInput::Submit(format!(" {text}\n")))
         .await
         .unwrap();
     assert_eq!(solved.status, TypingStatus::Solved);
     assert_eq!(solved.reward.unwrap().money, 500);
+    let expected = i64::try_from(text.chars().count()).unwrap() * 12 / 30;
+    let (speed, best) = solved.wpm.unwrap();
+    assert!((speed - expected).abs() <= 1, "{speed} {expected}");
+    assert_eq!(speed, best);
     let wallet: i64 = sqlx::query_scalar("SELECT wallet FROM player_balances WHERE player_id = $1")
         .bind(player)
         .fetch_one(store.pool())

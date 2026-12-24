@@ -22,7 +22,9 @@ async fn reports_are_private_deduplicated_limited_and_retained_for_thirty_days()
     let spectator = base + 20;
     let operator = base + 30;
 
-    truths_create_v1(pool, guild, channel, a).await.unwrap();
+    truths_create_v1(pool, guild, channel, a, None, None)
+        .await
+        .unwrap();
     truths_join_v1(pool, channel, b).await.unwrap();
     truths_join_v1(pool, channel, c).await.unwrap();
 

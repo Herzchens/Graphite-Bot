@@ -123,10 +123,12 @@ mod manual_mining_combat;
 mod market;
 mod master_enchant;
 mod master_service;
+mod math_problems;
 mod math_room;
 mod math_rush;
 mod mending;
 mod minigame_envelope;
+mod minigame_records;
 mod mining_aexp;
 mod mining_capability;
 mod mining_death;
@@ -727,6 +729,7 @@ pub use master_enchant::{
     plan_master_full_repair_charge_use, preview_master_ii_upgrade,
 };
 pub use master_service::{MasterAction, MasterError, MasterReceiptV1, commit_master_request_v1};
+pub use math_problems::MathProfile;
 pub use math_room::{
     MathRoomEvent, MathRoomMode, RoomInput, RoomStep, math_coop_channel_active,
     math_coop_message_v1, math_coop_skip_v1, math_room_create_v1, math_room_input_v1,
@@ -742,6 +745,7 @@ pub use mending::{
     resolve_mending_from_new_aexp,
 };
 pub use minigame_envelope::{EnvelopeError, MinigameRewardV1};
+pub use minigame_records::{MinigameRecord, minigame_records_v1};
 pub use mining_aexp::manual_mining_base_aexp;
 pub use mining_capability::{
     MiningCapabilityClass, MiningCapabilityError, mining_pickaxe_allows_resource,

@@ -22,6 +22,7 @@ use uuid::Uuid;
 use crate::minigame_envelope::{
     EnvelopeError, MinigameRewardV1, SoloGame, pay_minigame_reward, solo_game_live, solo_start_wait,
 };
+use crate::minigame_records::record_game;
 use crate::request_operation::{
     RequestOperationError, RequestResolution, finalize_request_operation, lock_request_operation,
 };
@@ -92,6 +93,9 @@ pub struct TypingReceiptV1 {
     pub prompt: Option<String>,
     pub seconds: i32,
     pub reward: Option<MinigameRewardV1>,
+    /// Words of five characters per minute, and the best so far in this language and class.
+    #[serde(default)]
+    pub wpm: Option<(i64, i64)>,
 }
 
 #[derive(Debug, Error)]
@@ -172,6 +176,12 @@ pub(crate) fn matches_canonical(canonical: &str, submission: &str) -> bool {
     submission.nfc().collect::<String>().trim() == canonical
 }
 
+/// The standard measure: five characters are one word.
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+pub(crate) fn words_per_minute(characters: usize, seconds: f64) -> i64 {
+    (characters as f64 * 12.0 / seconds.max(0.1)).round() as i64
+}
+
 pub async fn commit_typing_request_v1(
     mut tx: Transaction<'_, Postgres>,
     discord_user_id: u64,
@@ -217,7 +227,8 @@ pub async fn commit_typing_request_v1(
         .execute(&mut *tx)
         .await?;
     let row = sqlx::query(
-        "SELECT class, canonical, deadline <= clock_timestamp() AS expired \
+        "SELECT class, language, canonical, deadline <= clock_timestamp() AS expired, \
+                EXTRACT(EPOCH FROM (deadline - clock_timestamp()))::DOUBLE PRECISION AS left \
            FROM minigame_typing_runs WHERE player_id = $1 FOR UPDATE",
     )
     .bind(player_id)
@@ -230,6 +241,7 @@ pub async fn commit_typing_request_v1(
         prompt: None,
         seconds: 0,
         reward: None,
+        wpm: None,
     };
     let expired = match &row {
         Some(row) => row.try_get::<bool, _>("expired")?,
@@ -262,15 +274,21 @@ pub async fn commit_typing_request_v1(
             let text = generate_prompt(&mut rng, language, min, max)
                 .ok_or(TypingError::InvalidStoredState)?;
             sqlx::query(
-                "INSERT INTO minigame_typing_runs (player_id, class, canonical, deadline) \
-                 VALUES ($1, $2, $3, clock_timestamp() + $4 * interval '1 second') \
+                "INSERT INTO minigame_typing_runs (player_id, class, canonical, deadline, language) \
+                 VALUES ($1, $2, $3, clock_timestamp() + $4 * interval '1 second', $5) \
                  ON CONFLICT (player_id) DO UPDATE SET class = EXCLUDED.class, \
-                     canonical = EXCLUDED.canonical, deadline = EXCLUDED.deadline",
+                     canonical = EXCLUDED.canonical, deadline = EXCLUDED.deadline, \
+                     language = EXCLUDED.language",
             )
             .bind(player_id)
             .bind(class.code())
             .bind(&text)
             .bind(seconds)
+            .bind(if language == TypingLanguage::English {
+                "EN"
+            } else {
+                "VI"
+            })
             .execute(&mut *tx)
             .await?;
             sqlx::query(
@@ -292,7 +310,19 @@ pub async fn commit_typing_request_v1(
             let canonical: String = row.try_get("canonical")?;
             let class = TypingClass::from_code(row.try_get("class")?)
                 .ok_or(TypingError::InvalidStoredState)?;
-            if matches_canonical(&canonical, &text) {
+            let exact = matches_canonical(&canonical, &text);
+            let speed = exact.then(|| {
+                let seconds = f64::from(class.profile().2) - row.get::<f64, _>("left");
+                words_per_minute(canonical.chars().count(), seconds)
+            });
+            let game = format!(
+                "typing.{}.{}",
+                row.try_get::<String, _>("language")?.to_lowercase(),
+                class.code()
+            );
+            let best = record_game(&mut tx, player_id, &game, exact, speed).await?;
+            receipt.wpm = speed.zip(best);
+            if exact {
                 receipt.status = TypingStatus::Solved;
                 receipt.reward = Some(
                     pay_minigame_reward(

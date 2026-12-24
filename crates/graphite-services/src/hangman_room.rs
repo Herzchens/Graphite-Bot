@@ -4,21 +4,20 @@
 //! the whole word as a normal channel message (so a member's one-letter chat is a guess), and the
 //! board settles on a solve, six mistakes or 10 minutes without a guess. Race gives every player
 //! an independent board for the same secret with private guesses (slash only) and lasts 4
-//! minutes; solvers rank by fewer mistakes then earlier finish. Secrets are the 6-8 letter common
-//! words; 2-8 players; no Thread surface or category/difficulty packs yet.
+//! minutes; solvers rank by fewer mistakes then earlier finish. Secrets are the Normal ones of
+//! Hangman Solo; 2-8 players.
 
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex};
 
-use graphite_content::words::common_english_words;
-use graphite_core::{DomainRng, OperationId, RootSeed};
+use graphite_core::OperationId;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::bomb_party::{
-    BombError, claim_lease, constraint_of, lock_match, settle, snowflake, unsnowflake,
+    BombError, Draw, claim_lease, constraint_of, lock_match, settle, snowflake, unsnowflake,
 };
-use crate::hangman_solo::{MAX_MISTAKES, shown};
+use crate::hangman_solo::{HangmanDifficulty, MAX_MISTAKES, pick_secret, plain, shown};
 
 const GAME: &str = "HANGMAN_ROOM";
 const MAX_PLAYERS: usize = 8;
@@ -55,6 +54,7 @@ pub enum HangmanRoomEvent {
     Started {
         mode: HangmanRoomMode,
         mask: String,
+        category: String,
     },
     /// A shared Co-op guess; `mask` is the board afterwards.
     CoopGuess {
@@ -246,35 +246,23 @@ pub async fn hangman_room_start_v1(
     } else {
         HangmanRoomMode::CoOp
     };
-    let secrets: Vec<&str> = common_english_words()
-        .iter()
-        .copied()
-        .filter(|word| (6..=8).contains(&word.len()))
-        .collect();
-    let count = u64::try_from(secrets.len()).map_err(|_| BombError::NoPrompt)?;
-    let index = DomainRng::derive(
-        RootSeed::generate(),
-        OperationId::new(),
-        "minigame.hangman_room.v1",
-    )
-    .sample_uniform_below(count)
-    .ok()
-    .and_then(|index| usize::try_from(index).ok())
-    .ok_or(BombError::NoPrompt)?;
-    let secret = secrets[index];
+    let mut draw = Draw::new();
+    let (category, secret) = pick_secret(HangmanDifficulty::Normal, |bound| draw.below(bound).ok())
+        .ok_or(BombError::NoPrompt)?;
     let minutes = if mode == HangmanRoomMode::Race {
         RACE_MINUTES
     } else {
         COOP_IDLE_MINUTES
     };
     sqlx::query(
-        "INSERT INTO minigame_hangman_room (match_id, mode, secret, started_at, deadline) \
-         VALUES ($1, $2, $3, clock_timestamp(), clock_timestamp() + $4 * interval '1 minute')",
+        "INSERT INTO minigame_hangman_room (match_id, mode, secret, category, started_at, deadline) \
+         VALUES ($1, $2, $3, $5, clock_timestamp(), clock_timestamp() + $4 * interval '1 minute')",
     )
     .bind(open.id)
     .bind(mode.code())
     .bind(secret)
     .bind(minutes)
+    .bind(category)
     .execute(&mut *tx)
     .await?;
     sqlx::query("UPDATE minigame_matches SET state = 'ACTIVE' WHERE id = $1")
@@ -286,6 +274,7 @@ pub async fn hangman_room_start_v1(
     Ok(vec![HangmanRoomEvent::Started {
         mode,
         mask: shown(secret, ""),
+        category: category.to_owned(),
     }])
 }
 
@@ -324,13 +313,16 @@ enum Guess {
 }
 
 fn parse_guess(text: &str, secret: &str) -> Option<Guess> {
-    let word = text.trim().to_lowercase();
-    if !word.bytes().all(|byte| byte.is_ascii_lowercase()) {
+    let word = plain(text);
+    if !word
+        .bytes()
+        .all(|byte| byte.is_ascii_lowercase() || byte == b' ')
+    {
         return None;
     }
     match word.len() {
         1 => word.chars().next().map(Guess::Letter),
-        length if length == secret.len() => Some(Guess::Answer(word)),
+        length if length == plain(secret).len() => Some(Guess::Answer(word)),
         _ => None,
     }
 }
@@ -369,7 +361,7 @@ impl Board {
                 if self.wrong.contains(answer) {
                     return None;
                 }
-                if answer == secret {
+                if *answer == plain(secret) {
                     // Reveal the board but keep earlier misses so the mistake count stays right.
                     for letter in secret.chars() {
                         if !self.letters.contains(letter) {

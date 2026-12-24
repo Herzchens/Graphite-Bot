@@ -1,9 +1,11 @@
 //! Hangman Solo (Spec §93.13): English, six mistakes.
 //!
-//! PROPOSED: one uncategorised pool of common words, difficulty by length (Easy 9-12, Normal 6-8,
-//! Hard 4-5 letters); an abandoned board is closed by the next Hangman input. Categories, phrases,
-//! gallows art, Daily, Co-op and Race are not implemented.
+//! PROPOSED: a category is drawn first and then one of its secrets, so a long category is not more
+//! likely. Difficulty of a categorised secret follows its number of different letters (Easy 8+,
+//! Normal 6-7, Hard up to 5); common words go by length (Easy 9-12, Normal 6-8, Hard 4-5). An
+//! abandoned board is closed by the next Hangman input.
 
+use graphite_content::hangman::hangman_secrets;
 use graphite_content::words::common_english_words;
 use graphite_core::{DomainRng, OperationId, RootSeed};
 use graphite_progression::lock_account_xp_settlement_context;
@@ -16,6 +18,7 @@ use uuid::Uuid;
 use crate::minigame_envelope::{
     EnvelopeError, MinigameRewardV1, SoloGame, pay_minigame_reward, solo_game_live, solo_start_wait,
 };
+use crate::minigame_records::record_game;
 use crate::request_operation::{
     RequestOperationError, RequestResolution, finalize_request_operation, lock_request_operation,
 };
@@ -45,6 +48,54 @@ impl HangmanDifficulty {
             Self::Hard => 4..=5,
         }
     }
+
+    fn fits(self, secret: &str) -> bool {
+        let letters: std::collections::HashSet<char> =
+            secret.chars().filter(char::is_ascii_lowercase).collect();
+        match self {
+            Self::Easy => letters.len() >= 8,
+            Self::Normal => (6..=7).contains(&letters.len()),
+            Self::Hard => letters.len() <= 5,
+        }
+    }
+}
+
+const COMMON_WORDS: &str = "Common words";
+
+/// Draws `(category, secret)`; `below` returns a uniform number under its argument.
+pub(crate) fn pick_secret(
+    difficulty: HangmanDifficulty,
+    mut below: impl FnMut(usize) -> Option<usize>,
+) -> Option<(&'static str, &'static str)> {
+    let mut pools: Vec<(&str, Vec<&str>)> = vec![(
+        COMMON_WORDS,
+        common_english_words()
+            .iter()
+            .copied()
+            .filter(|word| difficulty.lengths().contains(&word.len()))
+            .collect(),
+    )];
+    for secret in hangman_secrets()
+        .iter()
+        .filter(|secret| difficulty.fits(secret.text))
+    {
+        match pools.last_mut() {
+            Some((category, pool)) if *category == secret.category => pool.push(secret.text),
+            _ => pools.push((secret.category, vec![secret.text])),
+        }
+    }
+    let (category, pool) = pools.get(below(pools.len())?)?;
+    Some((category, pool.get(below(pool.len())?)?))
+}
+
+/// Lowercase letters with single spaces, so that case and punctuation do not matter.
+pub(crate) fn plain(answer: &str) -> String {
+    let letters: String = answer
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .collect();
+    letters.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -69,6 +120,8 @@ pub struct HangmanReceiptV1 {
     pub status: HangmanStatus,
     /// The secret with unrevealed letters as `_`.
     pub shown: String,
+    #[serde(default)]
+    pub category: String,
     pub letters: String,
     pub mistakes: usize,
     /// Revealed only once the board is lost.
@@ -123,7 +176,7 @@ pub(crate) fn shown(secret: &str, letters: &str) -> String {
     secret
         .chars()
         .map(|letter| {
-            if letters.contains(letter) {
+            if !letter.is_alphabetic() || letters.contains(letter) {
                 letter
             } else {
                 '_'
@@ -174,7 +227,7 @@ pub async fn commit_hangman_request_v1(
         .execute(&mut *tx)
         .await?;
     let row = sqlx::query(
-        "SELECT secret, difficulty, letters, wrong_answers, \
+        "SELECT secret, category, difficulty, letters, wrong_answers, \
          expires_at <= clock_timestamp() AS expired, \
          next_input_at > clock_timestamp() AS early \
          FROM minigame_hangman_runs WHERE player_id = $1 FOR UPDATE",
@@ -191,6 +244,7 @@ pub async fn commit_hangman_request_v1(
         player_id,
         status: HangmanStatus::Active,
         shown: String::new(),
+        category: String::new(),
         letters: String::new(),
         mistakes: 0,
         secret: None,
@@ -199,7 +253,8 @@ pub async fn commit_hangman_request_v1(
     match (input, row) {
         (HangmanInput::Start(_), Some(_)) if !expired => return Err(HangmanError::BoardOpen),
         (HangmanInput::Start(difficulty), _) => {
-            let secret = start(&mut tx, operation_id, player_id, difficulty).await?;
+            let (category, secret) = start(&mut tx, operation_id, player_id, difficulty).await?;
+            category.clone_into(&mut receipt.category);
             receipt.shown = shown(secret, "");
         }
         (_, None) => return Err(HangmanError::NoBoard),
@@ -213,6 +268,7 @@ pub async fn commit_hangman_request_v1(
                 return Err(HangmanError::TooFast);
             }
             let secret: String = row.try_get("secret")?;
+            receipt.category = row.try_get("category")?;
             let difficulty: i16 = row.try_get("difficulty")?;
             let mut letters: String = row.try_get("letters")?;
             let mut wrong: Vec<String> = row.try_get("wrong_answers")?;
@@ -226,10 +282,11 @@ pub async fn commit_hangman_request_v1(
                     solved = !shown(&secret, &letters).contains('_');
                 }
                 HangmanInput::Answer(answer) => {
+                    let answer = plain(&answer);
                     if wrong.contains(&answer) {
                         return Err(HangmanError::Repeated);
                     }
-                    if answer == secret {
+                    if answer == plain(&secret) {
                         solved = true;
                     } else {
                         wrong.push(answer);
@@ -248,6 +305,9 @@ pub async fn commit_hangman_request_v1(
                 shown(&secret, &letters)
             };
             receipt.letters.clone_from(&letters);
+            if solved || receipt.mistakes >= MAX_MISTAKES {
+                record_game(&mut tx, player_id, "hangman", solved, None).await?;
+            }
             if solved {
                 receipt.status = HangmanStatus::Solved;
                 receipt.reward = Some(
@@ -307,7 +367,7 @@ async fn start(
     operation_id: Uuid,
     player_id: Uuid,
     difficulty: HangmanDifficulty,
-) -> Result<&'static str, HangmanError> {
+) -> Result<(&'static str, &'static str), HangmanError> {
     if solo_game_live(tx, player_id).await? {
         return Err(HangmanError::OtherGameLive);
     }
@@ -323,33 +383,29 @@ async fn start(
         root.try_into()
             .map_err(|_| HangmanError::InvalidStoredState)?,
     );
-    let secrets: Vec<&'static str> = common_english_words()
-        .iter()
-        .copied()
-        .filter(|word| difficulty.lengths().contains(&word.len()))
-        .collect();
-    let index = DomainRng::derive(
+    let mut rng = DomainRng::derive(
         root,
         OperationId::from_uuid(operation_id),
-        "minigame.hangman.v1",
-    )
-    .sample_uniform_below(
-        u64::try_from(secrets.len()).map_err(|_| HangmanError::InvalidStoredState)?,
-    )
-    .ok()
-    .and_then(|index| usize::try_from(index).ok())
+        "minigame.hangman.v2",
+    );
+    let (category, secret) = pick_secret(difficulty, |bound| {
+        let index = rng.sample_uniform_below(u64::try_from(bound).ok()?).ok()?;
+        usize::try_from(index).ok()
+    })
     .ok_or(HangmanError::InvalidStoredState)?;
     sqlx::query(
         "INSERT INTO minigame_hangman_runs \
-         (player_id, secret, difficulty, expires_at, next_input_at) \
-         VALUES ($1, $2, $3, clock_timestamp() + interval '5 minutes', clock_timestamp()) \
+         (player_id, secret, difficulty, category, expires_at, next_input_at) \
+         VALUES ($1, $2, $3, $4, clock_timestamp() + interval '5 minutes', clock_timestamp()) \
          ON CONFLICT (player_id) DO UPDATE SET secret = EXCLUDED.secret, letters = '', \
+         category = EXCLUDED.category, \
          wrong_answers = '{}', difficulty = EXCLUDED.difficulty, \
          expires_at = EXCLUDED.expires_at, next_input_at = EXCLUDED.next_input_at",
     )
     .bind(player_id)
-    .bind(secrets[index])
+    .bind(secret)
     .bind(difficulty.code())
+    .bind(category)
     .execute(&mut **tx)
     .await?;
     sqlx::query(
@@ -358,12 +414,36 @@ async fn start(
     .bind(player_id)
     .execute(&mut **tx)
     .await?;
-    Ok(secrets[index])
+    Ok((category, secret))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{shown, solve_money};
+    use super::{HangmanDifficulty, pick_secret, plain, shown, solve_money};
+
+    #[test]
+    fn every_difficulty_draws_from_many_categories() {
+        for difficulty in [
+            HangmanDifficulty::Easy,
+            HangmanDifficulty::Normal,
+            HangmanDifficulty::Hard,
+        ] {
+            let categories: std::collections::HashSet<&str> = (0..64)
+                .filter_map(|pool| {
+                    let mut draws = [pool, 0].into_iter();
+                    pick_secret(difficulty, |bound| draws.next().map(|n| n % bound))
+                })
+                .map(|(category, _)| category)
+                .collect();
+            assert!(categories.len() >= 8, "{difficulty:?}: {categories:?}");
+        }
+    }
+
+    #[test]
+    fn phrases_show_their_spaces_and_accept_any_punctuation() {
+        assert_eq!(shown("don't stop", "o"), "_o_'_ __o_");
+        assert_eq!(plain("  Don’t   STOP! "), plain("don't stop"));
+    }
 
     #[test]
     fn money_follows_difficulty_and_mistake_quality() {

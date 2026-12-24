@@ -1,7 +1,7 @@
 //! Two Truths and a Lie (Spec §93.18) on the shared match container.
 //!
 //! PROPOSED: 3-12 players; seats are shuffled once and every player authors once in seat order.
-//! Defaults only: author 90 s, vote 45 s, reveal 10 s (no owner-configured deadlines). Author and
+//! Author 90 s and vote 45 s unless the owner chose other deadlines; reveal 10 s. Author and
 //! voter inputs are private (slash command only); the three statements are posted publicly when
 //! voting opens, after Graphite shuffles their order. UGC is limited to 1-180 characters after
 //! normalization and may not contain mentions or links; there is no report flow yet because
@@ -98,7 +98,16 @@ pub async fn truths_create_v1(
     guild_id: u64,
     channel_id: u64,
     owner: u64,
+    author_seconds: Option<i32>,
+    vote_seconds: Option<i32>,
 ) -> Result<TruthsOutcome, BombError> {
+    let author_seconds = author_seconds.unwrap_or(SUBMIT_SECONDS);
+    let vote_seconds = vote_seconds.unwrap_or(VOTE_SECONDS);
+    if !(30..=180).contains(&author_seconds) || !(15..=90).contains(&vote_seconds) {
+        return Err(BombError::BadStatement(
+            "authors get 30-180 seconds and votes 15-90 seconds",
+        ));
+    }
     let (guild, channel, owner) = (
         snowflake(guild_id)?,
         snowflake(channel_id)?,
@@ -108,14 +117,17 @@ pub async fn truths_create_v1(
     let mut tx = pool.begin().await?;
     sqlx::query(
         "INSERT INTO minigame_matches (id, game, guild_id, channel_id, language, owner_discord, \
-                state, lobby_expires_at) \
-         VALUES ($1, $2, $3, $4, 'EN', $5, 'LOBBY', clock_timestamp() + interval '10 minutes')",
+                state, lobby_expires_at, author_seconds, vote_seconds) \
+         VALUES ($1, $2, $3, $4, 'EN', $5, 'LOBBY', clock_timestamp() + interval '10 minutes', \
+                 $6, $7)",
     )
     .bind(id)
     .bind(GAME)
     .bind(guild)
     .bind(channel)
     .bind(owner)
+    .bind(author_seconds)
+    .bind(vote_seconds)
     .execute(&mut *tx)
     .await
     .map_err(|error| {
@@ -214,7 +226,8 @@ pub async fn truths_start_v1(
     }
     sqlx::query(
         "INSERT INTO minigame_truths_state (match_id, author_seat, phase, phase_deadline) \
-         VALUES ($1, 0, 'SUBMIT', clock_timestamp() + $2 * interval '1 second')",
+         VALUES ($1, 0, 'SUBMIT', clock_timestamp() + interval '1 second' * \
+                 (SELECT COALESCE(author_seconds, $2) FROM minigame_matches WHERE id = $1))",
     )
     .bind(open.id)
     .bind(SUBMIT_SECONDS)
@@ -274,7 +287,8 @@ async fn advance(
     };
     sqlx::query(
         "UPDATE minigame_truths_state SET author_seat = $2, phase = 'SUBMIT', \
-                phase_deadline = clock_timestamp() + $3 * interval '1 second', \
+                phase_deadline = clock_timestamp() + interval '1 second' * \
+                    (SELECT COALESCE(author_seconds, $3) FROM minigame_matches WHERE id = $1), \
                 statements = '{}', lie_index = NULL WHERE match_id = $1",
     )
     .bind(id)
@@ -471,7 +485,9 @@ pub async fn truths_submit_v1(
         .ok_or(BombError::InvalidStoredState)?;
     sqlx::query(
         "UPDATE minigame_truths_state SET phase = 'VOTE', statements = $2, lie_index = $3, \
-                phase_deadline = clock_timestamp() + $4 * interval '1 second' WHERE match_id = $1",
+                phase_deadline = clock_timestamp() + interval '1 second' * \
+                    (SELECT COALESCE(vote_seconds, $4) FROM minigame_matches WHERE id = $1) \
+          WHERE match_id = $1",
     )
     .bind(id)
     .bind(&shown)

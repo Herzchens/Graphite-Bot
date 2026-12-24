@@ -251,10 +251,30 @@ struct Reply {
     choices: Vec<Choice>,
 }
 
+/// The last guard against technical details in an answer: many errors carry the database error they
+/// came from in their text. Operators find it in the log.
+fn without_internals(content: String) -> String {
+    const SIGNS: [&str; 8] = [
+        "database error",
+        "error returned from database",
+        "error communicating with database",
+        "pool timed out",
+        "closed pool",
+        "error occurred while decoding",
+        "no rows returned by a query",
+        "mismatched types",
+    ];
+    if SIGNS.iter().any(|sign| content.contains(sign)) {
+        error!(%content, "an internal error reached an answer");
+        return "Internal error; please try again in a moment.".to_owned();
+    }
+    content
+}
+
 impl Reply {
     fn private(content: impl Into<String>) -> Self {
         Self {
-            content: content.into(),
+            content: without_internals(content.into()),
             ephemeral: true,
             choices: Vec::new(),
         }
@@ -262,7 +282,7 @@ impl Reply {
 
     fn public(content: impl Into<String>) -> Self {
         Self {
-            content: content.into(),
+            content: without_internals(content.into()),
             ephemeral: false,
             choices: Vec::new(),
         }
@@ -3344,6 +3364,13 @@ impl App {
         let CommandPayload::Minigame(Some(input)) = payload else {
             return Reply::private(MINIGAME_USAGE);
         };
+        if matches!(input, MinigameRequest::Records) {
+            let pool = self.store.pool();
+            return match graphite_services::minigame_records_v1(pool, discord_user_id).await {
+                Ok(records) => Reply::private(render_records(&records)),
+                Err(error) => internal_error("read your records", error),
+            };
+        }
         let tx = match self.store.pool().begin().await {
             Ok(tx) => tx,
             Err(error) => {
@@ -3352,6 +3379,7 @@ impl App {
             }
         };
         let outcome = match input {
+            MinigameRequest::Records => return Reply::private(MINIGAME_USAGE),
             MinigameRequest::Math(input) => graphite_services::commit_math_rush_request_v1(
                 tx,
                 discord_user_id,
@@ -4901,10 +4929,11 @@ fn room_game_active(channel: u64) -> bool {
         || graphite_services::math_coop_channel_active(channel)
 }
 
-const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Daily Guessr (once a day, up to 4,000 Money): `g mg daily guessr [en|vi]`, then `g mg daily guess <country>` x5. Guessr Streak: `g mg streak [en|vi]`, then `g mg sguess <country>` until the first miss (10 min cooldown). Guessr flags: `g mg guessr [en|vi] [easy|normal|hard|expert]`, then `g mg guess <country>` (one guess) or `g mg guessr reveal`. Trivia practice (no rewards): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20]`, then `g mg answer <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room), `g mg werewolf` (Voice Werewolf in Vietnamese), `g mg troom` (Trivia Co-op/Room), `g mg groom` (Guessr Co-op/Room). No AI, solver or macro in rewarded games.";
+const MINIGAME_USAGE: &str = "Math Rush: `g mg math [profile]`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle [hard]`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Daily Guessr (once a day, up to 4,000 Money): `g mg daily guessr [en|vi]`, then `g mg daily guess <country>` x5. Guessr Streak: `g mg streak [en|vi]`, then `g mg sguess <country>` until the first miss (10 min cooldown). Guessr flags: `g mg guessr [en|vi] [easy|normal|hard|expert]`, then `g mg guess <country>` (one guess) or `g mg guessr reveal`. Trivia practice (no rewards): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20]`, then `g mg answer <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room), `g mg werewolf` (Voice Werewolf in Vietnamese), `g mg troom` (Trivia Co-op/Room), `g mg groom` (Guessr Co-op/Room). Your records: `g mg records`. No AI, solver or macro in rewarded games.";
 
 #[derive(Clone, Debug)]
 enum MinigameRequest {
+    Records,
     Math(graphite_services::MathRushInput),
     Wordle(graphite_services::WordleInput),
     Hangman(graphite_services::HangmanInput),
@@ -4926,6 +4955,13 @@ fn parse_minigame(args: &str) -> Option<MinigameRequest> {
         "hangman easy" => return start(HangmanDifficulty::Easy),
         "hangman hard" => return start(HangmanDifficulty::Hard),
         _ => {}
+    }
+    if text == "records" {
+        return Some(MinigameRequest::Records);
+    }
+    if let Some(profile) = text.strip_prefix("math ") {
+        let profile = graphite_services::MathProfile::parse(profile.trim())?;
+        return Some(MinigameRequest::Math(MathRushInput::Start(profile)));
     }
     if let Some(answer) = text.strip_prefix("solve ") {
         return Some(MinigameRequest::Hangman(HangmanInput::Answer(
@@ -5062,8 +5098,9 @@ fn parse_minigame(args: &str) -> Option<MinigameRequest> {
             },
         ));
     }
-    if text == "daily" {
-        return Some(MinigameRequest::DailyWordle(WordleInput::Start));
+    if text == "daily" || text == "daily hard" {
+        let hard = text.ends_with("hard");
+        return Some(MinigameRequest::DailyWordle(WordleInput::Start { hard }));
     }
     if let Some(word) = text.strip_prefix("daily ") {
         return Some(MinigameRequest::DailyWordle(WordleInput::Guess(
@@ -5077,9 +5114,13 @@ fn parse_minigame(args: &str) -> Option<MinigameRequest> {
         return Some(MinigameRequest::Hangman(HangmanInput::Letter(letter)));
     }
     Some(match text.as_str() {
-        "math" => MinigameRequest::Math(MathRushInput::Start),
+        "math" => {
+            let profile = graphite_services::MathProfile::Arithmetic;
+            MinigameRequest::Math(MathRushInput::Start(profile))
+        }
         "skip" => MinigameRequest::Math(MathRushInput::Skip),
-        "wordle" => MinigameRequest::Wordle(WordleInput::Start),
+        "wordle" => MinigameRequest::Wordle(WordleInput::Start { hard: false }),
+        "wordle hard" => MinigameRequest::Wordle(WordleInput::Start { hard: true }),
         word if word.len() == 5 && word.bytes().all(|byte| byte.is_ascii_lowercase()) => {
             MinigameRequest::Wordle(WordleInput::Guess(word.to_owned()))
         }
@@ -5132,8 +5173,13 @@ fn render_typing(receipt: &graphite_services::TypingReceiptV1) -> String {
         ),
         TypingStatus::Solved => receipt.reward.map_or_else(String::new, |reward| {
             format!(
-                "Perfect! {} Money, {} Activity EXP, {} Account XP.",
-                reward.money, reward.activity_xp, reward.account_xp
+                "Perfect! {} Money, {} Activity EXP, {} Account XP.{}",
+                reward.money,
+                reward.activity_xp,
+                reward.account_xp,
+                receipt.wpm.map_or_else(String::new, |(speed, best)| {
+                    format!("\n{speed} words per minute; your best is {best}.")
+                })
             )
         }),
         TypingStatus::Failed => "That did not match exactly; the run is over.".to_owned(),
@@ -5256,6 +5302,52 @@ fn render_trivia(receipt: &graphite_services::TriviaReceiptV1) -> String {
     lines.join("\n")
 }
 
+/// Version 1 of the gallows, for 0 to 6 mistakes.
+const GALLOWS: [&str; 7] = [
+    " +---+\n     |\n     |\n     |\n    ===",
+    " +---+\n O   |\n     |\n     |\n    ===",
+    " +---+\n O   |\n |   |\n     |\n    ===",
+    " +---+\n O   |\n/|   |\n     |\n    ===",
+    " +---+\n O   |\n/|\\  |\n     |\n    ===",
+    " +---+\n O   |\n/|\\  |\n/    |\n    ===",
+    " +---+\n O   |\n/|\\  |\n/ \\  |\n    ===",
+];
+
+fn render_records(records: &[graphite_services::MinigameRecord]) -> String {
+    if records.is_empty() {
+        return "No finished rewarded games yet.".to_owned();
+    }
+    let mut lines = vec!["**Your Minigame records**".to_owned()];
+    for record in records {
+        let name = match record.game.split('.').collect::<Vec<_>>().as_slice() {
+            ["typing", language, class] => format!(
+                "Typing Race {} {}",
+                language.to_uppercase(),
+                match *class {
+                    "0" => "Sprint",
+                    "1" => "Standard",
+                    _ => "Endurance",
+                }
+            ),
+            ["math", profile] => format!("Math Rush {profile}"),
+            ["wordle"] => "Wordle".to_owned(),
+            ["hangman"] => "Hangman".to_owned(),
+            [game, "daily"] => format!("Daily {}", fish_name(game)),
+            _ => record.game.clone(),
+        };
+        let mut line = format!("{name}: won {} of {}", record.wins, record.plays);
+        if let Some(best) = record.best {
+            line.push_str(&if record.game.starts_with("typing") {
+                format!(", best {best} words per minute")
+            } else {
+                format!(", best {best} correct")
+            });
+        }
+        lines.push(line);
+    }
+    lines.join("\n")
+}
+
 fn render_hangman(receipt: &graphite_services::HangmanReceiptV1) -> String {
     use graphite_services::HangmanStatus;
     let spaced: Vec<String> = receipt.shown.chars().map(String::from).collect();
@@ -5274,7 +5366,12 @@ fn render_hangman(receipt: &graphite_services::HangmanReceiptV1) -> String {
         HangmanStatus::Failed => format!("Six mistakes; the word was `{secret}`."),
         HangmanStatus::Expired => format!("That board expired; the word was `{secret}`."),
     };
-    format!("`{}`\n{status}", spaced.join(" "))
+    format!(
+        "Category: {}\n```\n{}\n```\n`{}`\n{status}",
+        receipt.category,
+        GALLOWS[receipt.mistakes.min(6)],
+        spaced.join(" ")
+    )
 }
 
 fn render_math_rush(receipt: &graphite_services::MathRushReceiptV1) -> String {
@@ -6718,15 +6815,20 @@ fn render_hangman_room(event: &HangmanRoomEvent) -> Option<String> {
         HangmanRoomEvent::Left => "Left the lobby.".to_owned(),
         HangmanRoomEvent::Cancelled => "The owner left; the lobby is cancelled.".to_owned(),
         HangmanRoomEvent::LobbyExpired => "The Hangman lobby expired.".to_owned(),
-        HangmanRoomEvent::Started { mode, mask } => {
+        HangmanRoomEvent::Started {
+            mode,
+            mask,
+            category,
+        } => {
+            let category = format!("Category: {category}");
             if *mode == graphite_services::HangmanRoomMode::Race {
                 format!(
-                    "Hangman Race starts (4 min, six mistakes each)! `{}` Guess privately with `/minigame input:hroom guess <letter or word>`.",
+                    "Hangman Race starts (4 min, six mistakes each)! `{}` Guess privately with `/minigame input:hroom guess <letter or word>`.\n{category}",
                     spaced(mask)
                 )
             } else {
                 format!(
-                    "Hangman Co-op starts (six shared mistakes)! `{}` Post one letter or the whole word in this channel.",
+                    "Hangman Co-op starts (six shared mistakes)! `{}` Post one letter or the whole word in this channel.\n{category}",
                     spaced(mask)
                 )
             }
@@ -7352,6 +7454,7 @@ impl Handler {
         }
         let mut parts = rest.split_whitespace();
         let pool = self.app.store.pool();
+        let usage = "Usage: `g mg mrush create [coop|room] [30-180 seconds] [profile]`.";
         let private_only = "Room boards are private: use the slash command `/minigame input:mrush show|answer <n>|skip`.";
         let result = match parts.next() {
             Some("create") => {
@@ -7359,14 +7462,24 @@ impl Handler {
                     Some("coop") | None => MathRoomMode::CoOp,
                     Some("room") => MathRoomMode::Room,
                     Some(_) => {
-                        return Some(Reply::private(
-                            "Usage: `g mg mrush create [coop|room] [30-180 seconds]`.",
-                        ));
+                        return Some(Reply::private(usage));
                     }
                 };
-                let seconds = parts.next().and_then(|text| text.parse::<i32>().ok());
-                graphite_services::math_room_create_v1(pool, guild, channel, user, mode, seconds)
-                    .await
+                let mut seconds = None;
+                let mut profile = graphite_services::MathProfile::Arithmetic;
+                for word in parts {
+                    if let Ok(number) = word.parse::<i32>() {
+                        seconds = Some(number);
+                    } else if let Some(known) = graphite_services::MathProfile::parse(word) {
+                        profile = known;
+                    } else {
+                        return Some(Reply::private(usage));
+                    }
+                }
+                graphite_services::math_room_create_v1(
+                    pool, guild, channel, user, mode, seconds, profile,
+                )
+                .await
             }
             Some("join") => graphite_services::math_room_join_v1(pool, channel, user).await,
             Some("start") => graphite_services::math_room_start_v1(pool, channel, user).await,
@@ -7839,7 +7952,16 @@ impl Handler {
         let pool = self.app.store.pool();
         let action = rest.split_whitespace().next();
         let outcome = match action {
-            Some("create") => graphite_services::truths_create_v1(pool, guild, channel, user).await,
+            Some("create") => {
+                let mut times = rest.split_whitespace().skip(1).map(str::parse::<i32>);
+                let (author, vote) = (times.next().transpose(), times.next().transpose());
+                let (Ok(author), Ok(vote)) = (author, vote) else {
+                    return Some(Reply::private(
+                        "Usage: `g mg truths create [author seconds 30-180] [vote seconds 15-90]`.",
+                    ));
+                };
+                graphite_services::truths_create_v1(pool, guild, channel, user, author, vote).await
+            }
             Some("join") => graphite_services::truths_join_v1(pool, channel, user).await,
             Some("start") => graphite_services::truths_start_v1(pool, channel, user).await,
             Some("leave") => graphite_services::truths_leave_v1(pool, channel, user).await,
@@ -10136,6 +10258,21 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod ingress_tests {
     use super::{Duration, Ingress};
+
+    #[test]
+    fn answers_never_show_database_errors() {
+        for text in [
+            "Math Rush: error returned from database: column \"profile\" does not exist",
+            "Quest: database error: pool timed out while waiting for an open connection.",
+        ] {
+            let reply = super::Reply::private(text);
+            assert_eq!(
+                reply.content,
+                "Internal error; please try again in a moment."
+            );
+        }
+        assert_eq!(super::Reply::public("Listed #4.").content, "Listed #4.");
+    }
 
     #[test]
     fn a_burst_is_allowed_then_one_command_a_second_per_user() {

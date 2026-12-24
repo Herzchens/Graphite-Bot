@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex};
 
-use graphite_content::words::{common_english_words, is_english_word};
+use graphite_content::words::{is_english_word, wordle_solutions};
 use graphite_core::{DomainRng, OperationId, RootSeed};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -244,11 +244,7 @@ pub async fn wordle_room_start_v1(
     } else {
         WordleRoomMode::CoOp
     };
-    let secrets: Vec<&str> = common_english_words()
-        .iter()
-        .copied()
-        .filter(|word| word.len() == 5)
-        .collect();
+    let secrets = wordle_solutions();
     let count = u64::try_from(secrets.len()).map_err(|_| BombError::NoPrompt)?;
     let index = DomainRng::derive(
         RootSeed::generate(),

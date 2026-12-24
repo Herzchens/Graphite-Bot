@@ -28,7 +28,9 @@ async fn daily_hangman_pays_once_per_day_from_the_daily_pool() {
     ));
     let started = play(&store, user, start.clone()).await.unwrap();
     assert_eq!(started.status, HangmanStatus::Active);
-    assert!(started.shown.chars().all(|letter| letter == '_'));
+    // Only spaces and punctuation are visible at the start.
+    assert!(started.shown.chars().all(|c| !c.is_alphanumeric()));
+    assert!(started.shown.contains('_') && !started.category.is_empty());
     let secret: String =
         sqlx::query_scalar("SELECT secret FROM minigame_daily_hangman WHERE player_id = $1")
             .bind(player)
@@ -42,9 +44,13 @@ async fn daily_hangman_pays_once_per_day_from_the_daily_pool() {
         .unwrap();
     assert_eq!(miss.mistakes, 1);
     tokio::time::sleep(std::time::Duration::from_millis(900)).await;
-    let solved = play(&store, user, HangmanInput::Answer(secret.clone()))
-        .await
-        .unwrap();
+    let solved = play(
+        &store,
+        user,
+        HangmanInput::Answer(format!(" {}! ", secret.to_uppercase())),
+    )
+    .await
+    .unwrap();
     assert_eq!(solved.status, HangmanStatus::Solved);
     assert_eq!(solved.reward.unwrap().money, 2_500);
     let wallet: i64 = sqlx::query_scalar("SELECT wallet FROM player_balances WHERE player_id = $1")
@@ -61,6 +67,12 @@ async fn daily_hangman_pays_once_per_day_from_the_daily_pool() {
         play(&store, user, HangmanInput::Answer(secret)).await,
         Err(HangmanError::DailyDone)
     ));
+    let records = graphite_services::minigame_records_v1(pool, user)
+        .await
+        .unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].game, "hangman.daily");
+    assert_eq!((records[0].plays, records[0].wins), (1, 1));
 }
 
 async fn register(store: &PgStore) -> (u64, Uuid) {

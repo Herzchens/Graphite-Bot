@@ -6,16 +6,19 @@
 //! Daily pays Money only: the spec gives no Daily EXP, so none is granted. Daily does not take part
 //! in the one-live-Solo-game rule or the Solo start cooldowns.
 
-use graphite_content::words::{common_english_words, is_english_word};
+use graphite_content::words::{is_english_word, wordle_solutions};
 use graphite_progression::lock_account_xp_settlement_context;
 use serde_json::json;
 use sqlx::{Postgres, Row, Transaction};
 
 use crate::minigame_envelope::pay_daily_reward;
+use crate::minigame_records::record_game;
 use crate::request_operation::{
     RequestResolution, finalize_request_operation, lock_request_operation, operation_seed,
 };
-use crate::wordle_solo::{WordleError, WordleInput, WordleReceiptV1, WordleStatus, marks};
+use crate::wordle_solo::{
+    WordleError, WordleInput, WordleReceiptV1, WordleStatus, check_hard, marks,
+};
 
 const DAILY_MONEY: i64 = 2_500;
 const MAX_GUESSES: usize = 6;
@@ -23,11 +26,7 @@ const MAX_GUESSES: usize = 6;
 /// The word of a new board. It is stored with the board, so a day's answer never changes, and it
 /// comes from the opening request's private random root, so nobody can work it out beforehand.
 fn daily_secret(seed: &[u8; 32]) -> Option<&'static str> {
-    let words: Vec<&str> = common_english_words()
-        .iter()
-        .copied()
-        .filter(|word| word.len() == 5)
-        .collect();
+    let words = wordle_solutions();
     let hash = blake3::keyed_hash(seed, b"graphite.daily-wordle.v2");
     let bytes: [u8; 8] = hash.as_bytes()[..8].try_into().ok()?;
     let count = u64::try_from(words.len()).ok().filter(|count| *count > 0)?;
@@ -55,7 +54,8 @@ pub async fn commit_daily_wordle_request_v1(
 ) -> Result<WordleReceiptV1, WordleError> {
     let actor = i64::try_from(discord_user_id).map_err(|_| WordleError::PlayerNotFound)?;
     let request = match &input {
-        WordleInput::Start => "start".to_owned(),
+        WordleInput::Start { hard: false } => "start".to_owned(),
+        WordleInput::Start { hard: true } => "start:hard".to_owned(),
         WordleInput::Guess(word) => format!("guess:{word}"),
     };
     let hash = blake3::hash(format!("graphite.operation.daily-wordle.v1:{request}").as_bytes());
@@ -86,7 +86,7 @@ pub async fn commit_daily_wordle_request_v1(
             .fetch_one(&mut *tx)
             .await?;
     let mut row = sqlx::query(
-        "SELECT secret, guesses, status, \
+        "SELECT secret, guesses, hard, status, \
                 last_input_at + interval '10 minutes' <= clock_timestamp() AS expired, \
                 last_input_at + interval '750 milliseconds' > clock_timestamp() AS early \
            FROM minigame_daily_wordle WHERE player_id = $1 AND day = $2::date FOR UPDATE",
@@ -95,7 +95,7 @@ pub async fn commit_daily_wordle_request_v1(
     .bind(&day)
     .fetch_optional(&mut *tx)
     .await?;
-    if row.is_none() && matches!(input, WordleInput::Start) {
+    if row.is_none() && matches!(input, WordleInput::Start { .. }) {
         let secret = daily_secret(&operation_seed(&mut tx, operation_id).await?)
             .ok_or(WordleError::InvalidStoredState)?;
         sqlx::query(
@@ -107,7 +107,7 @@ pub async fn commit_daily_wordle_request_v1(
         .execute(&mut *tx)
         .await?;
         row = sqlx::query(
-            "SELECT secret, guesses, status, FALSE AS expired, FALSE AS early \
+            "SELECT secret, guesses, hard, status, FALSE AS expired, FALSE AS early \
                FROM minigame_daily_wordle WHERE player_id = $1 AND day = $2::date",
         )
         .bind(player_id)
@@ -120,6 +120,9 @@ pub async fn commit_daily_wordle_request_v1(
     let mut guesses: Vec<String> = row.try_get("guesses")?;
     let mut status = status_of(&row.try_get::<String, _>("status")?)?;
     let mut reward = None;
+    // Hard Mode can be chosen until the first guess.
+    let hard = row.try_get::<bool, _>("hard")?
+        || (guesses.is_empty() && matches!(input, WordleInput::Start { hard: true }));
     if status == WordleStatus::Active && row.try_get::<bool, _>("expired")? {
         status = WordleStatus::Expired;
     } else if status == WordleStatus::Active
@@ -133,6 +136,9 @@ pub async fn commit_daily_wordle_request_v1(
         }
         if guesses.contains(guess) {
             return Err(WordleError::Repeated);
+        }
+        if hard {
+            check_hard(&secret, &guesses, guess)?;
         }
         guesses.push(guess.clone());
         if *guess == secret {
@@ -151,6 +157,10 @@ pub async fn commit_daily_wordle_request_v1(
         } else if guesses.len() == MAX_GUESSES {
             status = WordleStatus::Failed;
         }
+        if status != WordleStatus::Active {
+            let solved = status == WordleStatus::Solved;
+            record_game(&mut tx, player_id, "wordle.daily", solved, None).await?;
+        }
     } else if status != WordleStatus::Active && matches!(input, WordleInput::Guess(_)) {
         return Err(WordleError::DailyDone);
     }
@@ -161,7 +171,7 @@ pub async fn commit_daily_wordle_request_v1(
         WordleStatus::Expired => "EXPIRED",
     };
     sqlx::query(
-        "UPDATE minigame_daily_wordle SET guesses = $3, status = $4, \
+        "UPDATE minigame_daily_wordle SET guesses = $3, status = $4, hard = $6, \
                 last_input_at = CASE WHEN $5 THEN clock_timestamp() ELSE last_input_at END \
           WHERE player_id = $1 AND day = $2::date",
     )
@@ -170,6 +180,7 @@ pub async fn commit_daily_wordle_request_v1(
     .bind(&guesses)
     .bind(code)
     .bind(matches!(input, WordleInput::Guess(_)) && status != WordleStatus::Expired)
+    .bind(hard)
     .execute(&mut *tx)
     .await?;
     let receipt = WordleReceiptV1 {

@@ -1,6 +1,6 @@
 use graphite_services::{
-    BombError, ChainLanguage, HangmanDifficulty, HangmanInput, HangmanStatus, MathRushError,
-    MathRushInput, WordleError, WordleInput, WordleStatus, bomb_party_create_v1,
+    BombError, ChainLanguage, HangmanDifficulty, HangmanInput, HangmanStatus, MathProfile,
+    MathRushError, MathRushInput, WordleError, WordleInput, WordleStatus, bomb_party_create_v1,
     bomb_party_leave_v1, commit_hangman_request_v1, commit_math_rush_request_v1,
     commit_wordle_request_v1,
 };
@@ -23,11 +23,13 @@ async fn math_rush_pays_a_finished_run_once_from_the_envelope() {
         play(&key(), MathRushInput::Skip).await,
         Err(MathRushError::NoRun)
     ));
-    let started = play(&key(), MathRushInput::Start).await.unwrap();
+    let started = play(&key(), MathRushInput::Start(MathProfile::Arithmetic))
+        .await
+        .unwrap();
     assert_eq!(started.seconds_left, 60);
     assert!(started.problem.is_some());
     assert!(matches!(
-        play(&key(), MathRushInput::Start).await,
+        play(&key(), MathRushInput::Start(MathProfile::Arithmetic)).await,
         Err(MathRushError::RunLive)
     ));
     // Every problem is non-negative, so -1 is always wrong.
@@ -68,7 +70,7 @@ async fn math_rush_pays_a_finished_run_once_from_the_envelope() {
     assert_eq!(ledger, 1);
     // The 90 s start-to-start cooldown still holds.
     assert!(matches!(
-        play(&key(), MathRushInput::Start).await,
+        play(&key(), MathRushInput::Start(MathProfile::Arithmetic)).await,
         Err(MathRushError::Cooldown(_))
     ));
 
@@ -80,7 +82,9 @@ async fn math_rush_pays_a_finished_run_once_from_the_envelope() {
     .execute(store.pool())
     .await
     .unwrap();
-    play(&key(), MathRushInput::Start).await.unwrap();
+    play(&key(), MathRushInput::Start(MathProfile::Arithmetic))
+        .await
+        .unwrap();
     sqlx::query(
         "UPDATE minigame_math_runs SET correct = 20,                 deadline = clock_timestamp() - interval '1 second' WHERE player_id = $1",
     )
@@ -98,7 +102,7 @@ async fn math_rush_pays_a_finished_run_once_from_the_envelope() {
         .await
         .unwrap();
     assert!(matches!(
-        play(&key(), MathRushInput::Start).await,
+        play(&key(), MathRushInput::Start(MathProfile::Arithmetic)).await,
         Err(MathRushError::Progression(_))
     ));
 }
@@ -114,10 +118,18 @@ async fn wordle_pays_a_solve_once_and_blocks_the_other_game() {
         commit_wordle_request_v1(tx, discord, request, input).await
     };
     let key = || Uuid::now_v7().to_string();
-    play(&key(), WordleInput::Start).await.unwrap();
+    play(&key(), WordleInput::Start { hard: false })
+        .await
+        .unwrap();
     let tx = store.pool().begin().await.unwrap();
     assert!(matches!(
-        commit_math_rush_request_v1(tx, discord, &key(), MathRushInput::Start).await,
+        commit_math_rush_request_v1(
+            tx,
+            discord,
+            &key(),
+            MathRushInput::Start(MathProfile::Arithmetic)
+        )
+        .await,
         Err(MathRushError::OtherGameLive)
     ));
     assert!(matches!(
@@ -156,7 +168,7 @@ async fn wordle_pays_a_solve_once_and_blocks_the_other_game() {
         solved
     );
     assert!(matches!(
-        play(&key(), WordleInput::Start).await,
+        play(&key(), WordleInput::Start { hard: false }).await,
         Err(WordleError::Cooldown(_))
     ));
 }
@@ -244,7 +256,13 @@ async fn a_player_is_in_one_minigame_at_a_time_across_solo_and_multiplayer() {
     let start = async || {
         let tx = pool.begin().await.unwrap();
         let request = Uuid::now_v7().to_string();
-        commit_math_rush_request_v1(tx, discord, &request, MathRushInput::Start).await
+        commit_math_rush_request_v1(
+            tx,
+            discord,
+            &request,
+            MathRushInput::Start(MathProfile::Arithmetic),
+        )
+        .await
     };
     let lobby =
         async || bomb_party_create_v1(pool, 1, discord, discord, ChainLanguage::English).await;

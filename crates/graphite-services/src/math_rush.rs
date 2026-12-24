@@ -1,10 +1,10 @@
 //! Math Rush Solo (Spec §93.16) and the shared Minigame reward envelope (Spec §93.7).
 //!
-//! PROPOSED: only the arithmetic profile; the performance index is `correct - mistakes / 2` with
+//! PROPOSED: the performance index is `correct - mistakes / 2` times the weight of the profile, with
 //! Bronze/Silver/Gold/Elite at 5/10/15/20; a finished run is settled by the player's next Minigame
 //! input. Verification bursts and reward holds are not implemented.
 
-use graphite_core::{DomainRng, OperationId, RootSeed};
+use graphite_core::RootSeed;
 use graphite_progression::lock_account_xp_settlement_context;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -12,9 +12,11 @@ use sqlx::{Postgres, Row, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::math_problems::{MathProfile, problem};
 use crate::minigame_envelope::{
     EnvelopeError, SoloGame, pay_minigame_reward, solo_game_live, solo_start_wait,
 };
+use crate::minigame_records::record_game;
 use crate::request_operation::{
     RequestOperationError, RequestResolution, finalize_request_operation, lock_request_operation,
 };
@@ -25,7 +27,7 @@ const SKIP_DELAY_MILLIS: i32 = 2_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MathRushInput {
-    Start,
+    Start(MathProfile),
     Answer(i64),
     Skip,
 }
@@ -79,39 +81,9 @@ pub enum MathRushError {
     Serialization(#[from] serde_json::Error),
 }
 
-/// `(statement, answer)` of problem `index`. The answer is chosen before the statement is built.
-pub(crate) fn problem(
-    seed: RootSeed,
-    player_id: Uuid,
-    index: i32,
-) -> Result<(String, i64), MathRushError> {
-    let domain = format!("minigame.math.v1.{index}");
-    let mut rng = DomainRng::derive(seed, OperationId::from_uuid(player_id), &domain);
-    let mut below = |bound: u64| {
-        rng.sample_uniform_below(bound)
-            .ok()
-            .and_then(|value| i64::try_from(value).ok())
-            .ok_or(MathRushError::InvalidStoredState)
-    };
-    Ok(match below(3)? {
-        0 => {
-            let (left, right) = (10 + below(90)?, 10 + below(90)?);
-            (format!("{left} + {right}"), left + right)
-        }
-        1 => {
-            let (answer, right) = (10 + below(90)?, 10 + below(90)?);
-            (format!("{} - {right}", answer + right), answer)
-        }
-        _ => {
-            let (left, right) = (3 + below(10)?, 3 + below(17)?);
-            (format!("{left} × {right}"), left * right)
-        }
-    })
-}
-
 /// Base Money of a finished run.
-fn base_money(correct: i32, mistakes: i32) -> i64 {
-    match correct - mistakes / 2 {
+fn base_money(profile: MathProfile, correct: i32, mistakes: i32) -> i64 {
+    match (correct - mistakes / 2) * profile.weight() / 10 {
         20.. => 1_250,
         15.. => 1_000,
         10.. => 700,
@@ -129,7 +101,8 @@ pub async fn commit_math_rush_request_v1(
 ) -> Result<MathRushReceiptV1, MathRushError> {
     let actor = i64::try_from(discord_user_id).map_err(|_| MathRushError::PlayerNotFound)?;
     let request = match input {
-        MathRushInput::Start => "start".to_owned(),
+        MathRushInput::Start(MathProfile::Arithmetic) => "start".to_owned(),
+        MathRushInput::Start(profile) => format!("start:{}", profile.name()),
         MathRushInput::Answer(answer) => format!("answer:{answer}"),
         MathRushInput::Skip => "skip".to_owned(),
     };
@@ -162,7 +135,7 @@ pub async fn commit_math_rush_request_v1(
         .execute(&mut *tx)
         .await?;
     let run = sqlx::query(
-        "SELECT seed, problem, correct, mistakes, \
+        "SELECT seed, profile, problem, correct, mistakes, \
                 CEIL(EXTRACT(EPOCH FROM (deadline - clock_timestamp())))::BIGINT AS seconds_left, \
                 next_input_at > clock_timestamp() AS early \
            FROM minigame_math_runs WHERE player_id = $1 FOR UPDATE",
@@ -183,6 +156,7 @@ pub async fn commit_math_rush_request_v1(
                 operation_id,
                 player_id,
                 context.wallet,
+                stored_profile(&row)?,
                 row.try_get("correct")?,
                 row.try_get("mistakes")?,
             )
@@ -200,8 +174,8 @@ pub async fn commit_math_rush_request_v1(
         seconds_left: 0,
     };
     match (input, live) {
-        (MathRushInput::Start, Some(_)) => return Err(MathRushError::RunLive),
-        (MathRushInput::Start, None) => {
+        (MathRushInput::Start(_), Some(_)) => return Err(MathRushError::RunLive),
+        (MathRushInput::Start(profile), None) => {
             if solo_game_live(&mut tx, player_id).await? {
                 return Err(MathRushError::OtherGameLive);
             }
@@ -217,13 +191,15 @@ pub async fn commit_math_rush_request_v1(
                         .fetch_one(&mut *tx)
                         .await?;
                 sqlx::query(
-                    "INSERT INTO minigame_math_runs (player_id, seed, deadline, next_input_at) \
+                    "INSERT INTO minigame_math_runs (player_id, seed, deadline, next_input_at, \
+                             profile) \
                      VALUES ($1, $2, clock_timestamp() + make_interval(secs => $3), \
-                             clock_timestamp())",
+                             clock_timestamp(), $4)",
                 )
                 .bind(player_id)
                 .bind(&seed)
                 .bind(f64::from(RUN_SECONDS))
+                .bind(profile.code())
                 .execute(&mut *tx)
                 .await?;
                 sqlx::query(
@@ -233,7 +209,7 @@ pub async fn commit_math_rush_request_v1(
                 .bind(player_id)
                 .execute(&mut *tx)
                 .await?;
-                receipt.problem = Some(problem(root(seed)?, player_id, 0)?.0);
+                receipt.problem = Some(problem(profile, root(seed)?, player_id, 0)?.0);
                 receipt.seconds_left = i64::from(RUN_SECONDS);
             }
         }
@@ -247,10 +223,11 @@ pub async fn commit_math_rush_request_v1(
                 return Err(MathRushError::TooFast);
             }
             let seed = root(row.try_get("seed")?)?;
+            let profile = stored_profile(&row)?;
             let index: i32 = row.try_get("problem")?;
             let (mut next, mut correct, mut mistakes) = (index, 0, 0);
             let delay = if let MathRushInput::Answer(answer) = input {
-                let right = problem(seed, player_id, index)?.1 == answer;
+                let right = problem(profile, seed, player_id, index)?.1 == answer;
                 receipt.accepted = Some(right);
                 if right {
                     next += 1;
@@ -276,7 +253,7 @@ pub async fn commit_math_rush_request_v1(
             .bind(f64::from(delay) / 1_000.0)
             .execute(&mut *tx)
             .await?;
-            receipt.problem = Some(problem(seed, player_id, next)?.0);
+            receipt.problem = Some(problem(profile, seed, player_id, next)?.0);
             receipt.seconds_left = row.try_get("seconds_left")?;
         }
     }
@@ -292,6 +269,10 @@ pub async fn commit_math_rush_request_v1(
     Ok(receipt)
 }
 
+fn stored_profile(row: &sqlx::postgres::PgRow) -> Result<MathProfile, MathRushError> {
+    MathProfile::from_code(row.try_get("profile")?).ok_or(MathRushError::InvalidStoredState)
+}
+
 fn root(seed: Vec<u8>) -> Result<RootSeed, MathRushError> {
     seed.try_into()
         .map(RootSeed::from_bytes)
@@ -304,19 +285,16 @@ async fn settle(
     operation_id: Uuid,
     player_id: Uuid,
     wallet: i64,
+    profile: MathProfile,
     correct: i32,
     mistakes: i32,
 ) -> Result<MathRushResultV1, MathRushError> {
-    let provenance = json!({"game": "MATH_RUSH", "correct": correct, "mistakes": mistakes});
-    let reward = pay_minigame_reward(
-        tx,
-        operation_id,
-        player_id,
-        wallet,
-        base_money(correct, mistakes),
-        provenance,
-    )
-    .await?;
+    let money = base_money(profile, correct, mistakes);
+    let game = format!("math.{}", profile.name());
+    record_game(tx, player_id, &game, money > 0, Some(i64::from(correct))).await?;
+    let provenance = json!({"game": "MATH_RUSH", "profile": profile.name(), "correct": correct, "mistakes": mistakes});
+    let reward =
+        pay_minigame_reward(tx, operation_id, player_id, wallet, money, provenance).await?;
     sqlx::query("DELETE FROM minigame_math_runs WHERE player_id = $1")
         .bind(player_id)
         .execute(&mut **tx)
@@ -332,31 +310,16 @@ async fn settle(
 
 #[cfg(test)]
 mod tests {
-    use super::{base_money, problem};
-    use graphite_core::RootSeed;
-    use uuid::Uuid;
+    use super::base_money;
+    use crate::math_problems::MathProfile;
 
     #[test]
     fn performance_bands_follow_the_frozen_money_table() {
-        let paid = [4, 5, 10, 15, 20, 40].map(|correct| base_money(correct, 0));
+        let plain = MathProfile::Arithmetic;
+        let paid = [4, 5, 10, 15, 20, 40].map(|correct| base_money(plain, correct, 0));
         assert_eq!(paid, [0, 400, 700, 1_000, 1_250, 1_250]);
-        assert_eq!(base_money(10, 2), 400);
-    }
-
-    #[test]
-    fn problems_are_reproducible_and_state_their_own_answer() {
-        let seed = RootSeed::from_bytes([7; 32]);
-        for index in 0..200 {
-            let (text, answer) = problem(seed, Uuid::nil(), index).unwrap();
-            assert_eq!(problem(seed, Uuid::nil(), index).unwrap().1, answer);
-            let parts: Vec<_> = text.split(' ').collect();
-            let (left, right): (i64, i64) = (parts[0].parse().unwrap(), parts[2].parse().unwrap());
-            let solved = match parts[1] {
-                "+" => left + right,
-                "-" => left - right,
-                _ => left * right,
-            };
-            assert_eq!(solved, answer);
-        }
+        assert_eq!(base_money(plain, 10, 2), 400);
+        assert_eq!(base_money(MathProfile::Systems, 10, 0), 1_250);
+        assert_eq!(base_money(MathProfile::Systems, 10, 30), 0);
     }
 }
