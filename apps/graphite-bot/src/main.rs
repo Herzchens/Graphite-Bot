@@ -4090,7 +4090,7 @@ error!(%error, "verification failed inside");
             .await
             .map(|receipt| {
                 format!(
-                    "Listed #{}: {} x{} at {} Money each. Listing fee: {} Money.",
+                    "Listed #{}: {} x{} at {} Money each. Listing fee: {} Money. The Market keeps 2.25% of every sale.",
                     receipt.number,
                     receipt.content_key,
                     receipt.quantity,
@@ -4552,13 +4552,22 @@ fn render_mine_receipt(receipt: &ManualMiningReceiptV1) -> String {
         .join("; ");
     if receipt.outcome == ManualMiningOutcome::TrueDeath {
         let mut text = format!(
-            "You died in the mine ({fights}). The expedition's ore and rewards are lost; operating cost {} and a {} Money Wallet burn were charged, {} Mining EXP lost, {} Item Bag stack(s) and {} catch lot(s) destroyed, and your armor is Broken.",
+            "You died in the mine ({fights}). The expedition's ore and rewards are lost; operating cost {} and a {} Money Wallet burn were charged, {} Mining EXP lost, {} Item Bag stack(s), {} Enchant Book(s) and {} catch lot(s) destroyed, and your armor is Broken.",
             receipt.operating_cost,
             receipt.wallet_burn,
             receipt.activity_xp_lost,
             receipt.destroyed_item_stacks,
+            receipt.destroyed_books,
             receipt.destroyed_catch_lots
         );
+        if receipt.destroyed_trash > 0 {
+            write!(
+                text,
+                " {} stack(s) in your trash are gone too.",
+                receipt.destroyed_trash
+            )
+            .expect("writing to a String cannot fail");
+        }
         write!(
             text,
             " Next mine in {:.1}s.",
@@ -5297,7 +5306,7 @@ fn render_deals(deals: &[graphite_services::MarketDealView]) -> String {
         content.push_str(&if deal.bought {
             format!("\n<t:{at}:R> bought {item} x{quantity} for {total} Money (#{number})")
         } else {
-            format!("\n<t:{at}:R> sold {item} x{quantity} for {total} Money (#{number})")
+            format!("\n<t:{at}:R> sold {item} x{quantity} and received {total} Money after the fee (#{number})")
         });
     }
     content

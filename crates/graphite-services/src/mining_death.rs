@@ -38,6 +38,8 @@ impl From<sqlx::Error> for MiningDeathError {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct TrueDeathInventoryLoss {
     pub destroyed_stacks: Vec<(String, i64)>,
+    pub destroyed_books: u32,
+    pub destroyed_trash: u32,
     pub destroyed_catch_lots: u32,
     pub broken_armor_pieces: u32,
 }
@@ -81,6 +83,46 @@ pub async fn settle_true_death_inventory(
             )
             .await?;
             loss.destroyed_stacks.push((key, quantity));
+        }
+    }
+
+    // Every Enchant Book occupies a slot of its own.
+    let books: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM item_instances WHERE owner_player_id = $1 AND location = 'ITEM_BAG' \
+          ORDER BY id FOR UPDATE",
+    )
+    .bind(player_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut book_rng = DomainRng::derive(root, operation, "mining.death.v1.item_bag_books");
+    for id in books {
+        if book_rng.sample_uniform_below(2)? == 0 {
+            sqlx::query("UPDATE item_instances SET location = 'DESTROYED' WHERE id = $1")
+                .bind(id)
+                .execute(&mut **tx)
+                .await?;
+            loss.destroyed_books += 1;
+        }
+    }
+
+    // Stacks in the trash share the fate of the Item Bag they came from, or the trash would be free
+    // death insurance. Equipment there came from the Tool Locker, which is safe.
+    let trashed: Vec<i64> = sqlx::query_scalar(
+        "SELECT entry_no FROM trash_entries \
+          WHERE player_id = $1 AND state = 'TRASHED' AND item_instance_id IS NULL \
+            AND expires_at > clock_timestamp() ORDER BY entry_no FOR UPDATE",
+    )
+    .bind(player_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut trash_rng = DomainRng::derive(root, operation, "mining.death.v1.trash");
+    for entry_no in trashed {
+        if trash_rng.sample_uniform_below(2)? == 0 {
+            sqlx::query("UPDATE trash_entries SET state = 'EXPIRED' WHERE entry_no = $1")
+                .bind(entry_no)
+                .execute(&mut **tx)
+                .await?;
+            loss.destroyed_trash += 1;
         }
     }
 

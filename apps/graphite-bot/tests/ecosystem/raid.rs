@@ -807,10 +807,13 @@ pub async fn vaults(world: &World) -> Vec<(String, i64, i64)> {
     .unwrap()
 }
 
+/// What the seller of one of them receives: the price without the Market's 2.25%.
+const VAULT_PROCEEDS: i64 = 78_200;
+
 /// Compares two looks at the Vaults: goods may only leave for their price.
 pub fn robbed(was: &(String, i64, i64), is: &(String, i64, i64)) -> bool {
     let sold = was.2 - is.2;
-    was.0 != is.0 || sold < 0 || is.1 - was.1 < sold * VAULT_PRICE
+    was.0 != is.0 || sold < 0 || is.1 - was.1 < sold * VAULT_PROCEEDS
 }
 
 /// Every Vault has something on the Market for the raiders to try to take.

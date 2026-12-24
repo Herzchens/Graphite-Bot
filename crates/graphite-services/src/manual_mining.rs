@@ -107,6 +107,10 @@ pub struct ManualMiningReceiptV1 {
     #[serde(default)]
     pub destroyed_item_stacks: u32,
     #[serde(default)]
+    pub destroyed_books: u32,
+    #[serde(default)]
+    pub destroyed_trash: u32,
+    #[serde(default)]
     pub destroyed_catch_lots: u32,
     #[serde(default)]
     pub survival: SurvivalUse,
@@ -125,14 +129,14 @@ pub struct ManualMiningReceiptV1 {
 
 #[derive(Debug, Error)]
 pub enum ManualMiningError {
-    #[error(transparent)]
-    Event(#[from] crate::EventError),
-    #[error(transparent)]
-    Modifier(#[from] crate::ModifierError),
     #[error(
         "your Item Bag is full and earlier items still wait for space; sell something, or get more slots with `/storage`"
     )]
     ItemBagFull,
+    #[error(transparent)]
+    Event(#[from] crate::EventError),
+    #[error(transparent)]
+    Modifier(#[from] crate::ModifierError),
     #[error("the Nether is locked; build a portal with `/forge portal` (10 Obsidian)")]
     NetherLocked,
     #[error("cancel your locked trade before a death-risk expedition")]
@@ -239,7 +243,7 @@ pub async fn commit_manual_mining_request_v1(
         match lock_operation(&mut tx, actor, external_request_key, &request_hash).await? {
             Resolution::Replay(receipt) => {
                 tx.commit().await?;
-                return Ok(receipt);
+                return Ok(*receipt);
             }
             Resolution::Pending {
                 operation_id,
@@ -287,14 +291,14 @@ pub async fn commit_manual_mining_request_v1(
     let activity_context =
         lock_activity_xp_settlement_context(&mut tx, operation_id, player_id).await?;
 
-    let kit = preflight_equipment(&mut tx, player_id, combat_enabled).await?;
-    let roll_range = kit.roll_range;
-
-    let gold_pickaxe = kit.pickaxe_tier == EquipmentTier::Gold;
     if crate::pending_claim::item_bag_overflows(&mut tx, player_id).await? {
         return Err(ManualMiningError::ItemBagFull);
     }
 
+    let kit = preflight_equipment(&mut tx, player_id, combat_enabled).await?;
+    let roll_range = kit.roll_range;
+
+    let gold_pickaxe = kit.pickaxe_tier == EquipmentTier::Gold;
     let mut speed = Vec::new();
     if gold_pickaxe {
         // Gold Pickaxe: +10% mining action speed.
@@ -588,6 +592,7 @@ pub async fn commit_manual_mining_request_v1(
     let mut wallet_burn = 0;
     let mut level_money = 0;
     let (mut activity_xp_lost, mut destroyed_item_stacks, mut destroyed_catch_lots) = (0, 0, 0);
+    let (mut destroyed_books, mut destroyed_trash) = (0, 0);
     let base_activity_xp = if !returned {
         0
     } else {
@@ -615,6 +620,8 @@ pub async fn commit_manual_mining_request_v1(
         }
         let loss = settle_true_death_inventory(&mut tx, operation_id, player_id, root).await?;
         destroyed_item_stacks = u32::try_from(loss.destroyed_stacks.len()).unwrap_or(u32::MAX);
+        destroyed_books = loss.destroyed_books;
+        destroyed_trash = loss.destroyed_trash;
         destroyed_catch_lots = loss.destroyed_catch_lots;
     } else if outcome == ManualMiningOutcome::GuardianSaved {
         activity_xp_lost = guardian_aexp_loss(activity_context.activity_xp_points)?;
@@ -727,6 +734,8 @@ pub async fn commit_manual_mining_request_v1(
         wallet_burn,
         activity_xp_lost,
         destroyed_item_stacks,
+        destroyed_books,
+        destroyed_trash,
         destroyed_catch_lots,
     };
     finalize(&mut tx, &receipt).await?;
@@ -749,7 +758,7 @@ pub(crate) async fn chest_prices(
 }
 
 enum Resolution {
-    Replay(ManualMiningReceiptV1),
+    Replay(Box<ManualMiningReceiptV1>),
     Pending {
         operation_id: Uuid,
         player_id: Uuid,
@@ -821,7 +830,7 @@ async fn lock_operation(
         if receipt.operation_id != operation_id || receipt.player_id != player_id {
             return Err(ManualMiningError::StoredOperationIntegrityMismatch);
         }
-        return Ok(Resolution::Replay(receipt));
+        return Ok(Resolution::Replay(Box::new(receipt)));
     }
     if state != "PENDING" {
         return Err(ManualMiningError::StoredOperationIntegrityMismatch);
