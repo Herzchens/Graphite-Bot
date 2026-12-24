@@ -62,7 +62,7 @@ async fn lobby(store: &PgStore, mode: TriviaRoomMode, players: &[u64]) -> (u64, 
 }
 
 #[tokio::test]
-async fn a_room_is_won_by_first_correct_answers_and_outsiders_are_ignored() {
+async fn a_room_is_won_by_first_correct_answers() {
     let Some(store) = test_store().await else {
         return;
     };
@@ -84,14 +84,6 @@ async fn a_room_is_won_by_first_correct_answers_and_outsiders_are_ignored() {
             ..
         }]
     ));
-    let outsider = a + 500;
-    let right = answer(&store, channel).await;
-    assert!(
-        trivia_room_answer_v1(pool, channel, outsider, 1, &right)
-            .await
-            .unwrap()
-            .is_empty()
-    );
     assert!(
         trivia_room_answer_v1(pool, channel, a, 2, "not it at all")
             .await
@@ -125,6 +117,97 @@ async fn a_room_is_won_by_first_correct_answers_and_outsiders_are_ignored() {
     .await
     .unwrap();
     assert_eq!(winner, Some(i64::try_from(a).unwrap()));
+}
+
+#[tokio::test]
+async fn an_outsider_who_posts_the_answer_voids_the_question_at_most_twice() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let pool = store.pool();
+    let (channel, users) = lobby(&store, TriviaRoomMode::Room, &[0, 0]).await;
+    let (a, outsider) = (users[0], users[0] + 500);
+    trivia_room_start_v1(pool, channel, a).await.unwrap();
+    let say = async |who: u64, message: u64, text: &str| {
+        trivia_room_answer_v1(pool, channel, who, message, text)
+            .await
+            .unwrap()
+    };
+    assert!(say(outsider, 1, "not it at all").await.is_empty());
+    for message in [2, 3] {
+        let leaked = answer(&store, channel).await;
+        let events = say(outsider, message, &leaked).await;
+        let [
+            TriviaRoomEvent::QuestionVoided {
+                player,
+                answer: shown,
+            },
+            TriviaRoomEvent::Question {
+                round: 1,
+                sudden: false,
+                seconds: 25,
+                ..
+            },
+        ] = events.as_slice()
+        else {
+            panic!("the question is replaced inside the same round: {events:?}");
+        };
+        assert_eq!((*player, shown), (outsider, &leaked));
+        // Discord can deliver the same message twice.
+        assert!(say(outsider, message, &leaked).await.is_empty());
+    }
+    // Nobody can stop a match for good.
+    let right = answer(&store, channel).await;
+    assert!(say(outsider, 4, &right).await.is_empty());
+    let solved = say(a, 5, &right).await;
+    assert!(matches!(
+        solved.as_slice(),
+        [
+            TriviaRoomEvent::RoundSolved { .. },
+            TriviaRoomEvent::Question { round: 2, .. }
+        ]
+    ));
+}
+
+#[tokio::test]
+async fn an_outsider_changes_nothing_in_coop_and_a_voided_team_question_gives_new_tries() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let pool = store.pool();
+    let (channel, users) = lobby(&store, TriviaRoomMode::CoOp, &[0, 0]).await;
+    trivia_room_start_v1(pool, channel, users[0]).await.unwrap();
+    let right = answer(&store, channel).await;
+    assert!(
+        trivia_room_answer_v1(pool, channel, users[0] + 500, 1, &right)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let (channel, users) = lobby(&store, TriviaRoomMode::Team, &[0, 0, 0, 0]).await;
+    trivia_room_start_v1(pool, channel, users[0]).await.unwrap();
+    for message in 1..=3 {
+        trivia_room_answer_v1(pool, channel, users[1], message, "nope")
+            .await
+            .unwrap();
+    }
+    let leaked = answer(&store, channel).await;
+    let events = trivia_room_answer_v1(pool, channel, users[0] + 500, 4, &leaked)
+        .await
+        .unwrap();
+    assert!(matches!(
+        events.first(),
+        Some(TriviaRoomEvent::QuestionVoided { .. })
+    ));
+    let right = answer(&store, channel).await;
+    let solved = trivia_room_answer_v1(pool, channel, users[1], 5, &right)
+        .await
+        .unwrap();
+    assert!(matches!(
+        solved.first(),
+        Some(TriviaRoomEvent::RoundSolved { .. })
+    ));
 }
 
 #[tokio::test]

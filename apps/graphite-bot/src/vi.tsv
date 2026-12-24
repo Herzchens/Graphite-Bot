@@ -720,6 +720,7 @@ Three blocks are 1 unit, a monster is 5, an expedition or a cast is 1.	Ba khối
 Throw an item away; it can be restored for 24 hours	Vứt một item; có thể khôi phục trong 24 giờ
 Tickets to buy at 10,000 Money each	Số vé muốn mua, mỗi vé 10,000 Money
 Time is up. Score {}/{}. Practice only: no rewards.	Hết giờ. Điểm {}/{}. Chỉ là luyện tập: không có thưởng.
+<@{}> is not playing and posted the answer (**{}**). This question does not count; here is another one.	<@{}> không chơi mà lại đăng đáp án (**{}**). Câu này không tính; đây là câu khác.
 Time is up. The answer was **{}**.	Hết giờ. Đáp án là **{}**.
 Time is up. {} is {}.	Hết giờ. {} là {}.
 Timezone: {} (it is {} for Day Walker and Night Walker).	Múi giờ: {} (dùng cho Day Walker và Night Walker, hiện là {}).

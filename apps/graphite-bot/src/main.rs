@@ -7718,6 +7718,9 @@ fn render_trivia_room(event: &graphite_services::TriviaRoomEvent) -> String {
         TriviaRoomEvent::RoundSolved { player, answer } => {
             format!("✅ <@{player}> got it: **{answer}**.")
         }
+        TriviaRoomEvent::QuestionVoided { player, answer } => format!(
+            "<@{player}> is not playing and posted the answer (**{answer}**). This question does not count; here is another one."
+        ),
         TriviaRoomEvent::RoundTimedOut { answer } => {
             format!("Time is up. The answer was **{answer}**.")
         }

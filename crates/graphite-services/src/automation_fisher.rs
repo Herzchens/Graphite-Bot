@@ -1,8 +1,7 @@
 //! Auto Fisher trips (Spec §43).
 //!
 //! PROPOSED, fail-closed scope: only +0 ordinary Rods with any Rod enchant; over-capability fish are
-//! lost (so Sharp Hook has nothing to act on). Radar applies its junk and treasure weights; the size-tail bias is not
-//! applied. Active Rare, Quality and Sturdy Bait are used up from the Item Bag, one per cast up to
+//! lost (so Sharp Hook has nothing to act on). Radar applies its junk and treasure weights and its size bias. Active Rare, Quality and Sturdy Bait are used up from the Item Bag, one per cast up to
 //! Bait Storage; School and Treasure Bait apply too. Strength widens the
 //! capability limit; the line-break hazard never applies because over-capability fish are lost.
 //! AEXP is 45% of manual play at three casts per 30 s, i.e. 27/20 of the manual fish value.

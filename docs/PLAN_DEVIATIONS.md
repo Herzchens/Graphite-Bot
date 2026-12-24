@@ -4315,6 +4315,12 @@ The word lists were built at first use. For Bomb Party that was inside the trans
 
 `apps/graphite-bot/tests/ecosystem/arcade.rs` adds ten tables of four regulars who know every answer to the ecosystem simulation. They play every Solo, Daily, multiplayer and channel game, send the same answer several times at once, open two rooms at once, try to rule rooms of others and leave in the middle. Invariants: one Daily reward per game and day, no reward faster than the cooldown or above the published income, no reward from games that do not pay, and nobody held by a match they left.
 
+## Trivia answers from outside
+
+In Trivia Room and Team-v-Team, a person who does not play and posts the exact answer now voids that question (section 93.10). The answer is shown, another question takes its place in the same round, and the tries of Team players start again. PROPOSED: at most two questions are voided in a match, so that an outsider cannot keep it from ending; after that, answers from outside are ignored. Co-op is not competitive and ignores them. The specification also names an "existing spoiler conduct ladder", but defines none, so nobody is punished. This replaces the older note that the rule is missing.
+
+The older note that Radar has no size bias is outdated too: it moves up to 15% of the Auto Fisher catch into the heavier half of the size distribution.
+
 ## Economy simulation (values kept)
 
 `crates/graphite-services/tests/economy_sim.rs` (ignored, heavy) plays days with the real services on a shifted database clock. Seven habits, from 10 minutes to 4 hours a day, play thirty days with seed 1, once from new accounts and once late in the game (`GRAPHITE_ECO_LATE=1`). They now buy Enchant Books in the Shop and apply them. An earlier run without that reported that sinks take only 17% of what faucets make; that number described the simulation, not the game.
