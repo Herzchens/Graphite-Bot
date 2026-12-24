@@ -1,9 +1,10 @@
 use graphite_services::{
-    FishingCatchBranch, FishingNonFishPayloadDeliveryError, FishingPayload,
+    CatchExtractionError, FishingCatchBranch, FishingNonFishPayloadDeliveryError, FishingPayload,
     FishingResolvedNonFishOutcomeV1, FishingResolvedNonFishPayloadV1, FishingTreasureResult,
     MANUAL_FISHING_OPERATION_KIND, MANUAL_FISHING_OPERATION_POLICY_VERSION,
-    deliver_fishing_non_fish_outcome_v1, deliver_fishing_non_fish_payload_v1,
-    lock_manual_fishing_rng_context, resolve_manual_fishing_non_fish_outcome_v1,
+    commit_catch_extraction_v1, deliver_fishing_non_fish_outcome_v1,
+    deliver_fishing_non_fish_payload_v1, lock_manual_fishing_rng_context,
+    resolve_manual_fishing_non_fish_outcome_v1,
 };
 use graphite_store::PgStore;
 use uuid::Uuid;
@@ -52,12 +53,11 @@ async fn resolved_non_fish_payload_settlement_replays_and_rolls_back_atomically(
     ));
     tx.rollback().await.unwrap();
 
-    let count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM asset_events WHERE operation_id = $1")
-            .bind(operation_id)
-            .fetch_one(store.pool())
-            .await
-            .unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM catch_lots WHERE operation_id = $1")
+        .bind(operation_id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
     assert_eq!(count, 0);
 
     let mut tx = store.pool().begin().await.unwrap();
@@ -81,22 +81,14 @@ async fn resolved_non_fish_payload_settlement_replays_and_rolls_back_atomically(
     assert_eq!(committed, replay_after_commit);
     tx.commit().await.unwrap();
 
-    let stacks: i64 = sqlx::query_scalar(
-        "SELECT quantity FROM item_stacks WHERE player_id = $1 AND definition_key = $2 AND definition_version = 1 AND location = 'ITEM_BAG'",
-    )
-    .bind(player_id)
-    .bind("fishing.junk.driftwood")
-    .fetch_one(store.pool())
-    .await
-    .unwrap();
-    assert_eq!(stacks, 1);
+    assert!(committed.in_catch_bag);
+    assert_eq!(item_bag_units(&store, player_id).await, 0);
 
-    let events: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM asset_events WHERE operation_id = $1")
-            .bind(operation_id)
-            .fetch_one(store.pool())
-            .await
-            .unwrap();
+    let events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM catch_lots WHERE operation_id = $1")
+        .bind(operation_id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
     assert_eq!(events, 1);
 
     let treasure_operation_id = create_operation(&store, player_id, discord_user_id).await;
@@ -156,12 +148,32 @@ async fn resolved_non_fish_payload_settlement_replays_and_rolls_back_atomically(
     tx.commit().await.unwrap();
 
     let treasure_events: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM asset_events WHERE operation_id = $1")
+        sqlx::query_scalar("SELECT COUNT(*) FROM catch_lots WHERE operation_id = $1")
             .bind(treasure_operation_id)
             .fetch_one(store.pool())
             .await
             .unwrap();
     assert_eq!(treasure_events, 2);
+
+    // Extraction moves every lot once; a retry repeats the receipt and nothing is left to move.
+    let user = u64::try_from(discord_user_id).unwrap();
+    let key = format!("test:extract:{treasure_operation_id}");
+    let extract = async |key: &str, lot: Option<Uuid>| {
+        let tx = store.pool().begin().await.unwrap();
+        commit_catch_extraction_v1(tx, user, key, lot).await
+    };
+    let moved = extract(&key, Some(committed.delivery.event_id))
+        .await
+        .unwrap();
+    assert_eq!(moved.moved, [("fishing.junk.driftwood".to_owned(), 1)]);
+    let all = extract(&format!("{key}:all"), None).await.unwrap();
+    assert_eq!(all.moved.len(), 2);
+    assert_eq!(extract(&format!("{key}:all"), None).await.unwrap(), all);
+    assert!(matches!(
+        extract(&format!("{key}:again"), None).await,
+        Err(CatchExtractionError::NothingToExtract)
+    ));
+    assert_eq!(item_bag_units(&store, player_id).await, 3);
 }
 
 #[tokio::test]
@@ -200,7 +212,7 @@ async fn pinned_rng_junk_payload_is_delivered_by_same_operation_and_rolled_back_
     tx.rollback().await.unwrap();
 
     let no_events: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM asset_events WHERE operation_id = $1")
+        sqlx::query_scalar("SELECT COUNT(*) FROM catch_lots WHERE operation_id = $1")
             .bind(operation_id)
             .fetch_one(store.pool())
             .await
@@ -238,7 +250,7 @@ async fn pinned_rng_junk_payload_is_delivered_by_same_operation_and_rolled_back_
     retry_tx.commit().await.unwrap();
 
     let final_events: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM asset_events WHERE operation_id = $1")
+        sqlx::query_scalar("SELECT COUNT(*) FROM catch_lots WHERE operation_id = $1")
             .bind(operation_id)
             .fetch_one(store.pool())
             .await
@@ -269,4 +281,15 @@ async fn create_operation(store: &PgStore, player_id: Uuid, actor: i64) -> Uuid 
     .await
     .unwrap();
     operation_id
+}
+
+async fn item_bag_units(store: &PgStore, player_id: Uuid) -> i64 {
+    sqlx::query_scalar(
+        "SELECT COALESCE(SUM(quantity), 0)::BIGINT FROM item_stacks \
+          WHERE player_id = $1 AND location = 'ITEM_BAG'",
+    )
+    .bind(player_id)
+    .fetch_one(store.pool())
+    .await
+    .unwrap()
 }

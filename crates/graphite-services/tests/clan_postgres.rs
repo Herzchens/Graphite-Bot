@@ -242,7 +242,20 @@ async fn finished_weeks_settle_once_with_progress_and_rewards() {
     .fetch_one(store.pool())
     .await
     .unwrap();
-    assert_eq!((wallet, activity), (20_000, 300));
+    // The only contributor is also in the top 30%: one Common crate, a good or 10,000 Money.
+    let goods: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(quantity), 0)::BIGINT FROM item_stacks WHERE player_id = $1 \
+            AND definition_key IN ('enchant.book.blank', 'orb.protection.low')",
+    )
+    .bind(owner_id)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(activity, 300);
+    assert_eq!(
+        (wallet, goods),
+        if goods == 0 { (30_000, 0) } else { (20_000, 1) }
+    );
     assert_eq!(
         load_clan(store.pool(), owner).await.unwrap().unwrap().level,
         2
