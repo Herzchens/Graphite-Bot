@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use graphite_core::{Money, MoneyError, OperationId, PlayerId, RootSeed};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgPoolOptions};
+use sqlx::{PgPool, Postgres, Row, SqlSafeStr as _, Transaction, postgres::PgPoolOptions};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -76,6 +76,27 @@ pub enum StoreError {
     InvalidDigestLength(usize),
 }
 
+/// The script without the `BEGIN;` and `COMMIT;` lines around it, if it has exactly that pair.
+fn without_own_transaction(sql: &str) -> Option<String> {
+    let is = |line: &str, word: &str| line.trim_end().eq_ignore_ascii_case(word);
+    let count = |word| sql.lines().filter(|line| is(line, word)).count();
+    if count("BEGIN;") != 1 || count("COMMIT;") != 1 {
+        return None;
+    }
+    Some(
+        sql.lines()
+            .map(|line| {
+                if is(line, "BEGIN;") || is(line, "COMMIT;") {
+                    ""
+                } else {
+                    line
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
 impl PgStore {
     pub async fn connect(database_url: &str) -> Result<Self, StoreError> {
         let pool = PgPoolOptions::new()
@@ -91,7 +112,22 @@ impl PgStore {
     }
 
     pub async fn migrate(&self) -> Result<(), StoreError> {
-        sqlx::migrate!("../../migrations").run(&self.pool).await?;
+        // sqlx runs a migration and its record in one transaction, but a `COMMIT` of the file's own
+        // ends it early: a process dying there would leave a change that every later start repeats
+        // and fails on. The checksum stays that of the file, so migrated databases stay valid.
+        let migrations = sqlx::migrate!("../../migrations")
+            .iter()
+            .cloned()
+            .map(|mut migration| {
+                if let Some(body) = without_own_transaction(migration.sql.as_str()) {
+                    migration.sql = sqlx::AssertSqlSafe(body).into_sql_str();
+                }
+                migration
+            })
+            .collect();
+        sqlx::migrate::Migrator::with_migrations(migrations)
+            .run(&self.pool)
+            .await?;
         Ok(())
     }
 
