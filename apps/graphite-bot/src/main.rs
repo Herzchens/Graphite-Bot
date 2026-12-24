@@ -19,11 +19,11 @@ use graphite_economy::{
 use graphite_items::{ItemError, ItemService, ItemView};
 use graphite_services::{
     AdvancedForgeAction, AdvancedForgeStackRecipe, AutomationPurchase, ClanAction, ClanJoinMode,
-    DowngradePrevention, EnchantCombineAction, EquipmentSlot, EquipmentTier, FishingArea,
-    FishingBait, Machine, ManualFishingCastSummaryOutcomeV1, ManualFishingCastSummaryV1,
-    MasterAction, OrdinarySoulBindUnbindPreflightError, ProtectionOrbTier, QuestBoard,
-    RepairAction, SmeltAction, SmeltFuelKind, SoulBindUnbindLifecycleError, SoulBindUnbindService,
-    TradeAction, UpgradeAttemptAction,
+    CoopAction, DowngradePrevention, EnchantCombineAction, EquipmentSlot, EquipmentTier,
+    FishingArea, FishingBait, Machine, ManualFishingCastSummaryOutcomeV1,
+    ManualFishingCastSummaryV1, MasterAction, OrdinarySoulBindUnbindPreflightError,
+    ProtectionOrbTier, QuestBoard, RepairAction, SmeltAction, SmeltFuelKind,
+    SoulBindUnbindLifecycleError, SoulBindUnbindService, TradeAction, UpgradeAttemptAction,
 };
 use graphite_services::{
     BombError, BombEvent, ChainLanguage, HangmanRoomEvent, ManualMiningReceiptV1, MathRoomEvent,
@@ -213,12 +213,18 @@ enum MarketRequest {
     Cancel(i64),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 enum QuestRequest {
     View,
     Claim,
     /// Zero-based slot.
     Reroll(QuestBoard, u8),
+    /// The co-op board, or one change to the caller's party.
+    Coop(Option<CoopAction>),
+    World,
+    Server {
+        claim: bool,
+    },
 }
 
 struct CommandRequest {
@@ -1022,8 +1028,12 @@ impl App {
                 .await
             }
             CommandId::Settings => {
-                self.settings_reply(request.discord_user_id, request.payload)
-                    .await
+                self.settings_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
+                    request.payload,
+                )
+                .await
             }
             CommandId::Lottery => {
                 self.lottery_reply(
@@ -1193,6 +1203,7 @@ impl App {
                 self.quest_reply(
                     request.discord_user_id,
                     request.external_request_key,
+                    request.guild_id,
                     request.payload,
                 )
                 .await
@@ -2001,9 +2012,14 @@ impl App {
         conversion_reply("Opened", "open that", result)
     }
 
-    async fn settings_reply(&self, discord_user_id: u64, payload: CommandPayload) -> Reply {
+    async fn settings_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        payload: CommandPayload,
+    ) -> Reply {
         use graphite_services::{PlayerSettingsError, TotemPolicy};
-        const USAGE: &str = "Usage: `/settings` with one of `timezone:<Area/City>`, `totem:<escape|continue>`, `privacy:<public|limited|private>`, `show:<section>` or `hide:<section>`.";
+        const USAGE: &str = "Usage: `/settings` with one of `timezone:<Area/City>`, `totem:<escape|continue>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` or `delete_account`.";
         let CommandPayload::Words(args) = payload else {
             return Reply::private(USAGE);
         };
@@ -2035,6 +2051,11 @@ impl App {
             }
             [setting @ ("privacy" | "show" | "hide"), value] => {
                 return self.privacy_reply(discord_user_id, setting, value).await;
+            }
+            ["delete" | "delete_account", rest @ ..] => {
+                return self
+                    .delete_account_reply(discord_user_id, &external_request_key, rest)
+                    .await;
             }
             ["timezone", name] => graphite_services::set_timezone_v1(pool, discord_user_id, name)
                 .await
@@ -3486,10 +3507,25 @@ impl App {
         &self,
         discord_user_id: u64,
         external_request_key: String,
+        guild_id: Option<u64>,
         payload: CommandPayload,
     ) -> Reply {
         let CommandPayload::Quests(Some(request)) = payload else {
             return Reply::private(QUEST_USAGE);
+        };
+        let request = match request {
+            QuestRequest::Coop(action) => {
+                return self
+                    .coop_reply(discord_user_id, external_request_key, action)
+                    .await;
+            }
+            QuestRequest::World => return self.world_objective_reply().await,
+            QuestRequest::Server { claim } => {
+                return self
+                    .guild_quest_reply(discord_user_id, external_request_key, guild_id, claim)
+                    .await;
+            }
+            own => own,
         };
         let tx = match self.store.pool().begin().await {
             Ok(tx) => tx,
@@ -3499,9 +3535,19 @@ impl App {
             }
         };
         let result = match request {
-            QuestRequest::View => graphite_services::load_quest_boards_v1(tx, discord_user_id)
-                .await
-                .map(|quests| render_quests(&quests)),
+            QuestRequest::View => {
+                match graphite_services::load_quest_boards_v1(tx, discord_user_id).await {
+                    Ok(quests) => graphite_services::daily_quest_streak_v1(
+                        self.store.pool(),
+                        discord_user_id,
+                    )
+                    .await
+                    .map(|streak| {
+                        format!("Daily streak: {streak} day(s).\n{}", render_quests(&quests))
+                    }),
+                    Err(error) => Err(error),
+                }
+            }
             QuestRequest::Claim => graphite_services::commit_quest_claim_request_v1(
                 tx,
                 discord_user_id,
@@ -3509,8 +3555,13 @@ impl App {
             )
             .await
             .map(|receipt| {
+                let containers: String = receipt
+                    .containers
+                    .iter()
+                    .map(|(item, quantity)| format!(" +{quantity} `{item}` (`/open`)."))
+                    .collect();
                 format!(
-                    "Claimed {} quest(s): {} Money, {} Activity EXP, {} Account XP.{} Wallet: {}.",
+                    "Claimed {} quest(s): {} Money, {} Activity EXP, {} Account XP.{}{containers} Wallet: {}.",
                     receipt.quests_claimed,
                     receipt.money,
                     receipt.activity_xp,
@@ -3540,6 +3591,9 @@ impl App {
                     receipt.goal
                 )
             }),
+            QuestRequest::Coop(_) | QuestRequest::World | QuestRequest::Server { .. } => {
+                return Reply::private(QUEST_USAGE);
+            }
         };
         match result {
             Ok(content) => Reply::private(content),
@@ -4532,8 +4586,7 @@ fn render_listings(
     content
 }
 
-const QUEST_USAGE: &str =
-    "Usage: `/quests`, `g quests claim`, or `g quests reroll <daily|weekly> <1-3>`.";
+const QUEST_USAGE: &str = "Usage: `g quest`, `g quest claim`, `g quest reroll <daily|weekly> <1-3>`, `g quest coop`, `g quest coop <create|public|queue> <1-3>`, `g quest coop join <code>`, `g quest coop <start|leave|claim>`, `g quest server [claim]` or `g quest world`.";
 
 /// `[view|claim|reroll <daily|weekly> <slot>]`; slots are shown one-based.
 fn parse_quest_request(args: &str) -> Option<QuestRequest> {
@@ -4553,6 +4606,33 @@ fn parse_quest_request(args: &str) -> Option<QuestRequest> {
             };
             let slot = slot.parse::<u8>().ok()?.checked_sub(1)?;
             Some(QuestRequest::Reroll(board, slot))
+        }
+        ["world"] => Some(QuestRequest::World),
+        ["server"] => Some(QuestRequest::Server { claim: false }),
+        ["server", "claim"] => Some(QuestRequest::Server { claim: true }),
+        ["coop"] => Some(QuestRequest::Coop(None)),
+        ["coop", rest @ ..] => {
+            let slot = |slot: &str| slot.parse::<u8>().ok()?.checked_sub(1);
+            Some(QuestRequest::Coop(Some(match rest {
+                ["create", contract] => CoopAction::Create {
+                    slot: slot(contract)?,
+                    public: false,
+                },
+                ["public", contract] => CoopAction::Create {
+                    slot: slot(contract)?,
+                    public: true,
+                },
+                ["queue", contract] => CoopAction::Queue {
+                    slot: slot(contract)?,
+                },
+                ["join", code] => CoopAction::Join {
+                    code: (*code).to_owned(),
+                },
+                ["start"] => CoopAction::Start,
+                ["leave"] => CoopAction::Leave,
+                ["claim"] => CoopAction::Claim,
+                _ => return None,
+            })))
         }
         _ => None,
     }
@@ -8488,17 +8568,21 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
         CommandId::Quests => {
             let mut action = "view";
             let mut board = "";
+            let mut code = "";
             let mut slot = None;
             for option in options {
                 match (option.name.as_str(), &option.value) {
                     ("action", CommandDataOptionValue::String(value)) => action = value,
                     ("board", CommandDataOptionValue::String(value)) => board = value,
+                    ("code", CommandDataOptionValue::String(value)) => code = value,
                     ("slot", CommandDataOptionValue::Integer(value)) => slot = Some(*value),
                     _ => {}
                 }
             }
             let slot = slot.map(|slot| slot.to_string()).unwrap_or_default();
-            CommandPayload::Quests(parse_quest_request(&format!("{action} {board} {slot}")))
+            CommandPayload::Quests(parse_quest_request(&format!(
+                "{action} {board} {slot} {code}"
+            )))
         }
         CommandId::Buy => {
             let mut item = String::new();
@@ -8933,7 +9017,16 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                 .add_string_choice("Nothing", "private"),
             )
             .add_option(profile_section_option("show", "Show one profile section"))
-            .add_option(profile_section_option("hide", "Hide one profile section")),
+            .add_option(profile_section_option("hide", "Hide one profile section"))
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "delete_account",
+                    "Delete your account and everything it owns",
+                )
+                .add_string_choice("Explain what will be deleted", "explain")
+                .add_string_choice("Delete everything now, permanently", "confirm"),
+            ),
         CreateCommand::new("storage")
             .description("Show or buy Wallet, Item Bag, Catch Bag and Aquarium capacity")
             .add_option(
@@ -9236,12 +9329,23 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                 "math, wordle, hangman, a guess, skip, wordchain en|vi|off or ambient en|vi|off",
             )),
         CreateCommand::new("quest")
-            .description("View, claim or reroll your Daily and Weekly quests")
+            .description("Your Daily and Weekly quests, co-op contracts, and the server and world goals")
             .add_option(
                 CreateCommandOption::new(CommandOptionType::String, "action", "Default: view")
                     .add_string_choice("View", "view")
                     .add_string_choice("Claim completed", "claim")
-                    .add_string_choice("Reroll", "reroll"),
+                    .add_string_choice("Reroll", "reroll")
+                    .add_string_choice("Co-op: show contracts", "coop")
+                    .add_string_choice("Co-op: open a party (invite only)", "coop create")
+                    .add_string_choice("Co-op: open a public party", "coop public")
+                    .add_string_choice("Co-op: find a public party", "coop queue")
+                    .add_string_choice("Co-op: join by code", "coop join")
+                    .add_string_choice("Co-op: start", "coop start")
+                    .add_string_choice("Co-op: leave", "coop leave")
+                    .add_string_choice("Co-op: claim", "coop claim")
+                    .add_string_choice("Server weekly quest", "server")
+                    .add_string_choice("Server weekly quest: claim", "server claim")
+                    .add_string_choice("World weekly goal", "world"),
             )
             .add_option(
                 CreateCommandOption::new(CommandOptionType::String, "board", "Board to reroll")
@@ -9249,10 +9353,19 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                     .add_string_choice("Weekly", "weekly"),
             )
             .add_option(
-                CreateCommandOption::new(CommandOptionType::Integer, "slot", "Quest to reroll")
-                    .min_int_value(1)
-                    .max_int_value(3),
-            ),
+                CreateCommandOption::new(
+                    CommandOptionType::Integer,
+                    "slot",
+                    "Quest to reroll, or co-op contract",
+                )
+                .min_int_value(1)
+                .max_int_value(3),
+            )
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::String,
+                "code",
+                "Invite code of a co-op party",
+            )),
         CreateCommand::new("buy")
             .description("Buy goods from the Shop")
             .add_option(
@@ -9382,6 +9495,13 @@ fn spawn_bank_interest_worker(bank_interest: BankInterestService, store: PgStore
             interval.tick().await;
             if let Err(error) = graphite_services::expire_trades(store.pool()).await {
                 error!(%error, "trade timeout sweep failed");
+            }
+            if let Err(error) = graphite_services::global_objective_tick_v1(store.pool()).await {
+                error!(%error, "global objective sweep failed");
+            }
+            if let Err(error) = graphite_services::expire_deletion_cooldowns_v1(store.pool()).await
+            {
+                error!(%error, "deletion cooldown sweep failed");
             }
             if let Err(error) = graphite_services::pause_hard_frozen_jobs_v1(store.pool()).await {
                 error!(%error, "hard freeze pause sweep failed");
@@ -9546,6 +9666,15 @@ mod fish_tests {
         assert_eq!(parse_quest_request(""), Some(QuestRequest::View));
         assert_eq!(parse_quest_request("view  "), Some(QuestRequest::View));
         assert_eq!(parse_quest_request("CLAIM"), Some(QuestRequest::Claim));
+        assert_eq!(
+            parse_quest_request("coop queue  2 "),
+            Some(QuestRequest::Coop(Some(super::CoopAction::Queue {
+                slot: 1
+            })))
+        );
+        for bad in ["coop create", "coop create 0", "coop join", "server steal"] {
+            assert_eq!(parse_quest_request(bad), None, "{bad}");
+        }
         assert_eq!(
             parse_quest_request("reroll weekly 3"),
             Some(QuestRequest::Reroll(

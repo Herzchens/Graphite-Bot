@@ -497,3 +497,55 @@ async fn vietnamese_chat_does_not_stop_the_bot_and_a_server_can_set_a_prefix() {
     let started = world.say(user, "g wordle").await;
     assert!(!started.contains("plays Minigames in"), "{started}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_people_form_a_party_and_an_account_is_deleted_only_when_confirmed() {
+    let Some(world) = World::start("coopdel").await else {
+        return;
+    };
+    let (one, two) = (player(1), player(2));
+    register(&world, &[one, two]).await;
+    let action = |value: &str| json!([{"name": "action", "type": 3, "value": value}]);
+    let created = world
+        .slash(
+            one,
+            "quest",
+            json!([
+                {"name": "action", "type": 3, "value": "coop create"},
+                {"name": "slot", "type": 4, "value": 1}
+            ]),
+        )
+        .await
+        .content;
+    let code = created.split('`').nth(1).unwrap_or_default().to_owned();
+    assert_eq!(code.len(), 8, "{created}");
+    let joined = world.say(two, &format!("g quest coop join {code}")).await;
+    assert!(joined.contains("(2/4)"), "{}", joined);
+    let started = world
+        .slash(one, "quest", action("coop start"))
+        .await
+        .content;
+    assert!(started.contains("2 people"), "{started}");
+    let board = world.slash(two, "quest", action("coop")).await.content;
+    assert!(board.contains(&code) && board.contains("0/"), "{board}");
+    for view in ["world", "server"] {
+        let text = world.slash(two, "quest", action(view)).await.content;
+        assert!(text.contains("weekly") || text.contains("week"), "{text}");
+    }
+
+    let option = |value: &str| json!([{"name": "delete_account", "type": 3, "value": value}]);
+    let explained = world
+        .slash(one, "settings", option("explain"))
+        .await
+        .content;
+    assert!(explained.contains("14 days"), "{explained}");
+    let balance = world.slash(one, "balance", json!([])).await.content;
+    assert!(balance.contains("Wallet"), "{balance}");
+    let deleted = world
+        .slash(one, "settings", option("confirm"))
+        .await
+        .content;
+    assert!(deleted.contains("account is deleted"), "{deleted}");
+    let after = world.slash(one, "balance", json!([])).await.content;
+    assert!(!after.contains("Wallet"), "{after}");
+}
