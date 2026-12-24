@@ -9,6 +9,8 @@
 
 mod support;
 
+#[path = "ecosystem/arcade.rs"]
+mod arcade;
 #[path = "ecosystem/havoc.rs"]
 mod havoc;
 #[path = "ecosystem/raid.rs"]
@@ -522,6 +524,44 @@ async fn check(world: &World, markers: i64, problems: &mut Vec<String>) {
                                  'resource.ingot.iron', 'resource.wood.log') THEN 60 ELSE 0 END",
         ),
         (
+            "players paid for one Daily game more than once a day",
+            "SELECT count(*) FROM (SELECT o.player_id FROM ledger_transactions t \
+                 JOIN operations o ON o.id = t.operation_id \
+                WHERE t.kind = 'MINIGAME_REWARD' AND o.kind LIKE 'MINIGAME_DAILY%' \
+                GROUP BY o.player_id, o.kind, (t.created_at AT TIME ZONE 'Asia/Bangkok')::DATE \
+               HAVING count(*) > 1) x",
+        ),
+        (
+            // A bucket of 10,000 that refills with 12.5 a second.
+            "players above the published Minigame income",
+            "SELECT count(*) FROM (SELECT p.player_id FROM ledger_postings p \
+                 JOIN ledger_transactions t ON t.id = p.transaction_id \
+                 JOIN operations o ON o.id = t.operation_id JOIN players u ON u.id = p.player_id \
+                WHERE t.kind = 'MINIGAME_REWARD' AND o.kind NOT LIKE 'MINIGAME_DAILY%' \
+                GROUP BY p.player_id HAVING SUM(p.amount) > 10000 + 12.5 * EXTRACT(EPOCH FROM \
+                    now() - (SELECT min(created_at) FROM operations WHERE kind = 'SIM_GIFT'))) x",
+        ),
+        (
+            "games paid more often than their start cooldown allows",
+            "SELECT count(*) FROM (SELECT o.player_id FROM ledger_transactions t \
+                 JOIN operations o ON o.id = t.operation_id JOIN (VALUES \
+                    ('MINIGAME_WORDLE', 90), ('MINIGAME_HANGMAN', 75), ('MINIGAME_TYPING', 90), \
+                    ('MINIGAME_GUESSR', 90), ('MINIGAME_MATH_RUSH', 90), \
+                    ('MINIGAME_GUESSR_STREAK', 600)) c(kind, wait) ON c.kind = o.kind \
+                WHERE t.kind = 'MINIGAME_REWARD' GROUP BY o.player_id, o.kind, c.wait \
+               HAVING count(*) > 1 + EXTRACT(EPOCH FROM now() - (SELECT min(created_at) \
+                    FROM operations WHERE kind = 'SIM_GIFT')) / c.wait) x",
+        ),
+        (
+            "rewards from games that never pay",
+            "SELECT count(*) FROM ledger_transactions t JOIN operations o ON o.id = t.operation_id \
+              WHERE t.kind = 'MINIGAME_REWARD' AND o.kind NOT IN ('MINIGAME_WORDLE', \
+                    'MINIGAME_HANGMAN', 'MINIGAME_TYPING', 'MINIGAME_GUESSR', \
+                    'MINIGAME_GUESSR_STREAK', 'MINIGAME_MATH_RUSH', 'MINIGAME_DAILY_WORDLE', \
+                    'MINIGAME_DAILY_HANGMAN', 'MINIGAME_DAILY_GUESSR', 'MINIGAME_WORDCHAIN', \
+                    'MINIGAME_TRIVIA_AMBIENT', 'MINIGAME_REWARD_RELEASE')",
+        ),
+        (
             "transfers that created Money",
             "SELECT count(*) FROM ledger_transactions t JOIN ledger_postings p \
                  ON p.transaction_id = t.id WHERE p.account_kind = 'SYSTEM' AND p.amount < 0 \
@@ -907,6 +947,7 @@ async fn a_busy_server_stays_consistent() {
     users.extend((0..40).map(|n| player(RACERS + n)));
     users.extend(raid::accounts());
     users.extend(havoc::accounts());
+    users.extend(arcade::accounts());
     settle_in(&world, &users).await;
     let markers = i64::try_from(users.len()).unwrap() * MARKERS_EACH;
     let journal = Arc::new(Journal::default());
@@ -939,6 +980,13 @@ async fn a_busy_server_stays_consistent() {
         .collect();
     let operator = tokio::spawn(undo(world.clone(), journal.clone(), gate.clone(), until));
     let raiders = tokio::spawn(raid::assault(
+        world.clone(),
+        journal.clone(),
+        gate.clone(),
+        seed,
+        until,
+    ));
+    let arcade = tokio::spawn(arcade::evening(
         world.clone(),
         journal.clone(),
         gate.clone(),
@@ -987,7 +1035,10 @@ async fn a_busy_server_stays_consistent() {
         }
     }
 
-    for person in people.into_iter().chain([operator, raiders, vandals]) {
+    for person in people
+        .into_iter()
+        .chain([operator, raiders, vandals, arcade])
+    {
         if let Err(error) = person.await {
             journal.problem(format!("a player crashed: {error}"));
         }
