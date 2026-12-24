@@ -1166,3 +1166,125 @@ async fn the_first_round_after_a_start_does_not_keep_its_transaction_waiting() {
     let started = world.say(owner, "g mg bomb start").await;
     assert!(started.contains("Bomb Party starts"), "{started}");
 }
+
+/// A database error names tables and connections. Players get a plain sentence instead.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_database_is_never_quoted_to_players() {
+    let Some(world) = World::start("broken").await else {
+        return;
+    };
+    const LINES: [&str; 62] = [
+        "mine",
+        "fish",
+        "sell coal",
+        "sell fish",
+        "buy coal 1",
+        "bait",
+        "bait school",
+        "pay <@{other}> 5",
+        "market",
+        "market history",
+        "market list coal 1 10",
+        "market buy 1",
+        "market cancel 1",
+        "trade",
+        "trade start <@{other}>",
+        "trade cancel",
+        "clan",
+        "clan create Test TST",
+        "quest",
+        "quest claim 1",
+        "quest coop",
+        "quest world",
+        "leaderboard",
+        "smelt",
+        "smelt iron_ore 1 coal",
+        "forge",
+        "forge sword wood",
+        "forge claim",
+        "forge portal",
+        "forge alloy bronze 1",
+        "open crate",
+        "repair claim",
+        "discard coal 1",
+        "trash",
+        "trash 1",
+        "storage",
+        "storage itembag 1",
+        "aquarium",
+        "pokedex",
+        "catchbag",
+        "catchbag extract all",
+        "itembag",
+        "locker",
+        "level",
+        "stats",
+        "profile",
+        "activity",
+        "achievements",
+        "title",
+        "balance",
+        "bank",
+        "bank deposit 5",
+        "transactions",
+        "lottery",
+        "lottery buy",
+        "autominer",
+        "autofisher",
+        "rebirth confirm",
+        "minigame math start",
+        "minigame wordle",
+        "minigame trivia",
+        "settings",
+    ];
+    // Each phase breaks another part, so that both the first and the later statements fail.
+    let phases: [&[&str]; 3] = [
+        &["operations"],
+        &["item_stacks", "minigame_matches", "player_quests"],
+        &["market_listings", "trade_sessions", "clan_members"],
+    ];
+    let users: Vec<u64> = (0..40).map(player).collect();
+    register(&world, &users).await;
+    let mut leaks = Vec::new();
+    let mut failures = 0;
+    for tables in phases {
+        for table in tables {
+            let rename = format!("ALTER TABLE IF EXISTS {table} RENAME TO broken_{table}");
+            sqlx::raw_sql(sqlx::AssertSqlSafe(rename))
+                .execute(&world.pool)
+                .await
+                .unwrap();
+        }
+        for (index, line) in LINES.iter().enumerate() {
+            let other = users[(index + 1) % users.len()].to_string();
+            let line = format!("g {}", line.replace("{other}", &other));
+            let answer = world.say(users[index % users.len()], &line).await;
+            failures +=
+                usize::from(answer.contains("right now") || answer.contains("Internal error"));
+            let lower = answer.to_lowercase();
+            if ["database", "relation", "sql", "column", "broken_"]
+                .iter()
+                .any(|word| lower.contains(word))
+            {
+                leaks.push(format!("{line} -> {answer}"));
+            }
+        }
+        for table in tables {
+            let rename = format!("ALTER TABLE IF EXISTS broken_{table} RENAME TO {table}");
+            sqlx::raw_sql(sqlx::AssertSqlSafe(rename))
+                .execute(&world.pool)
+                .await
+                .unwrap();
+        }
+    }
+    assert!(
+        leaks.is_empty(),
+        "{} leaks:\n{}",
+        leaks.len(),
+        leaks.join("\n")
+    );
+    assert!(
+        failures > 60,
+        "only {failures} commands met the broken database"
+    );
+}
