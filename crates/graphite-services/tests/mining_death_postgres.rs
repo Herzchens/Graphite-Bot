@@ -112,6 +112,67 @@ async fn true_death_destroys_about_half_of_bag_stacks_and_catch_lots_determinist
     assert!(equipped >= 4);
 }
 
+/// Section 37 counts occupied Item Bag slots, and every Enchant Book occupies one.
+#[tokio::test]
+async fn true_death_destroys_about_half_of_the_books_in_the_item_bag() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (_, player) = register(&store).await;
+    let operation: Uuid =
+        sqlx::query_scalar("SELECT id FROM operations WHERE player_id = $1 LIMIT 1")
+            .bind(player)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    for number in 0..40 {
+        let book = Uuid::now_v7();
+        let mut tx = store.pool().begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO item_instances (id, definition_key, definition_version, owner_player_id, \
+             created_by_operation_id, location, is_favorite) \
+             VALUES ($1, 'enchant.book.finished', 1, $2, $3, 'ITEM_BAG', $4)",
+        )
+        .bind(book)
+        .bind(player)
+        .bind(operation)
+        // A mark protects from selling, never from dying (section 77.15).
+        .bind(number % 2 == 0)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO item_instance_finished_enchant_books (item_instance_id, enchant_key, level) \
+             VALUES ($1, 'SHARPNESS', 5)",
+        )
+        .bind(book)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let mut tx = store.pool().begin().await.unwrap();
+    settle_true_death_inventory(&mut tx, operation, player, RootSeed::from_bytes([9; 32]))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let (lost, kept, marked_lost): (i64, i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*) FILTER (WHERE location = 'DESTROYED'), \
+                COUNT(*) FILTER (WHERE location = 'ITEM_BAG'), \
+                COUNT(*) FILTER (WHERE location = 'DESTROYED' AND is_favorite) \
+           FROM item_instances \
+          WHERE owner_player_id = $1 AND definition_key = 'enchant.book.finished'",
+    )
+    .bind(player)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(lost + kept, 40);
+    assert!((5..=35).contains(&lost), "{lost} of 40 books were lost");
+    assert!(marked_lost > 0);
+}
+
 async fn register(store: &PgStore) -> (u64, Uuid) {
     let version = match store.current_tos().await.unwrap() {
         Some(current) => current.version,

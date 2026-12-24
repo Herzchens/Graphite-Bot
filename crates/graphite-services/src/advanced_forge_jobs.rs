@@ -26,7 +26,7 @@ use crate::request_operation::{
     RequestOperationError, RequestResolution, child_operation, close_child_operation,
     finalize_request_operation, lock_request_operation,
 };
-use crate::soulbind_state::is_soulbound;
+use crate::soulbind_state::{raise_soulbind_paid_appraisal, soulbind_paid_appraisal};
 use crate::{
     AdvancedForgePromotion, AdvancedForgeStackRecipe, CanonicalEquipmentAppraisalError,
     EquipmentAppraisalError, ForgePolicyError, OrdinaryEquipmentEnhancedResolverError,
@@ -265,21 +265,21 @@ async fn promotion_plan(
     };
     let policy = advanced_forge_promotion_policy(promotion);
     let mut money = policy.money_cost;
-    if is_soulbound(tx, item_id).await? {
+    let enhanced = lock_owned_ordinary_equipment_enhanced_appraisal(tx, player_id, item_id).await?;
+    if let Some(paid) =
+        soulbind_paid_appraisal(tx, item_id, enhanced.enhanced_canonical_appraisal).await?
+    {
         // The promotion raises appraisal, so the top-up is charged with the confirmation (§41.2).
-        let enhanced =
-            lock_owned_ordinary_equipment_enhanced_appraisal(tx, player_id, item_id).await?;
         let promoted = compose_canonical_equipment_appraisal(
             base_equipment_appraisal(policy.to_tier, enhanced.recraft.slot, None)?,
             enhanced.recraft.creation_roll,
             enhanced.recraft.upgrade_level,
             enhanced.embedded_enchant_value,
-        )?;
-        money += preview_soulbind_top_up(
-            enhanced.enhanced_canonical_appraisal,
-            promoted.enhanced_canonical_appraisal,
         )?
-        .money_charge;
+        .enhanced_canonical_appraisal;
+        money += preview_soulbind_top_up(paid, promoted)?.money_charge;
+        // An unconfirmed quote rolls this back.
+        raise_soulbind_paid_appraisal(tx, item_id, promoted).await?;
     }
     Ok(Plan {
         money,

@@ -8,7 +8,7 @@
 //! rungs are recorded for review until detectors and CAPTCHA exist. Authorization (who is an
 //! operator) belongs to the caller.
 
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 
 use crate::integrity_policy::{
     EnforcementError as PolicyError, EnforcementLevel, EscalationEvidence, RiskDimension, Verdict,
@@ -234,13 +234,33 @@ pub async fn enforcement_escalate_v1(
     association_only: bool,
 ) -> Result<EnforcementCase, CaseError> {
     let mut tx = pool.begin().await?;
+    let case = escalate_in(
+        &mut tx,
+        case_no,
+        signals,
+        objective_anomaly,
+        association_only,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(case)
+}
+
+/// [`enforcement_escalate_v1`] inside a transaction the caller owns.
+pub(crate) async fn escalate_in(
+    tx: &mut Transaction<'_, Postgres>,
+    case_no: i64,
+    signals: u8,
+    objective_anomaly: bool,
+    association_only: bool,
+) -> Result<EnforcementCase, CaseError> {
     let row = sqlx::query(concat!(
         "SELECT ",
         cols!(),
         " FROM enforcement_cases WHERE case_no = $1 FOR UPDATE"
     ))
     .bind(case_no)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?
     .ok_or(CaseError::NoSuchCase)?;
     let case = view(&row)?;
@@ -265,9 +285,8 @@ pub async fn enforcement_escalate_v1(
     ))
     .bind(case_no)
     .bind(level_code(to).ok_or(CaseError::InvalidStoredState)?)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
-    tx.commit().await?;
     view(&row)
 }
 
@@ -381,13 +400,24 @@ pub async fn enforcement_duration_v1(
     duration: CaseDuration,
 ) -> Result<EnforcementCase, CaseError> {
     let mut tx = pool.begin().await?;
+    let case = duration_in(&mut tx, case_no, duration).await?;
+    tx.commit().await?;
+    Ok(case)
+}
+
+/// [`enforcement_duration_v1`] inside a transaction the caller owns.
+pub(crate) async fn duration_in(
+    tx: &mut Transaction<'_, Postgres>,
+    case_no: i64,
+    duration: CaseDuration,
+) -> Result<EnforcementCase, CaseError> {
     let row = sqlx::query(concat!(
         "SELECT ",
         cols!(),
         " FROM enforcement_cases WHERE case_no = $1 FOR UPDATE"
     ))
     .bind(case_no)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await?
     .ok_or(CaseError::NoSuchCase)?;
     let case = view(&row)?;
@@ -422,9 +452,8 @@ pub async fn enforcement_duration_v1(
     ))
     .bind(case_no)
     .bind(duration.seconds())
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
-    tx.commit().await?;
     view(&row)
 }
 

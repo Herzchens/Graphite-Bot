@@ -37,9 +37,7 @@
 use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 
-use crate::enforcement::{
-    CaseDuration, CaseError, enforcement_duration_v1, enforcement_escalate_v1,
-};
+use crate::enforcement::{CaseDuration, CaseError, duration_in, escalate_in};
 use crate::integrity_policy::DetectorStage;
 
 const CODE: &str = "AUTOMATION_INTERVAL";
@@ -706,7 +704,7 @@ async fn run_automation(pool: &PgPool) -> Result<usize, DetectorError> {
         }
         recorded += 1;
         if pass.stage.may_enforce() {
-            respond(&mut pass.tx, pool, user, pass.stage, &signal).await?;
+            respond(&mut pass.tx, user, pass.stage, &signal).await?;
         }
     }
     pass.tx.commit().await?;
@@ -716,7 +714,6 @@ async fn run_automation(pool: &PgPool) -> Result<usize, DetectorError> {
 /// LIMITED_ENFORCEMENT and ACTIVE: request verification; ACTIVE answers a repeat with a throttle.
 async fn respond(
     tx: &mut Transaction<'_, Postgres>,
-    pool: &PgPool,
     user: i64,
     stage: DetectorStage,
     signal: &Signal,
@@ -756,11 +753,11 @@ async fn respond(
                 _ => CaseDuration::Hours24,
             };
             if level == "VERIFY_REQUIRED" {
-                enforcement_escalate_v1(pool, case_no, 1, false, false).await?;
+                escalate_in(tx, case_no, 1, false, false).await?;
             }
             // Never past TEMP_THROTTLE here: only a human climbs further.
             if matches!(level.as_str(), "VERIFY_REQUIRED" | "TEMP_THROTTLE") {
-                enforcement_duration_v1(pool, case_no, duration).await?;
+                duration_in(tx, case_no, duration).await?;
             }
         }
         Some(_) => {}

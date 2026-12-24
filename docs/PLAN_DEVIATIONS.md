@@ -46,7 +46,9 @@ The Services helper is only a thin whole-percent-to-basis-points adapter over `M
 
 Adding the existing `graphite-core` path dependency to `graphite-services` does not create a dependency cycle and follows the repository's current layering pattern.
 
-### 3. Historical charged-appraisal watermark was removed
+### 3. Historical charged-appraisal watermark was removed (superseded)
+
+> Superseded by the owner amendment of 6 December 2026, which fixes the missing rule: the watermark exists per binding cycle. See "Same-axis bonuses add, SoulBind remembers what was paid" at the end of this file. The text below is kept as history.
 
 **Initial plan**
 
@@ -3725,6 +3727,8 @@ Evidence: the owner explicitly asked to open `/fish`. The adapter (`apps/graphit
 
 Evidence: `fishing_bait_policy` freezes Treasure Bait (Treasure branch x23/20, Junk x9/10, Fish x1) and Rare Bait (Rare/Epic/Legendary/Mythic species rows x28/25) as independent-axis relative weights applied before normalization. The composed route now applies them inside the leveled branch and species kernels: weights are scaled by the common denominator (Fish x20, Junk x18, Treasure x23; boosted rows x28 vs x25 for the rest), so integer weights stay exact. PROPOSED: they compose multiplicatively with Treasure I-X and Luck of the Sea I-X without a shared cap, because the specification names shared caps but does not freeze them; the owner reviews composition later. Quality Bait (sampled-weight center and non-normal variant factors) and plain Luck still have no composed semantics and fail closed. Unit tests prove the exact ratios and unchanged baseline; the PG test commits and replays 12 Treasure+Rare Bait casts and proves Quality Bait is rejected with the operation left PENDING.
 
+Superseded where it says the bonuses multiply: bonuses of one axis add (owner amendment, see the end of this file).
+
 ## Quality Bait in the composed Fishing route (frozen factors; PROPOSED application)
 
 Evidence: `fishing_bait_policy` freezes Quality Bait as a x21/20 shift of the sampled fish-weight center and x11/10 relative weight for non-normal variants, and `resolve_fish_instance_numeric_v1` already implements the weight-center shift behind `quality_bait_active`. The composed candidate now passes the loadout's Quality flag to that kernel and scales the variant weights (Normal x10, every other variant x11) before the unchanged pinned `FishVariant` draw. PROPOSED: the variant factor is applied as an integer rescale of the 200-point base table, and Quality composes with Luck of the Sea and Rare Bait on independent axes (species vs variant/weight) without a shared cap. The species draw and every RNG domain are unchanged. All five baits are now supported by the composed loadout; plain Luck remains fail-closed. Tests: loadout parsing of three simultaneous bait categories, species-draw invariance and weight-center shift, and a PG commit/replay of Treasure+Rare+Quality casts. The `/fish` renderer is now unit-tested.
@@ -3775,7 +3779,7 @@ Evidence: spec §31.3.1 and §77.9 give Money 70% + exact formula, the Primary/R
 
 ## True-death inventory settlement and monster loot items (PROPOSED storage choices)
 
-Evidence: spec §37 and §77.15 define true death: a random 50% of occupied Item Bag stacks (whole stacks) and an independent 50% per Catch Bag lot are destroyed, Wallet burns `min(Wallet, ceil(5% x Wallet))` (economy §Wallet), spendable Activity EXP loses `true_death_activity_exp_loss`, Account XP is untouched. `mining_death::settle_true_death_inventory` implements the stack and lot destruction inside the caller's transaction with stable-order RNG streams (stack consumption goes through the existing idempotent `apply_stack_consumption_mutation`). Migration 0031 adds 29 `monster_loot.*` stackable definitions (PROPOSED: stack cap 64, rarity labels) and a `DESTROYED` item location so destroyed Catch Bag lots keep their row (fish-instance and event history) while leaving every storage view. PROPOSED: starter armor stays equipped but is zeroed and Broken on true death (the spec only says starter gear survives "according to Starter semantics"). Wallet burn is not applied here because an operation owns exactly one ledger transaction; the expedition owner nets cost, rewards and burn into that one ledger leg. Not wired into `/mine` yet.
+Evidence: spec §37 and §77.15 define true death: a random 50% of occupied Item Bag slots (whole stacks, and Enchant Books one by one, marked or not) and an independent 50% per Catch Bag lot are destroyed, Wallet burns `min(Wallet, ceil(5% x Wallet))` (economy §Wallet), spendable Activity EXP loses `true_death_activity_exp_loss`, Account XP is untouched. `mining_death::settle_true_death_inventory` implements the stack and lot destruction inside the caller's transaction with stable-order RNG streams (stack consumption goes through the existing idempotent `apply_stack_consumption_mutation`). Migration 0031 adds 29 `monster_loot.*` stackable definitions (PROPOSED: stack cap 64, rarity labels) and a `DESTROYED` item location so destroyed Catch Bag lots keep their row (fish-instance and event history) while leaving every storage view. PROPOSED: starter armor stays equipped but is zeroed and Broken on true death (the spec only says starter gear survives "according to Starter semantics"). Wallet burn is not applied here because an operation owns exactly one ledger transaction; the expedition owner nets cost, rewards and burn into that one ledger leg. Not wired into `/mine` yet.
 
 ## Encounter-enabled manual `/mine` for Overworld depths (starter-gear scope; PROPOSED composition)
 
@@ -3805,7 +3809,7 @@ Evidence: spec §55 and progression §30: profiles may show level and core stati
 
 ## `/market` stack listings (exact fee and lock rules; PROPOSED limits)
 
-Evidence: spec §56 gives escrow, partial fill, buyer Wallet only, no self-buy, a non-refundable 0.25% listing fee, 8/4/1% cancellation fee on canonical appraisal of the remaining units by age (<24h, 24-72h, >=72h), a 1h cancel lock, a 30-minute relist cooldown, a 10-minute post-expedition cancel block and fee-free expiry. Migration 0034 stores the listing as the escrow record. PROPOSED: listings last 7 days and are reclaimed by cancelling after expiry (no background sweeper); fees round up; the appraisal is snapshotted at listing; unit price is capped at 10x appraisal and 20 active listings per seller (anti-laundering/spam limits the spec does not give); the relist cooldown is per seller and item definition; proceeds go to the seller Wallet; only death-risk (non-Surface) expeditions block cancellation. UNRESOLVED: spec §58 gates fresh-account `/pay`, but not Market purchases, so a capped-price listing can still move Money from a fresh account; owner decision or Risk Engine needed. Unique items, Catch Bag lots, filters and history are not implemented. Not smoke-tested on real Discord.
+Evidence: spec §56 gives escrow, partial fill, buyer Wallet only, no self-buy, a non-refundable 0.25% listing fee, a 2.25% sale fee (Appendix A), 8/4/1% cancellation fee on canonical appraisal of the remaining units by age (<24h, 24-72h, >=72h), a 1h cancel lock, a 30-minute relist cooldown, a 10-minute post-expedition cancel block and fee-free expiry. Migration 0034 stores the listing as the escrow record. PROPOSED: listings last 7 days and are reclaimed by cancelling after expiry (no background sweeper); fees round up, and the sale fee, taken from the price paid, always leaves the seller at least 1 Money; the appraisal is snapshotted at listing; unit price is capped at 10x appraisal and 20 active listings per seller (anti-laundering/spam limits the spec does not give); the relist cooldown is per seller and item definition; proceeds go to the seller Wallet; only death-risk (non-Surface) expeditions block cancellation. UNRESOLVED: spec §58 gates fresh-account `/pay`, but not Market purchases, so a capped-price listing can still move Money from a fresh account; owner decision or Risk Engine needed. Unique items, Catch Bag lots, filters and history are not implemented. Not smoke-tested on real Discord.
 
 ## `/trade` Direct Trade (exact fee; PROPOSED timeout and gates)
 
@@ -3939,6 +3943,8 @@ Evidence: spec section 43 fixes 8 AEXP per durability, paid before the Experienc
 
 Evidence: the manual kernels for Treasure, Luck of the Sea, Multicatch, School Bait and Bait Rack capacity are reused. PROPOSED: Treasure and Luck of the Sea multiply their CatchBranch weight on top of Radar; Sharp Hook is accepted but has no effect because the machine already loses over-capability fish; a Rod with fewer bait slots than the player's active selection is refused at Start instead of picking baits silently. Not smoke-tested on real Discord.
 
+Superseded where it says Treasure and Luck of the Sea multiply on top of Radar: they add, like in manual fishing (see the end of this file).
+
 ## Math Rush Solo and the Minigame envelope (PROPOSED)
 
 Evidence: spec sections 93.7 and 93.16 fix the 60 s run, 2 s skip delay, 0.4 s answer floor, 90 s start-to-start cooldown, band Money and the shared Money, Activity EXP and Account XP limits. PROPOSED: only the arithmetic profile (add, subtract, multiply); performance index = correct - mistakes/2 with Bronze/Silver/Gold/Elite at 5/10/15/20; a finished run is settled by the player's next Minigame input. Not implemented: other profiles, image rendering, verification bursts and reward holds (so a solver is not detected; exposure is bounded by the envelope), multiplayer modes, quest/stat integration, Money/EXP modifiers. Not smoke-tested on real Discord.
@@ -4053,7 +4059,7 @@ The end-to-end test plays a game against the fake Discord with a silent driver. 
 
 ## Guessr Streak (PROPOSED)
 
-Migration 0075, `guessr_streak.rs`. Flag family only. One guess per question within 60 s: a hit continues the run, a miss or a late answer ends it. Difficulty follows the streak (0-4 Easy, 5-9 Normal, 10-14 Hard, 15+ Expert) with no repeats in a run; when a tier is empty the next unused item of the language is used, and a run that exhausts the language pack ends as a completed run. Reward is the frozen `min(6000, 300 x C + 500 x floor(C / 5))` base Money for C correct answers, paid once at the terminal through the shared envelope (nothing mid-run, nothing at C = 0). The 10 min start-to-start cooldown has its own column and is consumed by an aborted run; every other solo game keeps the 30 s cross-game guard against a Streak start. No reveals. The spec does not say how difficulty moves along a Streak; this ladder is a proposal.
+Migration 0075, `guessr_streak.rs`. Flag family only. One guess per question within 60 s: a hit continues the run, a miss or a late answer ends it. Difficulty follows the streak (0-4 Easy, 5-9 Normal, 10-14 Hard, 15+ Expert) with no repeats in a run; when a tier is empty the next unused item of the language is used, and a run that exhausts the language pack ends as a completed run. Reward is the frozen `min(6000, 300 x C + 500 x floor(C / 5))` base Money for C correct answers, paid once at the terminal through the shared envelope (nothing mid-run, nothing at C = 0). The 10 min start-to-start cooldown has its own column and is consumed by an aborted run; every other solo game keeps the 30 s cross-game guard against a Streak start. No reveals. The spec does not say how difficulty moves along a Streak; this ladder is a proposal. A run whose question timed out is still paid for its correct answers: by the next guess, or by the start of the next run, whose receipt reports it.
 
 ## Werewolf narration pipeline (PROPOSED)
 
@@ -4115,7 +4121,7 @@ Migrations 0082 and 0083. `/forge portal` consumes 10 Obsidian and unlocks every
 - **Chat XP** (migration 0084): 15-25 Account XP for an eligible server message, once per player per 60 seconds across all servers. Links, mentions, emoji and custom emoji are not words. PROPOSED floor for "obvious spam": at least three letters, not all the same. The five latest rewarded messages cannot be rewarded again. `/chatxp off` (Manage Channels) blocks a channel. The owner-controlled partner modifier is not built. Clan contribution adds `floor(chat Account XP / 3)` over the week; dividing the weekly sum keeps every remainder, so there is no 30-minute job. Players at the Level cap still contribute, because the message was still eligible.
 - **Storage capacity** (migration 0086): `/storage` sells Wallet, Item Bag and Catch Bag levels on the §77.2 curves, one level per confirmed exact price. The Aquarium track waits for the Aquarium.
 - **Wallet limit**: Money above the capacity is deposited in the Bank by an ordinary deposit before and after each of the player's commands. Every credit path stays unchanged and nothing is lost, but a Wallet can hold more than its capacity between commands. A withdrawal that would not fit is refused before any fee.
-- **Trash Recovery** (migration 0085): `/discard` takes Item Bag stacks and equipment in the Tool Locker; `/trash` lists and restores for 24 hours. PROPOSED limit: 10 entries, and an eleventh removes the oldest for good, so the trash cannot serve as storage. Fish are sold instead. Enchant Books stay undiscardable, as they are issued.
+- **Trash Recovery** (migration 0085): `/discard` takes Item Bag stacks and equipment in the Tool Locker; `/trash` lists and restores for 24 hours. PROPOSED limit: 10 entries, and an eleventh removes the oldest for good, so the trash cannot serve as storage. On a true death each stack in the trash is lost with the same 50% chance as one in the Item Bag (PROPOSED); otherwise discarding before a dangerous trip would be free death insurance. Equipment came from the death-safe Tool Locker and stays. Fish are sold instead. Enchant Books stay undiscardable, as they are issued.
 - **Favorite and Protected**: `/item mark:` sets or clears them. A marked item cannot be discarded, sold with the catch, consumed by an Anvil or unbound.
 
 ## Lottery, Shop books, enchant removal and loot outlets
@@ -4342,3 +4348,48 @@ The older note that Radar has no size bias is outdated too: it moves up to 15% o
 - Not played: chat XP, player trade and its fees, Orbs, clans and rebirth. One seed each, so small differences mean nothing.
 
 Decision: no price, reward or goal changes. The supply grows, but people who spend stay between about 0.1M and 0.9M in the early run, and the prices are fixed by the specification. The balance rests on people buying books: watch Shop spending after launch, and look at the PROPOSED quest goals first if it stays low.
+
+## Same-axis bonuses add, SoulBind remembers what was paid
+
+Three rules did not match the owner amendment of 6 December 2026 or the specification:
+
+- **Fishing bonuses.** Treasure, Treasure Bait and Gold Rod multiplied each other, and so did Luck of the Sea, Rare Bait and Gold Rod. Relative bonuses of one axis now add. The Auto Fisher uses the same sum and adds Radar to it; it also ignored the Gold Rod bonus. `fishing_statistics` rolls the whole table against numbers typed by hand from the specification.
+- **SoulBind.** Protection was charged again whenever a lost level or roll came back. Migration 0108 stores the highest appraisal paid for since binding, and all five paths that raise an appraisal charge only above it. An item bound earlier starts from its appraisal at the next change. Unbinding forgets the value.
+- **Starter Rod.** The Auto Fisher accepted it in every unlocked area. It never breaks, so it fished better water for free. It now works in the Starter Pool only, as in manual fishing.
+
+## Finished quests stop costing time
+
+`/quest` counted the progress of every unfinished quest the player ever had: 171 ms for one year of play, growing every day. Migration 0109 adds the state EXPIRED. A quest is closed one hour after its period when its goal was not reached; a finished one stays claimable.
+
+## Overload and a slow or lost database
+
+PROPOSED numbers, chosen by measurement on one eight-core machine with PostgreSQL beside the bot:
+
+| Setting | Value |
+| --- | --- |
+| Database connections | 32 (`GRAPHITE_DB_MAX_CONNECTIONS`, 1 to 1000) |
+| Longest wait of a command for its turn | 1.5 s, then "busy, try again" |
+| Leaderboard kept in memory | 60 s, one refresh at a time |
+| Waiting for a connection, a lock, a statement | 5 s, 10 s, 30 s |
+| Idle inside a transaction | 60 s |
+| Command, background job given up | 45 s, 600 s |
+
+- Without the limit on turns, more commands than the database could answer made every command slow, and the bot stayed slow after the crowd had left.
+- Rebirth and the AUTOMATION detector took a second connection while holding one, which can stop the bot when all are in use. Running the tests with one connection finds this kind of mistake.
+- One broken account no longer stops interest, debt collection or co-op settlement for everyone else.
+- Migration 0107 indexes only open work, because sweeps read whole histories.
+
+## A full Item Bag stops new goods
+
+Specification section 9 wants a bounded TEMP_OVERFLOW. Books were bounded, stacks were not: with a full bag, everything mined or bought waited outside the bag without a limit, and a true death could not destroy it. While anything from an earlier operation waits for Item Bag space, `/mine`, `/buy`, Market purchases and collecting from the Auto Miner or Auto Fisher are now refused. These commands first move in what fits, so making room is enough. Returns, refunds, quest rewards and finished jobs are never refused.
+
+## Costs that grew with the age of an account
+
+Each of these was fine for a new player and slower every month:
+
+- Every deposit makes a bank lot, and interest and withdrawals updated them one by one: 46 s for 10,000 lots and five days of interest, 2.6 s with one statement.
+- `/stats` and the achievements counted every operation a player ever made. Migration 0110 stores the totals of finished weeks, so only the last days are counted.
+- Each cast locked every fish in the Catch Bag to add up its weight. The sum is now taken without locks, under the player's own lock.
+- An English WordChain never runs out of words, so the list of used words, written back whole after every move, only grew: 540 KB of write-ahead log and 115 ms per move at 50,000 words. Migration 0111 keeps one row per word.
+- The account lookup behind most commands read every item the player had ever owned, sold fish included, to count seven starter items: 8.8 ms with 30,000 items, 0.1 ms now.
+- The clan sweep opened a transaction for every clan every few minutes. It now asks only for clans with a finished week.

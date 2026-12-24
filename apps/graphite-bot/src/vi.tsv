@@ -362,7 +362,7 @@ Level: {}{}	Mức: {}{}
 Levels (0 = all), or Coal count	Số cấp (0 = tất cả), hoặc số Coal
 List	Đăng bán
 List your titles or equip one	Xem danh hiệu hoặc đeo một danh hiệu
-Listed #{}: {} x{} at {} Money each. Listing fee: {} Money.	Đã đăng bán #{}: {} x{}, giá {} Money mỗi cái. Phí đăng: {} Money.
+Listed #{}: {} x{} at {} Money each. Listing fee: {} Money. The Market keeps 2.25% of every sale.	Đã đăng bán #{}: {} x{}, giá {} Money mỗi cái. Phí đăng: {} Money. Market giữ 2,25% mỗi lượt bán.
 Listing number (buy/cancel)	Số tin đăng (buy/cancel)
 Load Coal	Nạp Coal
 Location: {}	Vị trí: {}
@@ -432,6 +432,7 @@ Nether Portal: {} Obsidian from your Item Bag. It unlocks every Nether depth for
 New board: guess with `{}` (6 tries).	Bảng mới: hãy đoán bằng `{}` (6 lần thử).
 New stat roll: {}% (was {}%). Spent {} Money; Carving is used up.	Chỉ số roll mới: {}% (trước là {}%). Đã tốn {} Money; Carving đã dùng hết.
 Next cast in {}s. Operation `{}`.	Lần quăng câu tiếp theo sau {}s. Mã thao tác `{}`.
+{} stack(s) in your trash are gone too.	{} chồng trong thùng rác của bạn cũng mất.
 Next mine in {}s.	Lượt đào tiếp theo sau {}s.
 Nine Life saved you and lost one level.	Nine Life đã cứu bạn và bị tụt một cấp.
 No Graphite account exists yet. Use /register after reading /tos.	Bạn chưa có tài khoản Graphite. Hãy đọc /tos rồi dùng /register.
@@ -622,6 +623,8 @@ Slot #{} unlocked. Spent {} Money.	Đã mở khóa ô #{}. Đã tốn {} Money.
 Slot Orb to use	Slot Orb sẽ dùng
 Slot unlock failed: {}	Mở khóa ô thất bại: {}
 Slot unlocking is unavailable right now.	Hiện chưa thể mở khóa ô.
+The leaderboard is unavailable right now.	Hiện chưa xem được bảng xếp hạng.
+Graphite is very busy right now. Nothing was done; try again in a moment.	Graphite đang quá tải. Lệnh này chưa làm gì cả; bạn thử lại sau giây lát nhé.
 Slow down a little: that was too many commands at once.	Chậm lại một chút nhé: bạn gửi quá nhiều lệnh cùng lúc.
 Smelt ore into ingots, claim or stop	Nung quặng thành thỏi, nhận lại hoặc dừng
 Smelting failed: {}	Nung thất bại: {}
@@ -805,8 +808,10 @@ UpgradeAEXP arithmetic exceeded supported integer bounds	phép tính UpgradeAEXP
 Upgraded. {}. Wallet: {} Money.	Đã nâng cấp. {}. Wallet: {} Money.
 Upgrading is unavailable right now.	Hiện chưa thể nâng cấp.
 Usage: /pay <user> <amount> (amount is a positive whole number).	Cách dùng: /pay <user> <amount> (amount là số nguyên dương).
-Usage: `/aquarium`, or `/aquarium move:<store|take> fish:<fish ID>`.	Cách dùng: `/aquarium`, hoặc `/aquarium move:<store|take> fish:<fish ID>`.
-Usage: `/catchbag`, or `/catchbag extract:<all or a number>`.	Cách dùng: `/catchbag`, hoặc `/catchbag extract:<all hoặc một mã>`.
+Usage: `/aquarium`, `/aquarium page:<number>`, or `/aquarium move:<store|take> fish:<fish ID>`.	Cách dùng: `/aquarium`, `/aquarium page:<số trang>`, hoặc `/aquarium move:<store|take> fish:<fish ID>`.
+Usage: `/catchbag`, `/catchbag page:<number>`, or `/catchbag extract:<all or an ID>`.	Cách dùng: `/catchbag`, `/catchbag page:<số trang>`, hoặc `/catchbag extract:<all hoặc một ID>`.
+Usage: `/itembag`, or `/itembag page:<number>`.	Cách dùng: `/itembag`, hoặc `/itembag page:<số trang>`.
+Usage: `/locker`, or `/locker page:<number>`.	Cách dùng: `/locker`, hoặc `/locker page:<số trang>`.
 Usage: `/chatxp state:on` or `/chatxp state:off`.	Cách dùng: `/chatxp state:on` hoặc `/chatxp state:off`.
 Usage: `/config`, `/config prefix:<text or none>`, `/config level_messages:<on|off>` or `/config games:<allow here|remove here|everywhere>`.	Cách dùng: `/config`, `/config prefix:<text or none>`, `/config level_messages:<on|off>` hoặc `/config games:<allow here|remove here|everywhere>`.
 Usage: `/config`, `/config prefix:<text or none>`, `/config level_messages:<on|off>`, `/config language:<vi|en>` or `/config games:<allow here|remove here|everywhere>`.	Cách dùng: `/config`, `/config prefix:<text or none>`, `/config level_messages:<on|off>`, `/config language:<vi|en>` hoặc `/config games:<allow here|remove here|everywhere>`.
@@ -836,7 +841,7 @@ Usage: `g leaderboard [global|server|hide|show]`.	Cách dùng: `g leaderboard [g
 **Your latest Market deals**	**Các giao dịch Market gần đây của bạn**
 You have not bought or sold anything on the Market yet.	Bạn chưa mua hay bán gì trên Market.
 <t:{}:R> bought {} x{} for {} Money (#{})	<t:{}:R> đã mua {} x{} với giá {} Money (#{})
-<t:{}:R> sold {} x{} for {} Money (#{})	<t:{}:R> đã bán {} x{} với giá {} Money (#{})
+<t:{}:R> sold {} x{} and received {} Money after the fee (#{})	<t:{}:R> đã bán {} x{} và nhận {} Money sau phí (#{})
 Usage: `g market [browse <item>]`, `g market history`, `g market list <item or item number> <quantity> <unit price>`, `g market buy <listing> [quantity]`, `g market cancel <listing>`.	Cách dùng: `g market [browse <item>]`, `g market history`, `g market list <item hoặc mã item> <quantity> <unit price>`, `g market buy <listing> [quantity]`, `g market cancel <listing>`.
 Usage: `g master buy` (a Master I book, 250,000 Activity EXP), `g master upgrade <gear id> [top-up]` (to Master II, 500,000 Activity EXP) or `g master repair <gear id>` (spends one full repair).	Cách dùng: `g master buy` (một cuốn sách Master I, 250,000 Activity EXP), `g master upgrade <gear id> [top-up]` (lên Master II, 500,000 Activity EXP) hoặc `g master repair <gear id>` (dùng một lần sửa đầy).
 Usage: `g mg bomb create [en|vi]`.	Cách dùng: `g mg bomb create [en|vi]`.
@@ -934,7 +939,7 @@ You cannot fish right now: {}	Bạn chưa thể câu cá lúc này: {}
 You cannot mine right now: {}	Bạn chưa thể đào lúc này: {}
 You cannot pay right now: {}	Bạn chưa thể chuyển tiền lúc này: {}
 You cannot sell that: {}	Bạn không thể bán món này: {}
-You died in the mine ({}). The expedition's ore and rewards are lost; operating cost {} and a {} Money Wallet burn were charged, {} Mining EXP lost, {} Item Bag stack(s) and {} catch lot(s) destroyed, and your armor is Broken.	Bạn đã chết trong hầm mỏ ({}). Quặng và phần thưởng của chuyến đi đã mất; bạn bị tính chi phí vận hành {} và đốt {} Money trong Wallet, mất {} Mining EXP, {} chồng Item Bag và {} lô đánh bắt bị phá hủy, và giáp của bạn đã Broken.
+You died in the mine ({}). The expedition's ore and rewards are lost; operating cost {} and a {} Money Wallet burn were charged, {} Mining EXP lost, {} Item Bag stack(s), {} Enchant Book(s) and {} catch lot(s) destroyed, and your armor is Broken.	Bạn đã chết trong hầm mỏ ({}). Quặng và phần thưởng của chuyến đi đã mất; bạn bị tính chi phí vận hành {} và đốt {} Money trong Wallet, mất {} Mining EXP, {} chồng Item Bag, {} Enchant Book và {} lô đánh bắt bị phá hủy, và giáp của bạn đã Broken.
 You have news in Graphite.	Bạn có tin mới trong Graphite.
 You have no cases.	Bạn không có vụ việc nào.
 You have no open listings. {}	Bạn không có tin đăng nào đang mở. {}
@@ -1013,7 +1018,7 @@ action speed	tốc độ hành động
 action-speed bonus denominator must be positive	mẫu số của bonus tốc độ hành động phải là số dương
 action-speed policy failed	chính sách tốc độ hành động thất bại
 action-speed rational composition overflow	phép ghép phân số tốc độ hành động bị tràn số
-all, or the number of one junk or treasure entry	all, hoặc mã của một món rác hay kho báu
+all, or the ID of one junk or treasure entry	all, hoặc ID của một món rác hay kho báu
 already in a clan	đã ở trong một clan
 amount must be positive	số tiền phải là số dương
 amounts must not be negative	số lượng không được âm
@@ -1493,6 +1498,7 @@ you need {} Money in your Wallet but have {}	bạn cần {} Money trong Wallet n
 you need {} actions in this server this week	tuần này bạn cần {} thao tác trong server này
 you need {} {} for that	bạn cần {} {} để làm việc đó
 your DeepSeek level does not reach that depth	cấp DeepSeek của bạn chưa tới độ sâu đó
+your Item Bag is full and earlier items still wait for space; sell something, or get more slots with `/storage`	Túi đồ của bạn đã đầy và vẫn còn món đang chờ chỗ; hãy bán bớt, hoặc mua thêm ô bằng `/storage`
 your account (or the seller's) is not active	tài khoản của bạn (hoặc của người bán) không hoạt động
 your account does not exist	tài khoản của bạn không tồn tại
 your account has already unlocked the Nether	tài khoản của bạn đã mở khóa Nether rồi
@@ -1557,7 +1563,8 @@ your timezone can change again <t:{}:R>	bạn có thể đổi múi giờ lại 
 — waiting for its creator to start	— đang chờ người tạo nhóm bắt đầu
 — {} pending delivery	— {} đang chờ giao
 — {}/{}, ends <t:{}:R>	— {}/{}, kết thúc <t:{}:R>
-… (lighter fish are not listed)	… (không liệt kê các con cá nhẹ hơn)
+Page {}/{}. Open another with `/{} page:<number>`.	Trang {}/{}. Mở trang khác bằng `/{} page:<số trang>`.
+Which page to show	Trang muốn xem
 …claim your finished quests to see the rest.	…nhận thưởng các nhiệm vụ đã hoàn thành để xem phần còn lại.
 ✅ <@{}> got it: **{}**.	✅ <@{}> trả lời đúng: **{}**.
 ✅ <@{}> guessed **{}** for the team: correct, **{}**!	✅ <@{}> đoán **{}** cho cả đội: chính xác, **{}**!

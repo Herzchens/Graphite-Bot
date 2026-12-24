@@ -1,9 +1,10 @@
+use graphite_core::RootSeed;
 use graphite_services::{
     AquariumError, AquariumMove, DiscardTarget, ItemMark, StorageTrack, StorageUpgradeError,
     TRASH_LIMIT, TrashError, commit_aquarium_move_v1, commit_discard_request_v1,
     commit_storage_upgrade_request_v1, commit_trash_restore_request_v1, expire_trash_v1,
-    load_aquarium_v1, load_pokedex_v1, set_item_mark_v1, storage_upgrade_quotes_v1,
-    trash_entries_v1,
+    load_aquarium_v1, load_pokedex_v1, set_item_mark_v1, settle_true_death_inventory,
+    storage_upgrade_quotes_v1, trash_entries_v1,
 };
 use graphite_store::{PgStore, TosDocument};
 use uuid::Uuid;
@@ -289,6 +290,67 @@ async fn starter_and_marked_equipment_cannot_be_discarded() {
         .unwrap();
     expire_trash_v1(pool).await.unwrap();
     assert_eq!(location().await, "DESTROYED");
+}
+
+/// Otherwise ten stacks could sit out a dangerous trip in the trash for free, which is the death
+/// insurance the Market and trade rules exist to prevent.
+#[tokio::test]
+async fn a_true_death_reaches_the_stacks_in_the_trash() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (user, player) = register(&store).await;
+    let keys = [
+        "resource.coal",
+        "resource.stone",
+        "resource.redstone",
+        "resource.lapis",
+        "resource.deepslate",
+        "resource.obsidian",
+        "monster_loot.string",
+        "monster_loot.bone_bundle",
+        "monster_loot.slimeball",
+        "monster_loot.tough_hide",
+    ];
+    // Each death rolls anew, so ten of them leave next to nothing behind.
+    for item in keys {
+        give(&store, player, item, 5).await;
+        let tx = store.pool().begin().await.unwrap();
+        let target = DiscardTarget::Stack {
+            name: item.to_owned(),
+            quantity: 5,
+        };
+        commit_discard_request_v1(tx, user, &key(), &target)
+            .await
+            .unwrap();
+    }
+    let operation: Uuid =
+        sqlx::query_scalar("SELECT id FROM operations WHERE player_id = $1 LIMIT 1")
+            .bind(player)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    let mut lost = 0;
+    for seed in 0..10 {
+        let mut tx = store.pool().begin().await.unwrap();
+        let loss = settle_true_death_inventory(
+            &mut tx,
+            operation,
+            player,
+            RootSeed::from_bytes([seed; 32]),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        lost += loss.destroyed_trash;
+        assert!(loss.destroyed_stacks.is_empty());
+    }
+    let left = trash_entries_v1(store.pool(), user).await.unwrap().len();
+    assert_eq!(left + usize::try_from(lost).unwrap(), keys.len());
+    assert!(
+        lost >= 8,
+        "only {lost} of 10 stacks were lost in ten deaths"
+    );
 }
 
 async fn set_wallet(store: &PgStore, player: Uuid, wallet: i64) {

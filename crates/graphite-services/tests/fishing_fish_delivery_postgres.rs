@@ -111,7 +111,7 @@ async fn unique_fish_delivery_is_exact_replay_safe_and_non_transferable() {
     committed_replay.rollback().await.unwrap();
 
     let catch_bag = ItemService::new(store.clone())
-        .catch_bag(u64::try_from(discord_user_id).unwrap())
+        .catch_bag(u64::try_from(discord_user_id).unwrap(), 1)
         .await
         .unwrap();
     assert_eq!(catch_bag.pending_deliveries, 0);
@@ -197,7 +197,7 @@ async fn full_catchbag_preserves_unique_fish_as_one_pending_overflow_asset() {
     assert_eq!(pending.try_get::<String, _>("state").unwrap(), "PENDING");
 
     let catch_bag = ItemService::new(store.clone())
-        .catch_bag(u64::try_from(discord_user_id).unwrap())
+        .catch_bag(u64::try_from(discord_user_id).unwrap(), 1)
         .await
         .unwrap();
     assert_eq!(catch_bag.used_grams, 999_900);
@@ -258,7 +258,7 @@ async fn full_catchbag_preserves_unique_fish_as_one_pending_overflow_asset() {
     assert_eq!(pending_state, "CLAIMED");
 
     let catch_bag_after_claim = ItemService::new(store.clone())
-        .catch_bag(u64::try_from(discord_user_id).unwrap())
+        .catch_bag(u64::try_from(discord_user_id).unwrap(), 1)
         .await
         .unwrap();
     assert_eq!(catch_bag_after_claim.pending_deliveries, 0);

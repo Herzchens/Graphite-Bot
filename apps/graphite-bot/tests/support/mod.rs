@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -75,6 +75,15 @@ fn visible(data: &Value) -> Option<String> {
     (fits && !parts.is_empty()).then(|| parts.join("\n"))
 }
 
+/// How the bot answered a request of a load test.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Outcome {
+    Answered,
+    /// The bot said it was too busy.
+    Refused,
+    Failed,
+}
+
 /// A REST call the bot made.
 #[derive(Clone, Debug)]
 pub struct Call {
@@ -95,6 +104,9 @@ struct Shared {
     reactions: Mutex<Vec<(u64, String)>>,
     /// Whether channels refuse files, as without the Attach Files permission.
     no_files: AtomicBool,
+    /// Load tests: keep only when each request was answered, and how.
+    lean: AtomicBool,
+    answers: Mutex<HashMap<u64, (Instant, Outcome)>>,
     arrived: Notify,
     events: broadcast::Sender<(String, Value)>,
     sequence: AtomicU64,
@@ -286,7 +298,7 @@ fn route(shared: &Shared, method: &str, target: &str, body: &Value) -> (u16, Val
             .and_then(|part| part.parse::<u64>().ok())
             .unwrap_or(0)
     };
-    if method != "GET" {
+    if method != "GET" && !shared.lean.load(Ordering::Relaxed) {
         shared.calls.lock().unwrap().push(Call {
             method: method.to_owned(),
             path: path.to_owned(),
@@ -471,6 +483,20 @@ impl Shared {
     }
 
     fn record(&self, post: Post) {
+        if self.lean.load(Ordering::Relaxed) {
+            if let Some(id) = post.reply_to.or(post.interaction) {
+                let outcome = if post.content.contains("Internal error") {
+                    Outcome::Failed
+                } else if post.content.contains("very busy right now") {
+                    Outcome::Refused
+                } else {
+                    Outcome::Answered
+                };
+                let mut answers = self.answers.lock().unwrap();
+                answers.entry(id).or_insert((Instant::now(), outcome));
+            }
+            return;
+        }
         self.posts.lock().unwrap().push(post);
         self.arrived.notify_waiters();
     }
@@ -550,6 +576,7 @@ pub struct World {
     bot: Mutex<Child>,
     base: String,
     url: String,
+    connections: u32,
 }
 
 impl Drop for World {
@@ -568,7 +595,7 @@ fn with_database(url: &str, name: &str) -> String {
 }
 
 /// The real bot binary, pointed at the stand-in.
-fn spawn_bot(base: &str, url: &str) -> Child {
+fn spawn_bot(base: &str, url: &str, connections: u32) -> Child {
     Command::new(env!("CARGO_BIN_EXE_graphite-bot"))
         // Away from the repository, so that no developer .env is read.
         .current_dir(std::env::temp_dir())
@@ -589,6 +616,7 @@ fn spawn_bot(base: &str, url: &str) -> Child {
                     .into_owned(),
             ),
             ("RUST_LOG", "warn".to_owned()),
+            ("GRAPHITE_DB_MAX_CONNECTIONS", connections.to_string()),
         ]))
         .env_remove("GRAPHITE_DEV_GUILD_ID")
         .stdin(Stdio::null())
@@ -597,8 +625,23 @@ fn spawn_bot(base: &str, url: &str) -> Child {
 }
 
 impl World {
-    /// Starts everything, or returns `None` when no test database is configured.
+    /// Starts everything, or returns `None` when no test database is configured. The bot gets a
+    /// single database connection, so that code asking for a second one while it holds the first
+    /// fails here, rather than blocking the whole bot on a busy evening.
     pub async fn start(name: &str) -> Option<Self> {
+        Self::start_with(name, 1).await
+    }
+
+    pub async fn start_with(name: &str, connections: u32) -> Option<Self> {
+        Self::start_through(name, connections, str::to_owned).await
+    }
+
+    /// The bot reaches the database at the address `route` makes of the real one.
+    pub async fn start_through(
+        name: &str,
+        connections: u32,
+        route: impl FnOnce(&str) -> String,
+    ) -> Option<Self> {
         let Ok(url) = std::env::var("DATABASE_URL") else {
             assert!(
                 std::env::var_os("CI").is_none(),
@@ -631,6 +674,8 @@ impl World {
             commands: Mutex::default(),
             reactions: Mutex::default(),
             no_files: AtomicBool::new(false),
+            lean: AtomicBool::new(false),
+            answers: Mutex::default(),
             arrived: Notify::new(),
             events: broadcast::channel(65_536).0,
             sequence: AtomicU64::new(0),
@@ -650,12 +695,15 @@ impl World {
             }
         });
 
+        let pool = PgPool::connect_lazy(&format!("{url}?application_name=graphite-test")).unwrap();
+        let url = route(&url);
         let world = Self {
             shared,
-            pool: PgPool::connect_lazy(&format!("{url}?application_name=graphite-test")).unwrap(),
-            bot: Mutex::new(spawn_bot(&base, &url)),
+            pool,
+            bot: Mutex::new(spawn_bot(&base, &url, connections)),
             base,
             url,
+            connections,
         };
         world.ready().await;
         Some(world)
@@ -668,7 +716,7 @@ impl World {
             bot.kill().unwrap();
             bot.wait().unwrap();
             self.shared.commands.lock().unwrap().clear();
-            *bot = spawn_bot(&self.base, &self.url);
+            *bot = spawn_bot(&self.base, &self.url, self.connections);
         }
         self.ready().await;
     }
@@ -694,7 +742,8 @@ impl World {
                         faults && starts < 5,
                         "the bot keeps exiting at startup: {exited:?}"
                     );
-                    *world.bot.lock().unwrap() = spawn_bot(&world.base, &world.url);
+                    *world.bot.lock().unwrap() =
+                        spawn_bot(&world.base, &world.url, world.connections);
                 }
             }
         })
@@ -885,6 +934,38 @@ impl World {
             .await
     }
 
+    /// From now on, only `take_answers` knows what the bot sent.
+    pub fn go_lean(&self) {
+        self.shared.lean.store(true, Ordering::Relaxed);
+    }
+
+    /// When each request was answered since the last call, and how.
+    pub fn take_answers(&self) -> HashMap<u64, (Instant, Outcome)> {
+        std::mem::take(&mut *self.shared.answers.lock().unwrap())
+    }
+
+    pub fn bot_id(&self) -> u32 {
+        self.bot.lock().unwrap().id()
+    }
+
+    /// Asks the bot to stop, as a service manager does, and waits for it.
+    #[cfg(unix)]
+    pub async fn stop_politely(&self) -> Option<std::process::ExitStatus> {
+        let id = self.bot_id().to_string();
+        assert!(Command::new("kill").arg(id).status().unwrap().success());
+        for _ in 0..200 {
+            if let Some(status) = self.bot.lock().unwrap().try_wait().unwrap() {
+                return Some(status);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        None
+    }
+
+    pub fn bot_running(&self) -> bool {
+        self.bot.lock().unwrap().try_wait().unwrap().is_none()
+    }
+
     pub fn refuse_files(&self, refuse: bool) {
         self.shared.no_files.store(refuse, Ordering::Relaxed);
     }
@@ -924,9 +1005,10 @@ impl World {
     }
 
     /// Sends the bot a direct message without waiting for anything.
-    pub fn dm_quietly(&self, from: u64, text: &str) {
-        let data = message(self.shared.snowflake(), from + DM_OFFSET, from, text);
-        self.emit("MESSAGE_CREATE", data);
+    pub fn dm_quietly(&self, from: u64, text: &str) -> u64 {
+        let id = self.shared.snowflake();
+        self.emit("MESSAGE_CREATE", message(id, from + DM_OFFSET, from, text));
+        id
     }
 
     /// Runs a slash command and returns the bot's answer.

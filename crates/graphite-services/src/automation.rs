@@ -118,6 +118,10 @@ impl AutomationTrack {
 
 #[derive(Debug, Error)]
 pub enum AutomationError {
+    #[error(
+        "your Item Bag is full and earlier items still wait for space; sell something, or get more slots with `/storage`"
+    )]
+    ItemBagFull,
     #[error("your account does not exist")]
     PlayerNotFound,
     #[error("that machine is not unlocked yet")]
@@ -158,6 +162,8 @@ pub enum AutomationError {
     FishDelivery(String),
     #[error("the Enchant Book could not be delivered: {0}")]
     BookDelivery(String),
+    #[error("the starter Rod only fishes in the Starter Pool")]
+    StarterRodOutsidePool,
     #[error("the machine has no tool installed")]
     NoTool,
     #[error("that machine is already unlocked")]

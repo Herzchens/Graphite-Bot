@@ -9,6 +9,7 @@ use std::{
 
 mod account_commands;
 mod i18n;
+mod overload;
 mod picture;
 mod slash_options;
 mod surface;
@@ -61,8 +62,9 @@ const BANK_INTEREST_MAX_BATCHES_PER_TICK: u8 = 8;
 const DISPLAY_ITEM_LIMIT: usize = 10;
 const NO_ACCOUNT: &str = "No Graphite account exists yet. Use /register after reading /tos.";
 
-#[derive(Clone)]
 struct App {
+    boards: std::sync::Mutex<std::collections::HashMap<u64, (std::time::Instant, Arc<Places>)>>,
+    boards_refresh: overload::Refresh,
     store: PgStore,
     bank: BankService,
     bank_interest: BankInterestService,
@@ -1231,6 +1233,11 @@ error!(%error, "verification failed inside");
                 | CommandId::Aquarium
                 | CommandId::Fish
                 | CommandId::Sell
+                | CommandId::Mine
+                | CommandId::Buy
+                | CommandId::Market
+                | CommandId::AutoMiner
+                | CommandId::AutoFisher
         ) && let Err(error) = graphite_services::claim_pending_deliveries_v1(
             self.store.pool(),
             request.discord_user_id,
@@ -1302,7 +1309,10 @@ error!(%error, "verification failed inside");
                 .await
             }
             CommandId::Transactions => self.transactions_reply(request.discord_user_id).await,
-            CommandId::ItemBag => self.item_bag_reply(request.discord_user_id).await,
+            CommandId::ItemBag => {
+                self.item_bag_reply(request.discord_user_id, request.payload)
+                    .await
+            }
             CommandId::CatchBag => {
                 self.catch_bag_reply(
                     request.discord_user_id,
@@ -1320,7 +1330,10 @@ error!(%error, "verification failed inside");
                 .await
             }
             CommandId::Pokedex => self.pokedex_reply(request.discord_user_id).await,
-            CommandId::Locker => self.locker_reply(request.discord_user_id).await,
+            CommandId::Locker => {
+                self.locker_reply(request.discord_user_id, request.payload)
+                    .await
+            }
             CommandId::Equipment => self.equipment_reply(request.discord_user_id).await,
             CommandId::Equip => {
                 self.equip_reply(
@@ -1789,8 +1802,11 @@ error!(%error, "verification failed inside");
         }
     }
 
-    async fn item_bag_reply(&self, discord_user_id: u64) -> Reply {
-        match self.items.item_bag(discord_user_id).await {
+    async fn item_bag_reply(&self, discord_user_id: u64, payload: CommandPayload) -> Reply {
+        let Some(page) = page_of(&payload) else {
+            return Reply::private("Usage: `/itembag`, or `/itembag page:<number>`.");
+        };
+        match self.items.item_bag(discord_user_id, page).await {
             Ok(snapshot) => {
                 let mut content = format!(
                     "Item Bag Lv{} — {}/{} slots",
@@ -1805,7 +1821,7 @@ error!(%error, "verification failed inside");
                     )
                     .expect("writing to a String cannot fail");
                 }
-                for stack in snapshot.stacks.iter().take(DISPLAY_ITEM_LIMIT) {
+                for stack in &snapshot.stacks {
                     use std::fmt::Write as _;
                     write!(
                         content,
@@ -1819,7 +1835,7 @@ error!(%error, "verification failed inside");
                     )
                     .expect("writing to a String cannot fail");
                 }
-                for item in snapshot.unique_items.iter().take(DISPLAY_ITEM_LIMIT) {
+                for item in &snapshot.unique_items {
                     append_item_line(&mut content, item);
                     if let Some((enchant, level)) = snapshot.books.get(&item.item_instance_id) {
                         use std::fmt::Write as _;
@@ -1830,6 +1846,7 @@ error!(%error, "verification failed inside");
                 if snapshot.stacks.is_empty() && snapshot.unique_items.is_empty() {
                     content.push_str("\nThe Item Bag is empty.");
                 }
+                append_page_line(&mut content, "itembag", snapshot.page, snapshot.pages);
                 Reply::private(content)
             }
             Err(error) => item_error_reply(error),
@@ -1842,14 +1859,15 @@ error!(%error, "verification failed inside");
         external_request_key: String,
         payload: CommandPayload,
     ) -> Reply {
-        if let CommandPayload::Words(args) = payload
-            && !args.trim().is_empty()
-        {
+        let Some(page) = page_of(&payload) else {
+            let CommandPayload::Words(args) = payload else {
+                return Reply::private(CATCH_BAG_USAGE);
+            };
             return self
                 .catch_extract_reply(discord_user_id, &external_request_key, args.trim())
                 .await;
-        }
-        match self.items.catch_bag(discord_user_id).await {
+        };
+        match self.items.catch_bag(discord_user_id, page).await {
             Ok(snapshot) => {
                 let mut content = format!(
                     "CatchBag Lv{} — {:.3}/{:.3} kg",
@@ -1866,7 +1884,7 @@ error!(%error, "verification failed inside");
                     )
                     .expect("writing to a String cannot fail");
                 }
-                for catch in snapshot.catches.iter().take(DISPLAY_ITEM_LIMIT) {
+                for catch in &snapshot.catches {
                     use std::fmt::Write as _;
                     write!(
                         content,
@@ -1878,7 +1896,7 @@ error!(%error, "verification failed inside");
                     )
                     .expect("writing to a String cannot fail");
                 }
-                for lot in snapshot.lots.iter().take(DISPLAY_ITEM_LIMIT) {
+                for lot in &snapshot.lots {
                     use std::fmt::Write as _;
                     write!(
                         content,
@@ -1898,6 +1916,7 @@ error!(%error, "verification failed inside");
                         "\nMove junk and treasure to your Item Bag with `/catchbag extract:all`.",
                     );
                 }
+                append_page_line(&mut content, "catchbag", snapshot.page, snapshot.pages);
                 Reply::private(content)
             }
             Err(error) => item_error_reply(error),
@@ -1912,7 +1931,8 @@ error!(%error, "verification failed inside");
     ) -> Reply {
         use graphite_services::{AquariumError, AquariumMove};
         use std::fmt::Write as _;
-        const USAGE: &str = "Usage: `/aquarium`, or `/aquarium move:<store|take> fish:<fish ID>`.";
+        const USAGE: &str = "Usage: `/aquarium`, `/aquarium page:<number>`, or `/aquarium move:<store|take> fish:<fish ID>`.";
+        let page = page_of(&payload);
         let CommandPayload::Words(args) = payload else {
             return Reply::private(USAGE);
         };
@@ -1921,7 +1941,7 @@ error!(%error, "verification failed inside");
             AquariumError::Database(error) => internal_error("open your Aquarium", error),
             error => Reply::private(format!("Aquarium: {error}.")),
         };
-        if words.is_empty() {
+        if let Some(page) = page {
             return match graphite_services::load_aquarium_v1(self.store.pool(), discord_user_id)
                 .await
             {
@@ -1932,7 +1952,10 @@ error!(%error, "verification failed inside");
                         view.fish.len(),
                         view.slots
                     );
-                    for fish in view.fish.iter().take(DISPLAY_ITEM_LIMIT) {
+                    let pages = view.fish.len().div_ceil(DISPLAY_ITEM_LIMIT).max(1);
+                    let page = (page as usize).clamp(1, pages);
+                    let shown = view.fish.iter().skip((page - 1) * DISPLAY_ITEM_LIMIT);
+                    for fish in shown.take(DISPLAY_ITEM_LIMIT) {
                         write!(
                             content,
                             "\n{} [{}] — {:.3} kg — `{}`",
@@ -1943,9 +1966,7 @@ error!(%error, "verification failed inside");
                         )
                         .expect("writing to a String cannot fail");
                     }
-                    if view.fish.len() > DISPLAY_ITEM_LIMIT {
-                        content.push_str("\n… (lighter fish are not listed)");
-                    }
+                    append_page_line(&mut content, "aquarium", page as u32, pages as u32);
                     Reply::private(content)
                 }
                 Err(error) => failed(error),
@@ -2019,14 +2040,18 @@ error!(%error, "verification failed inside");
         }
     }
 
-    async fn locker_reply(&self, discord_user_id: u64) -> Reply {
-        match self.items.locker(discord_user_id).await {
-            Ok(items) if items.is_empty() => Reply::private("Tool Locker is empty."),
-            Ok(items) => {
+    async fn locker_reply(&self, discord_user_id: u64, payload: CommandPayload) -> Reply {
+        let Some(page) = page_of(&payload) else {
+            return Reply::private("Usage: `/locker`, or `/locker page:<number>`.");
+        };
+        match self.items.locker(discord_user_id, page).await {
+            Ok(locker) if locker.items.is_empty() => Reply::private("Tool Locker is empty."),
+            Ok(locker) => {
                 let mut content = String::from("Tool Locker:");
-                for item in items.iter().take(DISPLAY_ITEM_LIMIT) {
+                for item in &locker.items {
                     append_item_line(&mut content, item);
                 }
+                append_page_line(&mut content, "locker", locker.page, locker.pages);
                 Reply::private(content)
             }
             Err(error) => item_error_reply(error),
@@ -2327,7 +2352,7 @@ error!(%error, "verification failed inside");
         } else if let Ok(lot) = target.trim_matches('`').parse::<Uuid>() {
             Some(lot)
         } else {
-            return Reply::private("Usage: `/catchbag`, or `/catchbag extract:<all or a number>`.");
+            return Reply::private(CATCH_BAG_USAGE);
         };
         let tx = match self.store.pool().begin().await {
             Ok(tx) => tx,
@@ -4018,6 +4043,27 @@ error!(%error, "verification failed inside");
         let CommandPayload::Market(Some(request)) = payload else {
             return Reply::private(MARKET_USAGE);
         };
+        // Reading takes a connection of its own, so it must not hold a transaction meanwhile.
+        let read = match &request {
+            MarketRequest::Browse(item) => Some(
+                graphite_services::browse_market(
+                    self.store.pool(),
+                    discord_user_id,
+                    item.as_deref(),
+                )
+                .await
+                .map(|listings| render_listings(item.as_deref(), &listings)),
+            ),
+            MarketRequest::History => Some(
+                graphite_services::market_history_v1(self.store.pool(), discord_user_id)
+                    .await
+                    .map(|deals| render_deals(&deals)),
+            ),
+            _ => None,
+        };
+        if let Some(read) = read {
+            return market_answer(read);
+        }
         let tx = match self.store.pool().begin().await {
             Ok(tx) => tx,
             Err(error) => {
@@ -4026,17 +4072,8 @@ error!(%error, "verification failed inside");
             }
         };
         let result = match request {
-            MarketRequest::Browse(item) => graphite_services::browse_market(
-                self.store.pool(),
-                discord_user_id,
-                item.as_deref(),
-            )
-            .await
-            .map(|listings| render_listings(item.as_deref(), &listings)),
-            MarketRequest::History => {
-                graphite_services::market_history_v1(self.store.pool(), discord_user_id)
-                    .await
-                    .map(|deals| render_deals(&deals))
+            MarketRequest::Browse(_) | MarketRequest::History => {
+                return Reply::private(MARKET_USAGE);
             }
             MarketRequest::List {
                 item,
@@ -4053,7 +4090,7 @@ error!(%error, "verification failed inside");
             .await
             .map(|receipt| {
                 format!(
-                    "Listed #{}: {} x{} at {} Money each. Listing fee: {} Money.",
+                    "Listed #{}: {} x{} at {} Money each. Listing fee: {} Money. The Market keeps 2.25% of every sale.",
                     receipt.number,
                     receipt.content_key,
                     receipt.quantity,
@@ -4103,13 +4140,35 @@ error!(%error, "verification failed inside");
                 )
             }),
         };
-        match result {
-            Ok(content) => Reply::private(content),
-            Err(error) => {
-                warn!(%error, "Market request rejected");
-                Reply::private(format!("Market request failed: {error}"))
-            }
-        }
+        market_answer(result)
+    }
+
+    /// Everybody's place, of the whole bot or one server. Sorting many players is expensive, so
+    /// a long list is kept for a minute.
+    async fn places(&self, guild: Option<u64>) -> Option<Arc<Places>> {
+        const LONG: usize = 2_000;
+        let pool = self.store.pool();
+        let key = guild.unwrap_or(0);
+        let fresh = |at: &std::time::Instant, places: &Places| {
+            let life = if places.players() < LONG { 1 } else { 60 };
+            at.elapsed() < Duration::from_secs(life)
+        };
+        let cached = || {
+            let boards = self.boards.lock().ok()?;
+            let (at, places) = boards.get(&key)?;
+            fresh(at, places).then(|| places.clone())
+        };
+        self.boards_refresh
+            .get(key, cached, async {
+                let places = graphite_services::load_leaderboard_snapshot(pool, guild).await?;
+                let places = Arc::new(places);
+                if let Ok(mut boards) = self.boards.lock() {
+                    boards.retain(|_, (at, places)| fresh(at, places));
+                    boards.insert(key, (std::time::Instant::now(), places.clone()));
+                }
+                Ok::<_, graphite_services::PlayerStatsError>(places)
+            })
+            .await
     }
 
     async fn leaderboard_reply(
@@ -4141,8 +4200,10 @@ error!(%error, "verification failed inside");
                 Err(error) => Reply::private(format!("Leaderboard unavailable: {error}")),
             };
         }
-        match graphite_services::load_account_leaderboard(self.store.pool(), discord_user_id, guild)
-            .await
+        let Some(places) = self.places(guild).await else {
+            return Reply::private("The leaderboard is unavailable right now.");
+        };
+        match graphite_services::leaderboard_for(self.store.pool(), discord_user_id, &places).await
         {
             Ok(board) => {
                 let mut content = String::from(if guild.is_some() {
@@ -4491,13 +4552,22 @@ fn render_mine_receipt(receipt: &ManualMiningReceiptV1) -> String {
         .join("; ");
     if receipt.outcome == ManualMiningOutcome::TrueDeath {
         let mut text = format!(
-            "You died in the mine ({fights}). The expedition's ore and rewards are lost; operating cost {} and a {} Money Wallet burn were charged, {} Mining EXP lost, {} Item Bag stack(s) and {} catch lot(s) destroyed, and your armor is Broken.",
+            "You died in the mine ({fights}). The expedition's ore and rewards are lost; operating cost {} and a {} Money Wallet burn were charged, {} Mining EXP lost, {} Item Bag stack(s), {} Enchant Book(s) and {} catch lot(s) destroyed, and your armor is Broken.",
             receipt.operating_cost,
             receipt.wallet_burn,
             receipt.activity_xp_lost,
             receipt.destroyed_item_stacks,
+            receipt.destroyed_books,
             receipt.destroyed_catch_lots
         );
+        if receipt.destroyed_trash > 0 {
+            write!(
+                text,
+                " {} stack(s) in your trash are gone too.",
+                receipt.destroyed_trash
+            )
+            .expect("writing to a String cannot fail");
+        }
         write!(
             text,
             " Next mine in {:.1}s.",
@@ -5236,7 +5306,7 @@ fn render_deals(deals: &[graphite_services::MarketDealView]) -> String {
         content.push_str(&if deal.bought {
             format!("\n<t:{at}:R> bought {item} x{quantity} for {total} Money (#{number})")
         } else {
-            format!("\n<t:{at}:R> sold {item} x{quantity} for {total} Money (#{number})")
+            format!("\n<t:{at}:R> sold {item} x{quantity} and received {total} Money after the fee (#{number})")
         });
     }
     content
@@ -5808,6 +5878,18 @@ fn render_daily_guessr(receipt: &graphite_services::DailyGuessrReceiptV1) -> Str
 
 fn render_streak(receipt: &graphite_services::GuessrStreakReceiptV1) -> String {
     use graphite_services::GuessrStreakStatus;
+    let over = |correct: i16| {
+        format!(
+            "Streak over with {correct} correct. {}",
+            receipt.reward.map_or_else(String::new, |reward| format!(
+                "+{} Money, +{} AEXP, +{} Account XP{}",
+                reward.money,
+                reward.activity_xp,
+                reward.account_xp,
+                held_note(reward.held)
+            ))
+        )
+    };
     let mut lines = Vec::new();
     if let Some(previous) = &receipt.previous {
         lines.push(if previous.correct {
@@ -5816,22 +5898,13 @@ fn render_streak(receipt: &graphite_services::GuessrStreakReceiptV1) -> String {
             format!("Wrong. It was {}.", previous.answer)
         });
     }
+    lines.extend(receipt.timed_out.map(over));
     match receipt.status {
         GuessrStreakStatus::Active => lines.push(format!(
             "Streak {}: {}\n{} s, one guess: `g mg sguess <name>`.",
             receipt.correct, receipt.prompt, receipt.seconds
         )),
-        GuessrStreakStatus::Over => lines.push(format!(
-            "Streak over with {} correct. {}",
-            receipt.correct,
-            receipt.reward.map_or_else(String::new, |reward| format!(
-                "+{} Money, +{} AEXP, +{} Account XP{}",
-                reward.money,
-                reward.activity_xp,
-                reward.account_xp,
-                held_note(reward.held)
-            ))
-        )),
+        GuessrStreakStatus::Over => lines.push(over(receipt.correct)),
     }
     lines.join("\n")
 }
@@ -6185,6 +6258,11 @@ fn parse_mining_depth(token: &str) -> Option<MiningDepth> {
         .find(|depth| format!("{depth:?}").to_ascii_lowercase() == normalized)
 }
 
+fn page_option() -> CreateCommandOption {
+    CreateCommandOption::new(CommandOptionType::Integer, "page", "Which page to show")
+        .min_int_value(1)
+}
+
 fn automation_command(name: &str, description: &str, machine: Machine) -> CreateCommand {
     let mut upgrade = CreateCommandOption::new(CommandOptionType::String, "trait", "Upgrade track");
     for track in machine.tracks() {
@@ -6352,6 +6430,34 @@ fn render_fish_summary(summary: &ManualFishingCastSummaryV1) -> String {
     content
 }
 
+const CATCH_BAG_USAGE: &str =
+    "Usage: `/catchbag`, `/catchbag page:<number>`, or `/catchbag extract:<all or an ID>`.";
+
+/// The page asked for: the first without any argument, `None` when the argument is not a page.
+fn page_of(payload: &CommandPayload) -> Option<u32> {
+    let args = match payload {
+        CommandPayload::None => "",
+        CommandPayload::Words(args) => args.trim(),
+        _ => return None,
+    };
+    let args = args.strip_prefix("page").unwrap_or(args).trim();
+    if args.is_empty() {
+        return Some(1);
+    }
+    args.parse().ok().filter(|page| *page > 0)
+}
+
+fn append_page_line(content: &mut String, command: &str, page: u32, pages: u32) {
+    use std::fmt::Write as _;
+    if pages > 1 {
+        write!(
+            content,
+            "\nPage {page}/{pages}. Open another with `/{command} page:<number>`."
+        )
+        .expect("writing to a String cannot fail");
+    }
+}
+
 fn append_item_line(content: &mut String, item: &ItemView) {
     use std::fmt::Write as _;
     write!(
@@ -6500,6 +6606,20 @@ impl Ingress {
     }
 }
 
+type Places = graphite_services::LeaderboardSnapshot;
+
+const TOO_BUSY: &str = "Graphite is very busy right now. Nothing was done; try again in a moment.";
+
+fn market_answer(result: Result<String, graphite_services::MarketError>) -> Reply {
+    match result {
+        Ok(content) => Reply::private(content),
+        Err(error) => {
+            warn!(%error, "Market request rejected");
+            Reply::private(format!("Market request failed: {error}"))
+        }
+    }
+}
+
 const TOO_FAST: &str = "Slow down a little: that was too many commands at once.";
 
 #[derive(Default)]
@@ -6508,6 +6628,7 @@ struct ChainCache {
         std::collections::HashMap<u64, (std::time::Instant, Option<ChainLanguage>)>,
     >,
     last_input: std::sync::Mutex<std::collections::HashMap<u64, std::time::Instant>>,
+    refresh: overload::Refresh,
 }
 
 impl ChainCache {
@@ -6565,6 +6686,12 @@ impl ChainCache {
 
 struct Handler {
     app: Arc<App>,
+    /// Commands in progress.
+    commands: Arc<overload::Turns>,
+    /// Chat XP in progress; it may never keep commands waiting.
+    chatter: overload::Turns,
+    guild_refresh: overload::Refresh,
+    apologies: tokio::sync::Semaphore,
     ingress: Ingress,
     sweeper_started: std::sync::atomic::AtomicBool,
     chains: ChainCache,
@@ -6683,125 +6810,47 @@ fn slash_game_input(command: &serenity::all::CommandInteraction) -> Option<Strin
     }
 }
 
-#[serenity::async_trait]
-impl EventHandler for Handler {
-    async fn ready(&self, ctx: Context, ready: Ready) {
-        self.bot_user_id
-            .store(ready.user.id.get(), Ordering::Relaxed);
-        self.werewolf.hub.identify(ready.user.id.get());
-        info!(user = %ready.user.name, "Graphite connected to Discord");
-        if !self
-            .sweeper_started
-            .swap(true, std::sync::atomic::Ordering::SeqCst)
+impl Handler {
+    /// Which channels have a game, for the cheap check of every message.
+    async fn load_games(&self) {
+        if let Err(error) =
+            graphite_services::bomb_party_load_active_v1(self.app.store.pool()).await
         {
-            if let Err(error) =
-                graphite_services::bomb_party_load_active_v1(self.app.store.pool()).await
-            {
-                warn!(%error, "failed to load active Bomb Party channels");
-            }
-            if let Err(error) =
-                graphite_services::hangman_room_load_active_v1(self.app.store.pool()).await
-            {
-                warn!(%error, "failed to load active Hangman Co-op channels");
-            }
-            if let Err(error) = graphite_services::relay_load_active_v1(self.app.store.pool()).await
-            {
-                warn!(%error, "failed to load active Typing Relay channels");
-            }
-            if let Err(error) =
-                graphite_services::math_room_load_active_v1(self.app.store.pool()).await
-            {
-                warn!(%error, "failed to load active Math Rush Co-op channels");
-            }
-            if let Err(error) =
-                graphite_services::guessr_room_load_active_v1(self.app.store.pool()).await
-            {
-                warn!(%error, "failed to load active Guessr room channels");
-            }
-            if let Err(error) =
-                graphite_services::trivia_room_load_active_v1(self.app.store.pool()).await
-            {
-                warn!(%error, "failed to load active Trivia room channels");
-            }
-            if let Err(error) =
-                graphite_services::wordle_room_load_active_v1(self.app.store.pool()).await
-            {
-                warn!(%error, "failed to load active Wordle Co-op channels");
-            }
-            if let Err(error) = graphite_services::race_load_active_v1(self.app.store.pool()).await
-            {
-                warn!(%error, "failed to load active Typing Race channels");
-            }
-            tokio::spawn(bomb_party_sweeper(
-                self.app.clone(),
-                self.werewolf.clone(),
-                ctx.http.clone(),
-            ));
-            tokio::spawn(self.werewolf.clone().run(ctx.http.clone()));
+            warn!(%error, "failed to load active Bomb Party channels");
         }
-        if let Err(error) = register_commands(&ctx, self.dev_guild_id).await {
-            error!(%error, "failed to register Discord application commands");
+        if let Err(error) =
+            graphite_services::hangman_room_load_active_v1(self.app.store.pool()).await
+        {
+            warn!(%error, "failed to load active Hangman Co-op channels");
+        }
+        if let Err(error) = graphite_services::relay_load_active_v1(self.app.store.pool()).await {
+            warn!(%error, "failed to load active Typing Relay channels");
+        }
+        if let Err(error) = graphite_services::math_room_load_active_v1(self.app.store.pool()).await
+        {
+            warn!(%error, "failed to load active Math Rush Co-op channels");
+        }
+        if let Err(error) =
+            graphite_services::guessr_room_load_active_v1(self.app.store.pool()).await
+        {
+            warn!(%error, "failed to load active Guessr room channels");
+        }
+        if let Err(error) =
+            graphite_services::trivia_room_load_active_v1(self.app.store.pool()).await
+        {
+            warn!(%error, "failed to load active Trivia room channels");
+        }
+        if let Err(error) =
+            graphite_services::wordle_room_load_active_v1(self.app.store.pool()).await
+        {
+            warn!(%error, "failed to load active Wordle Co-op channels");
+        }
+        if let Err(error) = graphite_services::race_load_active_v1(self.app.store.pool()).await {
+            warn!(%error, "failed to load active Typing Race channels");
         }
     }
 
-    async fn guild_create(&self, ctx: Context, guild: serenity::all::Guild, _: Option<bool>) {
-        let bots: std::collections::HashSet<u64> = guild
-            .members
-            .values()
-            .filter(|member| member.user.bot)
-            .map(|member| member.user.id.get())
-            .collect();
-        for channel in guild.channels.keys() {
-            i18n::remember_channel(channel.get(), guild.id.get());
-        }
-        for thread in &guild.threads {
-            i18n::remember_channel(thread.id.get(), guild.id.get());
-        }
-        for member in guild.members.values() {
-            self.werewolf
-                .remember_name(member.user.id.get(), member.display_name());
-        }
-        let seats = guild.voice_states.values().filter_map(|state| {
-            let user = state.user_id.get();
-            let bot =
-                bots.contains(&user) || state.member.as_ref().is_some_and(|member| member.user.bot);
-            Some((user, voice_seat(state, bot)?))
-        });
-        self.werewolf
-            .hub
-            .server_seen(guild.id.get(), ctx.shard.clone(), seats);
-    }
-
-    async fn voice_state_update(
-        &self,
-        ctx: Context,
-        _: Option<serenity::all::VoiceState>,
-        new: serenity::all::VoiceState,
-    ) {
-        let Some(guild) = new.guild_id else {
-            return;
-        };
-        let (guild, user) = (guild.get(), new.user_id.get());
-        let member = new.member.as_ref();
-        if let Some(member) = member {
-            self.werewolf.remember_name(user, member.display_name());
-        }
-        let seat = voice_seat(&new, member.is_some_and(|member| member.user.bot));
-        let before = self.werewolf.hub.moved(guild, user, seat, &new.session_id);
-        // May wait for the audit log, and must not hold up other events.
-        let host = self.werewolf.clone();
-        tokio::spawn(host.voice_changed(ctx.http.clone(), guild, user, before, seat));
-    }
-
-    async fn voice_server_update(&self, _: Context, event: serenity::all::VoiceServerUpdateEvent) {
-        if let Some(guild) = event.guild_id {
-            self.werewolf
-                .hub
-                .server_assigned(guild.get(), event.token, event.endpoint);
-        }
-    }
-
-    async fn interaction_create(&self, ctx: Context, interaction: Interaction) {
+    async fn on_interaction(&self, ctx: Context, interaction: Interaction) {
         let command = match interaction {
             Interaction::Command(mut command) => {
                 drop_nul(&mut command.data.options);
@@ -6838,8 +6887,16 @@ impl EventHandler for Handler {
             warn!(%error, "failed to defer a Discord interaction");
             return;
         }
+        let mut turn = if allowed {
+            self.commands.take().await
+        } else {
+            None
+        };
+        let admitted = turn.is_some();
         let special = if !allowed {
             Some(Reply::private(TOO_FAST))
+        } else if turn.is_none() {
+            Some(Reply::private(TOO_BUSY))
         } else if let Some(reply) = self.wordchain_config(&command, &input).await {
             Some(reply)
         } else if id == CommandId::Config {
@@ -6859,11 +6916,23 @@ impl EventHandler for Handler {
         {
             Some(reply)
         } else if id == CommandId::Minigame {
-            self.bomb_slash(&ctx.http, &command, &input).await
+            // A room talks to Discord meanwhile.
+            drop(turn.take());
+            let reply = self.bomb_slash(&ctx.http, &command, &input).await;
+            if reply.is_none() {
+                turn = self.commands.take().await;
+            }
+            if reply.is_none() && turn.is_none() {
+                Some(Reply::private(TOO_BUSY))
+            } else {
+                reply
+            }
         } else {
             None
         };
-        if let Some(guild) = command.guild_id {
+        if let Some(guild) = command.guild_id
+            && admitted
+        {
             i18n::remember_channel(command.channel_id.get(), guild.get());
             self.remember_guild_player(guild.get(), command.user.id.get())
                 .await;
@@ -6886,12 +6955,19 @@ impl EventHandler for Handler {
             };
             self.app.execute(request).await
         };
+        drop(turn);
         let guild = command.guild_id.map(|guild| guild.get());
         // Read after the command, which may have changed the language.
-        let lang = self
-            .app
-            .lang(command.user.id.get(), guild, Some(&command.locale))
-            .await;
+        let lang = if allowed && !admitted {
+            guild
+                .and_then(i18n::guild_lang)
+                .or_else(|| Lang::parse(&command.locale))
+                .unwrap_or_default()
+        } else {
+            self.app
+                .lang(command.user.id.get(), guild, Some(&command.locale))
+                .await
+        };
         let ephemeral = reply.ephemeral;
         let user = command.user.id.get();
         let look = surface::dress(&self.app.offers, user, id, lang, reply);
@@ -6923,7 +6999,7 @@ impl EventHandler for Handler {
         }
     }
 
-    async fn message(&self, ctx: Context, mut message: Message) {
+    async fn on_message(&self, ctx: Context, mut message: Message) {
         if message.author.bot {
             return;
         }
@@ -7036,6 +7112,10 @@ impl EventHandler for Handler {
             }
             return;
         };
+        let Some(mut turn) = self.commands.take().await else {
+            self.too_busy(&ctx.http, &message).await;
+            return;
+        };
         if let Some(guild) = guild {
             self.remember_guild_player(guild, message.author.id.get())
                 .await;
@@ -7052,9 +7132,21 @@ impl EventHandler for Handler {
         {
             Some(reply)
         } else {
-            self.bomb_text(&ctx.http, &message, &args).await
+            // A room talks to Discord meanwhile.
+            drop(turn);
+            let reply = self.bomb_text(&ctx.http, &message, &args).await;
+            let Some(again) = self.commands.take().await else {
+                match reply {
+                    Some(reply) => self.reply(&ctx.http, &message, parsed.id, reply).await,
+                    None => self.too_busy(&ctx.http, &message).await,
+                }
+                return;
+            };
+            turn = again;
+            reply
         };
         if let Some(reply) = game_reply {
+            drop(turn);
             self.reply(&ctx.http, &message, parsed.id, reply).await;
             return;
         }
@@ -7068,7 +7160,101 @@ impl EventHandler for Handler {
             channel_id: message.channel_id.get(),
         };
         let reply = self.app.execute(request).await;
+        drop(turn);
         self.reply(&ctx.http, &message, parsed.id, reply).await;
+    }
+}
+
+#[serenity::async_trait]
+impl EventHandler for Handler {
+    async fn ready(&self, ctx: Context, ready: Ready) {
+        self.bot_user_id
+            .store(ready.user.id.get(), Ordering::Relaxed);
+        self.werewolf.hub.identify(ready.user.id.get());
+        info!(user = %ready.user.name, "Graphite connected to Discord");
+        if !self
+            .sweeper_started
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            overload::limited("loading the open games", self.load_games()).await;
+            tokio::spawn(bomb_party_sweeper(
+                self.app.clone(),
+                self.werewolf.clone(),
+                ctx.http.clone(),
+            ));
+            tokio::spawn(self.werewolf.clone().run(ctx.http.clone()));
+        }
+        if let Err(error) = register_commands(&ctx, self.dev_guild_id).await {
+            error!(%error, "failed to register Discord application commands");
+        }
+    }
+
+    async fn guild_create(&self, ctx: Context, guild: serenity::all::Guild, _: Option<bool>) {
+        let bots: std::collections::HashSet<u64> = guild
+            .members
+            .values()
+            .filter(|member| member.user.bot)
+            .map(|member| member.user.id.get())
+            .collect();
+        for channel in guild.channels.keys() {
+            i18n::remember_channel(channel.get(), guild.id.get());
+        }
+        for thread in &guild.threads {
+            i18n::remember_channel(thread.id.get(), guild.id.get());
+        }
+        for member in guild.members.values() {
+            self.werewolf
+                .remember_name(member.user.id.get(), member.display_name());
+        }
+        let seats = guild.voice_states.values().filter_map(|state| {
+            let user = state.user_id.get();
+            let bot =
+                bots.contains(&user) || state.member.as_ref().is_some_and(|member| member.user.bot);
+            Some((user, voice_seat(state, bot)?))
+        });
+        self.werewolf
+            .hub
+            .server_seen(guild.id.get(), ctx.shard.clone(), seats);
+    }
+
+    async fn voice_state_update(
+        &self,
+        ctx: Context,
+        _: Option<serenity::all::VoiceState>,
+        new: serenity::all::VoiceState,
+    ) {
+        let Some(guild) = new.guild_id else {
+            return;
+        };
+        let (guild, user) = (guild.get(), new.user_id.get());
+        let member = new.member.as_ref();
+        if let Some(member) = member {
+            self.werewolf.remember_name(user, member.display_name());
+        }
+        let seat = voice_seat(&new, member.is_some_and(|member| member.user.bot));
+        let before = self.werewolf.hub.moved(guild, user, seat, &new.session_id);
+        // May wait for the audit log, and must not hold up other events.
+        let host = self.werewolf.clone();
+        tokio::spawn(async move {
+            let change = host.voice_changed(ctx.http.clone(), guild, user, before, seat);
+            overload::limited("a voice change", change).await;
+        });
+    }
+
+    async fn voice_server_update(&self, _: Context, event: serenity::all::VoiceServerUpdateEvent) {
+        if let Some(guild) = event.guild_id {
+            self.werewolf
+                .hub
+                .server_assigned(guild.get(), event.token, event.endpoint);
+        }
+    }
+
+    async fn interaction_create(&self, ctx: Context, interaction: Interaction) {
+        overload::limited("an interaction", self.on_interaction(ctx, interaction)).await;
+    }
+
+    async fn message(&self, ctx: Context, message: Message) {
+        overload::limited("a message", self.on_message(ctx, message)).await;
     }
 }
 
@@ -7079,168 +7265,179 @@ async fn bomb_party_sweeper(
     http: Arc<serenity::http::Http>,
 ) {
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
+    // After a stall, one round at a time, not all the missed ones at once.
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut ticks: u64 = 0;
     loop {
         ticker.tick().await;
         ticks = ticks.wrapping_add(1);
-        match graphite_services::events_tick_v1(app.store.pool()).await {
-            Ok(tick) => {
-                if tick.compensated_secs > 0 || !tick.started.is_empty() || !tick.ended.is_empty() {
-                    info!(?tick, "event tick");
+        overload::limited("the games' clock", sweep(&app, &werewolf, &http, ticks)).await;
+    }
+}
+
+async fn sweep(
+    app: &Arc<App>,
+    werewolf: &Arc<werewolf_host::Host>,
+    http: &Arc<serenity::http::Http>,
+    ticks: u64,
+) {
+    match graphite_services::events_tick_v1(app.store.pool()).await {
+        Ok(tick) => {
+            if tick.compensated_secs > 0 || !tick.started.is_empty() || !tick.ended.is_empty() {
+                info!(?tick, "event tick");
+            }
+        }
+        Err(error) => warn!(%error, "event tick failed"),
+    }
+    if ticks % 300 == 7 {
+        match graphite_services::detectors_run_v1(app.store.pool()).await {
+            Ok(0) => {}
+            Ok(found) => info!(found, "detector findings recorded"),
+            Err(error) => warn!(%error, "detector run failed"),
+        }
+    }
+    if ticks % 15 == 8 {
+        match graphite_services::held_rewards_resolve_v1(app.store.pool()).await {
+            Ok(0) => {}
+            Ok(settled) => info!(settled, "held Minigame rewards settled"),
+            Err(error) => warn!(%error, "held reward settlement failed"),
+        }
+    }
+    if ticks % 15 == 3
+        && let Err(error) =
+            graphite_services::collect_ready_notifications_v1(app.store.pool()).await
+    {
+        warn!(%error, "finished-job notifications failed");
+    }
+    if ticks % 10 == 4 {
+        close_room_threads(app, http).await;
+    }
+    if ticks % 5 == 2 {
+        match graphite_services::take_notification_deliveries_v1(app.store.pool()).await {
+            Ok(deliveries) => {
+                for delivery in deliveries {
+                    deliver_notification(app, http, &delivery).await;
                 }
             }
-            Err(error) => warn!(%error, "event tick failed"),
+            Err(error) => warn!(%error, "notification delivery failed"),
         }
-        if ticks % 300 == 7 {
-            match graphite_services::detectors_run_v1(app.store.pool()).await {
-                Ok(0) => {}
-                Ok(found) => info!(found, "detector findings recorded"),
-                Err(error) => warn!(%error, "detector run failed"),
+    }
+    if ticks % 3_600 == 1 {
+        if let Err(error) = graphite_services::purge_notifications_v1(app.store.pool()).await {
+            warn!(%error, "notification purge failed");
+        }
+        match graphite_services::reports_purge_v1(app.store.pool()).await {
+            Ok(0) => {}
+            Ok(purged) => info!(purged, "purged expired content-report evidence"),
+            Err(error) => warn!(%error, "content-report purge failed"),
+        }
+    }
+    match graphite_services::lottery_sweep_v1(app.store.pool()).await {
+        Ok(Some(result)) => {
+            for channel in &result.channels {
+                post_text(http, *channel, Some(render_lottery(&result))).await;
             }
         }
-        if ticks % 15 == 8 {
-            match graphite_services::held_rewards_resolve_v1(app.store.pool()).await {
-                Ok(0) => {}
-                Ok(settled) => info!(settled, "held Minigame rewards settled"),
-                Err(error) => warn!(%error, "held reward settlement failed"),
+        Ok(None) => {}
+        Err(error) => warn!(%error, "Lottery draw failed"),
+    }
+    if let Err(error) = graphite_services::minigames_heartbeat_v1(app.store.pool()).await {
+        warn!(%error, "Minigame heartbeat failed");
+    }
+    // No round times out, and no new one starts, while paused.
+    if graphite_services::minigames_paused() {
+        return;
+    }
+    if ticks % 3 == 1 {
+        offer_rooms_again(app, http).await;
+    }
+    match graphite_services::relay_sweep_v1(app.store.pool()).await {
+        Ok(posts) => {
+            for (channel, event) in posts {
+                post_text(http, channel, render_relay(&event)).await;
             }
         }
-        if ticks % 15 == 3
-            && let Err(error) =
-                graphite_services::collect_ready_notifications_v1(app.store.pool()).await
-        {
-            warn!(%error, "finished-job notifications failed");
-        }
-        if ticks % 10 == 4 {
-            close_room_threads(&app, &http).await;
-        }
-        if ticks % 5 == 2 {
-            match graphite_services::take_notification_deliveries_v1(app.store.pool()).await {
-                Ok(deliveries) => {
-                    for delivery in deliveries {
-                        deliver_notification(&app, &http, &delivery).await;
-                    }
-                }
-                Err(error) => warn!(%error, "notification delivery failed"),
+        Err(error) => warn!(%error, "Typing Relay sweep failed"),
+    }
+    match graphite_services::hangman_room_sweep_v1(app.store.pool()).await {
+        Ok(posts) => {
+            for (channel, event) in posts {
+                post_text(http, channel, render_hangman_room(&event)).await;
             }
         }
-        if ticks % 3_600 == 1 {
-            if let Err(error) = graphite_services::purge_notifications_v1(app.store.pool()).await {
-                warn!(%error, "notification purge failed");
-            }
-            match graphite_services::reports_purge_v1(app.store.pool()).await {
-                Ok(0) => {}
-                Ok(purged) => info!(purged, "purged expired content-report evidence"),
-                Err(error) => warn!(%error, "content-report purge failed"),
+        Err(error) => warn!(%error, "Hangman room sweep failed"),
+    }
+    match graphite_services::math_room_sweep_v1(app.store.pool()).await {
+        Ok(posts) => {
+            for (channel, event) in posts {
+                post_text(http, channel, render_math_room(&event)).await;
             }
         }
-        match graphite_services::lottery_sweep_v1(app.store.pool()).await {
-            Ok(Some(result)) => {
-                for channel in &result.channels {
-                    post_text(&http, *channel, Some(render_lottery(&result))).await;
-                }
+        Err(error) => warn!(%error, "Math Rush room sweep failed"),
+    }
+    match graphite_services::guessr_room_sweep_v1(app.store.pool()).await {
+        Ok(posts) => {
+            for (channel, event) in posts {
+                post_text(http, channel, Some(render_guessr_room(&event))).await;
             }
-            Ok(None) => {}
-            Err(error) => warn!(%error, "Lottery draw failed"),
         }
-        if let Err(error) = graphite_services::minigames_heartbeat_v1(app.store.pool()).await {
-            warn!(%error, "Minigame heartbeat failed");
-        }
-        // No round times out, and no new one starts, while paused.
-        if graphite_services::minigames_paused() {
-            continue;
-        }
-        if ticks % 3 == 1 {
-            offer_rooms_again(&app, &http).await;
-        }
-        match graphite_services::relay_sweep_v1(app.store.pool()).await {
-            Ok(posts) => {
-                for (channel, event) in posts {
-                    post_text(&http, channel, render_relay(&event)).await;
-                }
+        Err(error) => warn!(%error, "Guessr room sweep failed"),
+    }
+    match graphite_services::trivia_room_sweep_v1(app.store.pool()).await {
+        Ok(posts) => {
+            for (channel, event) in posts {
+                post_text(http, channel, Some(render_trivia_room(&event))).await;
             }
-            Err(error) => warn!(%error, "Typing Relay sweep failed"),
         }
-        match graphite_services::hangman_room_sweep_v1(app.store.pool()).await {
-            Ok(posts) => {
-                for (channel, event) in posts {
-                    post_text(&http, channel, render_hangman_room(&event)).await;
-                }
+        Err(error) => warn!(%error, "Trivia room sweep failed"),
+    }
+    match graphite_services::wordle_room_sweep_v1(app.store.pool()).await {
+        Ok(posts) => {
+            for (channel, event) in posts {
+                post_text(http, channel, render_wordle_room(&event)).await;
             }
-            Err(error) => warn!(%error, "Hangman room sweep failed"),
         }
-        match graphite_services::math_room_sweep_v1(app.store.pool()).await {
-            Ok(posts) => {
-                for (channel, event) in posts {
-                    post_text(&http, channel, render_math_room(&event)).await;
-                }
+        Err(error) => warn!(%error, "Wordle room sweep failed"),
+    }
+    match graphite_services::race_sweep_v1(app.store.pool()).await {
+        Ok(posts) => {
+            for (channel, event) in posts {
+                post_text(http, channel, render_race(&event)).await;
             }
-            Err(error) => warn!(%error, "Math Rush room sweep failed"),
         }
-        match graphite_services::guessr_room_sweep_v1(app.store.pool()).await {
-            Ok(posts) => {
-                for (channel, event) in posts {
-                    post_text(&http, channel, Some(render_guessr_room(&event))).await;
-                }
+        Err(error) => warn!(%error, "Typing Race sweep failed"),
+    }
+    match graphite_services::trivia_ambient_sweep_v1(app.store.pool()).await {
+        Ok(posts) => {
+            for (channel, event) in posts {
+                post_text(http, channel, Some(render_ambient(&event))).await;
             }
-            Err(error) => warn!(%error, "Guessr room sweep failed"),
         }
-        match graphite_services::trivia_room_sweep_v1(app.store.pool()).await {
-            Ok(posts) => {
-                for (channel, event) in posts {
-                    post_text(&http, channel, Some(render_trivia_room(&event))).await;
-                }
+        Err(error) => warn!(%error, "Ambient Trivia sweep failed"),
+    }
+    match graphite_services::werewolf_sweep_v1(app.store.pool()).await {
+        Ok(posts) => {
+            for (channel, event) in posts {
+                werewolf.narrate(http, channel, &[event]).await;
             }
-            Err(error) => warn!(%error, "Trivia room sweep failed"),
         }
-        match graphite_services::wordle_room_sweep_v1(app.store.pool()).await {
-            Ok(posts) => {
-                for (channel, event) in posts {
-                    post_text(&http, channel, render_wordle_room(&event)).await;
-                }
+        Err(error) => warn!(%error, "Werewolf sweep failed"),
+    }
+    match graphite_services::truths_sweep_v1(app.store.pool()).await {
+        Ok(posts) => {
+            for (channel, event) in posts {
+                post_text(http, channel, render_truths(&event)).await;
             }
-            Err(error) => warn!(%error, "Wordle room sweep failed"),
         }
-        match graphite_services::race_sweep_v1(app.store.pool()).await {
-            Ok(posts) => {
-                for (channel, event) in posts {
-                    post_text(&http, channel, render_race(&event)).await;
-                }
+        Err(error) => warn!(%error, "Two Truths sweep failed"),
+    }
+    match graphite_services::bomb_party_sweep_v1(app.store.pool()).await {
+        Ok(posts) => {
+            for (channel, event) in posts {
+                post_bomb_event(http, channel, &event).await;
             }
-            Err(error) => warn!(%error, "Typing Race sweep failed"),
         }
-        match graphite_services::trivia_ambient_sweep_v1(app.store.pool()).await {
-            Ok(posts) => {
-                for (channel, event) in posts {
-                    post_text(&http, channel, Some(render_ambient(&event))).await;
-                }
-            }
-            Err(error) => warn!(%error, "Ambient Trivia sweep failed"),
-        }
-        match graphite_services::werewolf_sweep_v1(app.store.pool()).await {
-            Ok(posts) => {
-                for (channel, event) in posts {
-                    werewolf.narrate(&http, channel, &[event]).await;
-                }
-            }
-            Err(error) => warn!(%error, "Werewolf sweep failed"),
-        }
-        match graphite_services::truths_sweep_v1(app.store.pool()).await {
-            Ok(posts) => {
-                for (channel, event) in posts {
-                    post_text(&http, channel, render_truths(&event)).await;
-                }
-            }
-            Err(error) => warn!(%error, "Two Truths sweep failed"),
-        }
-        match graphite_services::bomb_party_sweep_v1(app.store.pool()).await {
-            Ok(posts) => {
-                for (channel, event) in posts {
-                    post_bomb_event(&http, channel, &event).await;
-                }
-            }
-            Err(error) => warn!(%error, "Bomb Party sweep failed"),
-        }
+        Err(error) => warn!(%error, "Bomb Party sweep failed"),
     }
 }
 
@@ -8754,8 +8951,17 @@ impl Handler {
         let user = component.user.id.get();
         let guild = component.guild_id.map(|guild| guild.get());
         let lang = self.app.lang(user, guild, Some(&component.locale)).await;
-        let refused = if !self.ingress.allow(user, std::time::Instant::now()) {
+        let allowed = self.ingress.allow(user, std::time::Instant::now());
+        let turn = if allowed {
+            self.commands.take().await
+        } else {
+            None
+        };
+        let refused = if !allowed {
             Err(TOO_FAST)
+        } else if turn.is_none() {
+            // The offer stays valid.
+            Err(TOO_BUSY)
         } else {
             match Uuid::parse_str(key).map(|key| self.app.offers.take(key, user)) {
                 Ok(Taken::Yours(offer)) => Ok(offer),
@@ -8793,8 +8999,23 @@ impl Handler {
                 )
             }
         };
+        drop(turn);
         if let Err(error) = component.create_response(http, response).await {
             warn!(%error, "failed to respond to a button");
+        }
+    }
+
+    /// Says that nothing was done, but only a few times at once: a busy bot must not queue apologies.
+    async fn too_busy(&self, http: &serenity::http::Http, message: &Message) {
+        if let Ok(_few) = self.apologies.try_acquire() {
+            let lang = i18n::channel_lang(message.channel_id.get());
+            let answer = serenity::builder::CreateMessage::new()
+                .content(i18n::translate(lang, TOO_BUSY))
+                .reference_message(message)
+                .allowed_mentions(CreateAllowedMentions::new());
+            if let Err(error) = message.channel_id.send_message(http, answer).await {
+                warn!(%error, "failed to answer a message");
+            }
         }
     }
 
@@ -9619,19 +9840,17 @@ impl Handler {
         }
         let pool = self.app.store.pool();
         let channel = message.channel_id.get();
-        let language = match self.chains.channel(channel) {
-            Some(language) => language,
-            None => {
-                let language = graphite_services::wordchain_channel_language_v1(pool, channel)
-                    .await
-                    .unwrap_or_else(|error| {
-                        warn!(%error, "wordchain channel lookup failed");
-                        None
-                    });
+        let language = self
+            .chains
+            .refresh
+            .get(channel, || self.chains.channel(channel), async {
+                let language =
+                    graphite_services::wordchain_channel_language_v1(pool, channel).await?;
                 self.chains.remember(channel, language);
-                language
-            }
-        };
+                Ok::<_, graphite_services::WordChainError>(language)
+            })
+            .await
+            .flatten();
         if language.is_none()
             || !self.chains.allow(message.author.id.get())
             || self.chat_restricted(message).await
@@ -9692,20 +9911,19 @@ impl Handler {
         }
         let pool = self.app.store.pool();
         let channel = message.channel_id.get();
-        let enabled = match self.ambient.channel(channel) {
-            Some(enabled) => enabled.is_some(),
-            None => {
+        let enabled = self
+            .ambient
+            .refresh
+            .get(channel, || self.ambient.channel(channel), async {
                 let enabled = graphite_services::trivia_ambient_enabled_v1(pool, channel)
-                    .await
-                    .unwrap_or_else(|error| {
-                        warn!(%error, "ambient trivia channel lookup failed");
-                        false
-                    });
-                self.ambient
-                    .remember(channel, enabled.then_some(ChainLanguage::English));
-                enabled
-            }
-        };
+                    .await?
+                    .then_some(ChainLanguage::English);
+                self.ambient.remember(channel, enabled);
+                Ok::<_, graphite_services::AmbientError>(enabled)
+            })
+            .await
+            .flatten()
+            .is_some();
         if !enabled {
             return;
         }
@@ -9812,20 +10030,15 @@ impl Handler {
 
     /// `/chatxp state:<on|off>`: needs Manage Channels in the channel's guild.
     async fn guild_settings(&self, guild: u64) -> Option<Arc<graphite_services::GuildSettings>> {
-        if let Some(settings) = self.guilds.get(guild) {
-            return Some(settings);
-        }
-        match graphite_services::guild_settings_v1(self.app.store.pool(), guild).await {
-            Ok(settings) => {
+        self.guild_refresh
+            .get(guild, || self.guilds.get(guild), async {
+                let settings =
+                    graphite_services::guild_settings_v1(self.app.store.pool(), guild).await?;
                 let settings = Arc::new(settings);
                 self.guilds.put(guild, settings.clone());
-                Some(settings)
-            }
-            Err(error) => {
-                warn!(%error, "server settings lookup failed");
-                None
-            }
-        }
+                Ok::<_, graphite_services::GuildSettingsError>(settings)
+            })
+            .await
     }
 
     async fn remember_guild_player(&self, guild: u64, user: u64) {
@@ -9940,11 +10153,16 @@ impl Handler {
         if !self.chat_xp.throttle(
             author,
             graphite_services::CHAT_XP_COOLDOWN_SECONDS.unsigned_abs() + 1,
-        ) || self.chat_restricted(message).await
-        {
+        ) {
             return;
         }
-        match graphite_services::commit_chat_xp_v1(
+        let Some(turn) = self.chatter.take().await else {
+            return;
+        };
+        if self.chat_restricted(message).await {
+            return;
+        }
+        let award = graphite_services::commit_chat_xp_v1(
             self.app.store.pool(),
             author,
             guild.get(),
@@ -9952,8 +10170,9 @@ impl Handler {
             message.id.get(),
             &text,
         )
-        .await
-        {
+        .await;
+        drop(turn);
+        match award {
             Ok(Some(receipt)) if receipt.level_after > receipt.level_before => {
                 let announce = match message.guild_id {
                     Some(guild) => self
@@ -10078,10 +10297,15 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
         }
         CommandId::Item => CommandPayload::Words(option_words(options, &["item_id", "mark"])),
         CommandId::Storage => CommandPayload::Words(option_words(options, &["upgrade", "confirm"])),
-        CommandId::Aquarium => CommandPayload::Words(option_words(options, &["move", "fish"])),
+        CommandId::Aquarium => {
+            CommandPayload::Words(option_words(options, &["move", "fish", "page"]))
+        }
         CommandId::Discard => CommandPayload::Words(option_words(options, &["item", "quantity"])),
         CommandId::Trash => CommandPayload::Words(option_words(options, &["restore"])),
-        CommandId::CatchBag => CommandPayload::Words(option_words(options, &["extract"])),
+        CommandId::CatchBag => CommandPayload::Words(option_words(options, &["extract", "page"])),
+        CommandId::ItemBag | CommandId::Locker => {
+            CommandPayload::Words(option_words(options, &["page"]))
+        }
         CommandId::Master => {
             CommandPayload::Words(option_words(options, &["action", "gear", "top_up"]))
         }
@@ -10339,6 +10563,8 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
         }
         CommandId::Bank => CommandPayload::Bank(parse_text_bank_request(args)),
         CommandId::Item
+        | CommandId::ItemBag
+        | CommandId::Locker
         | CommandId::Aquarium
         | CommandId::Storage
         | CommandId::Discard
@@ -10641,14 +10867,17 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                 .required(false),
             ),
         CreateCommand::new("transactions").description("Show recent immutable Money ledger lines"),
-        CreateCommand::new("itembag").description("Show Item Bag capacity and stored stacks"),
+        CreateCommand::new("itembag")
+            .description("Show Item Bag capacity and stored stacks")
+            .add_option(page_option()),
         CreateCommand::new("catchbag")
             .description("Show CatchBag weight and catches, or move junk and treasure out")
             .add_option(CreateCommandOption::new(
                 CommandOptionType::String,
                 "extract",
-                "all, or the number of one junk or treasure entry",
-            )),
+                "all, or the ID of one junk or treasure entry",
+            ))
+            .add_option(page_option()),
         CreateCommand::new("aquarium")
             .description("Show your Aquarium, or move a fish in or out")
             .add_option(
@@ -10660,9 +10889,12 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                 CommandOptionType::String,
                 "fish",
                 "Fish ID shown by /catchbag or /aquarium",
-            )),
+            ))
+            .add_option(page_option()),
         CreateCommand::new("pokedex").description("Show the fish species you have caught by hand"),
-        CreateCommand::new("locker").description("Show death-safe Tool Locker equipment"),
+        CreateCommand::new("locker")
+            .description("Show death-safe Tool Locker equipment")
+            .add_option(page_option()),
         CreateCommand::new("equipment").description("Show currently equipped loadout"),
         item_id_command("equip", "Equip an item instance from Tool Locker"),
         item_id_command("unequip", "Move an equipped item instance to Tool Locker"),
@@ -11086,6 +11318,7 @@ struct Settings {
     identity_hmac_key: Vec<u8>,
     tos_document: Option<TosDocument>,
     dev_guild_id: Option<u64>,
+    db_connections: u32,
 }
 
 impl Settings {
@@ -11128,7 +11361,20 @@ impl Settings {
             })
             .transpose()?;
 
+        let db_connections = env::var("GRAPHITE_DB_MAX_CONNECTIONS")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .map_or(Ok(PgStore::CONNECTIONS), |value| {
+                value
+                    .trim()
+                    .parse()
+                    .ok()
+                    .filter(|count| (1..=1_000).contains(count))
+                    .context("GRAPHITE_DB_MAX_CONNECTIONS must be a number from 1 to 1000")
+            })?;
+
         Ok(Self {
+            db_connections,
             discord_token,
             database_url,
             identity_hmac_key,
@@ -11159,68 +11405,85 @@ fn spawn_bank_interest_worker(bank_interest: BankInterestService, store: PgStore
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             interval.tick().await;
-            if let Err(error) = graphite_services::repay_due_liabilities_v1(store.pool()).await {
-                error!(%error, "liability repayment sweep failed");
-            }
-            if let Err(error) = graphite_services::expire_trades(store.pool()).await {
-                error!(%error, "trade timeout sweep failed");
-            }
-            if let Err(error) = graphite_services::global_objective_tick_v1(store.pool()).await {
-                error!(%error, "global objective sweep failed");
-            }
-            if let Err(error) = graphite_services::expire_deletion_cooldowns_v1(store.pool()).await
-            {
-                error!(%error, "deletion cooldown sweep failed");
-            }
-            if let Err(error) = graphite_services::pause_hard_frozen_jobs_v1(store.pool()).await {
-                error!(%error, "hard freeze pause sweep failed");
-            }
-            if let Err(error) = graphite_services::werewolf_expire_evidence_v1(store.pool()).await {
-                error!(%error, "Werewolf evidence expiry sweep failed");
-            }
-            if let Err(error) = graphite_services::achievement_sweep_v1(store.pool()).await {
-                error!(%error, "achievement sweep failed");
-            }
-            if let Err(error) = graphite_services::quest_ready_sweep_v1(store.pool()).await {
-                error!(%error, "finished-quest sweep failed");
-            }
-            if let Err(error) = graphite_services::expire_trash_v1(store.pool()).await {
-                error!(%error, "trash expiry sweep failed");
-            }
-            match graphite_services::return_expired_listings_v1(store.pool()).await {
-                Ok(0) => {}
-                Ok(returned) => info!(returned, "returned expired Market listings"),
-                Err(error) => error!(%error, "Market expiry sweep failed"),
-            }
-            if let Err(error) = graphite_services::settle_due_clan_weeks(store.pool()).await {
-                error!(%error, "clan weekly settlement sweep failed");
-            }
-            for _ in 0..BANK_INTEREST_MAX_BATCHES_PER_TICK {
-                match bank_interest
-                    .accrue_due_interest_batch(BANK_INTEREST_BATCH_SIZE)
-                    .await
-                {
-                    Ok(summary) => {
-                        if summary.players_processed > 0 {
-                            info!(
-                                players = summary.players_processed,
-                                days = summary.days_processed,
-                                interest = summary.interest_credited,
-                                "settled due Bank interest"
-                            );
-                        }
-                        if summary.players_processed < BANK_INTEREST_BATCH_SIZE {
-                            break;
-                        }
-                    }
-                    Err(error) => {
-                        error!(%error, "Bank interest worker batch failed");
-                        break;
-                    }
-                }
-            }
+            overload::limited_to(
+                Duration::from_secs(600),
+                "the maintenance",
+                maintain(&bank_interest, &store),
+            )
+            .await;
         }
     });
+}
+
+async fn maintain(bank_interest: &BankInterestService, store: &PgStore) {
+    if let Err(error) = graphite_services::repay_due_liabilities_v1(store.pool()).await {
+        error!(%error, "liability repayment sweep failed");
+    }
+    if let Err(error) = graphite_services::expire_trades(store.pool()).await {
+        error!(%error, "trade timeout sweep failed");
+    }
+    if let Err(error) = graphite_services::global_objective_tick_v1(store.pool()).await {
+        error!(%error, "global objective sweep failed");
+    }
+    if let Err(error) = graphite_services::expire_deletion_cooldowns_v1(store.pool()).await {
+        error!(%error, "deletion cooldown sweep failed");
+    }
+    if let Err(error) = graphite_services::pause_hard_frozen_jobs_v1(store.pool()).await {
+        error!(%error, "hard freeze pause sweep failed");
+    }
+    if let Err(error) = graphite_services::werewolf_expire_evidence_v1(store.pool()).await {
+        error!(%error, "Werewolf evidence expiry sweep failed");
+    }
+    if let Err(error) = graphite_services::achievement_sweep_v1(store.pool()).await {
+        error!(%error, "achievement sweep failed");
+    }
+    if let Err(error) = graphite_services::quest_ready_sweep_v1(store.pool()).await {
+        error!(%error, "finished-quest sweep failed");
+    }
+    if let Err(error) = graphite_services::expire_trash_v1(store.pool()).await {
+        error!(%error, "trash expiry sweep failed");
+    }
+    match graphite_services::return_expired_listings_v1(store.pool()).await {
+        Ok(0) => {}
+        Ok(returned) => info!(returned, "returned expired Market listings"),
+        Err(error) => error!(%error, "Market expiry sweep failed"),
+    }
+    if let Err(error) = graphite_services::settle_due_clan_weeks(store.pool()).await {
+        error!(%error, "clan weekly settlement sweep failed");
+    }
+    for _ in 0..BANK_INTEREST_MAX_BATCHES_PER_TICK {
+        match bank_interest
+            .accrue_due_interest_batch(BANK_INTEREST_BATCH_SIZE)
+            .await
+        {
+            Ok(summary) => {
+                if summary.players_processed > 0 {
+                    info!(
+                        players = summary.players_processed,
+                        days = summary.days_processed,
+                        interest = summary.interest_credited,
+                        "settled due Bank interest"
+                    );
+                }
+                if let Some(failure) = &summary.first_failure {
+                    error!(
+                        players = summary.players_failed,
+                        failure, "Bank interest could not be settled for some players"
+                    );
+                }
+                // Only failures left, or fewer due accounts than fit in a batch.
+                if summary.players_processed == 0
+                    || summary.players_processed + summary.players_failed < BANK_INTEREST_BATCH_SIZE
+                {
+                    break;
+                }
+            }
+            Err(error) => {
+                error!(%error, "Bank interest worker batch failed");
+                break;
+            }
+        }
+    }
 }
 
 /// The REST client. Only test builds (`e2e` feature) can point it, and the gateway it names, at a
@@ -11246,7 +11509,7 @@ async fn main() -> Result<()> {
         .init();
 
     let settings = Settings::from_env()?;
-    let store = PgStore::connect(&settings.database_url).await?;
+    let store = PgStore::connect_with(&settings.database_url, settings.db_connections).await?;
     store.migrate().await?;
     if let Some(seconds) = graphite_services::minigames_recover_v1(store.pool()).await? {
         info!(seconds, "gave running Minigame rounds their downtime back");
@@ -11268,6 +11531,8 @@ async fn main() -> Result<()> {
     }
     spawn_bank_interest_worker(bank_interest.clone(), store.clone());
     let app = Arc::new(App {
+        boards: std::sync::Mutex::default(),
+        boards_refresh: overload::Refresh::default(),
         bank: BankService::new(store.clone()),
         bank_interest,
         items: ItemService::new(store.clone()),
@@ -11278,8 +11543,14 @@ async fn main() -> Result<()> {
         offers: Arc::default(),
     });
     let werewolf = Arc::new(werewolf_host::Host::new(app.store.clone()));
+    // The rest stays for the games, their clocks and the workers.
+    let commands = Arc::new(overload::Turns::new(settings.db_connections * 5 / 8));
     let handler = Handler {
         app,
+        commands: commands.clone(),
+        chatter: overload::Turns::new(settings.db_connections / 8),
+        guild_refresh: overload::Refresh::default(),
+        apologies: tokio::sync::Semaphore::new(8),
         ingress: Ingress::default(),
         chains: ChainCache::default(),
         ambient: ChainCache::default(),
@@ -11309,8 +11580,40 @@ async fn main() -> Result<()> {
             "the end-to-end test would connect to {gateway}"
         );
     }
-    client.start().await?;
+    let shards = client.shard_manager.clone();
+    tokio::select! {
+        ended = client.start() => ended?,
+        () = stop_requested() => {
+            info!("stopping: finishing the commands in progress");
+            shards.shutdown_all().await;
+            if tokio::time::timeout(Duration::from_secs(8), commands.close())
+                .await
+                .is_err()
+            {
+                warn!("some commands did not finish in time");
+            }
+            // The last answers are on their way to Discord.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
     Ok(())
+}
+
+/// Ctrl+C, or the signal a service manager or container sends to stop the bot.
+async fn stop_requested() {
+    #[cfg(unix)]
+    if let Ok(mut terminate) =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = tokio::signal::ctrl_c() => {}
+        }
+        return;
+    }
+    if tokio::signal::ctrl_c().await.is_err() {
+        std::future::pending::<()>().await;
+    }
 }
 
 #[cfg(test)]
@@ -11347,6 +11650,19 @@ mod ingress_tests {
 
 #[cfg(test)]
 mod fish_tests {
+
+    #[test]
+    fn a_storage_page_is_a_positive_number_or_nothing() {
+        use super::{CommandPayload, page_of};
+        let page = |args: &str| page_of(&CommandPayload::Words(args.to_owned()));
+        assert_eq!(page_of(&CommandPayload::None), Some(1));
+        assert_eq!(page(""), Some(1));
+        assert_eq!(page(" 3 "), Some(3));
+        assert_eq!(page("page 12"), Some(12));
+        for wrong in ["0", "-1", "all", "99999999999", "2 3"] {
+            assert_eq!(page(wrong), None, "{wrong}");
+        }
+    }
     #[test]
     fn pay_text_arguments_parse_mentions_ids_and_reject_garbage() {
         use super::{CommandPayload, parse_text_pay};

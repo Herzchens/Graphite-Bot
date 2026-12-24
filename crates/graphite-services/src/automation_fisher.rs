@@ -23,19 +23,20 @@ use uuid::Uuid;
 
 use crate::fishing_book_delivery::deliver_direct_book;
 use crate::fishing_fish_candidate::fish_candidate;
+use crate::fishing_leveled_kernels::branch_factors_permille;
 use crate::request_operation::{
     RequestResolution, child_operation, close_child_operation, finalize_request_operation,
     lock_request_operation,
 };
 use crate::{
-    AutomationError, AutomationTrack, CanonicalEnchant, EquippedFishingRodKind, FishingArea,
-    FishingCatchBranch, FishingDirectBookCandidateV1, FishingFishInstanceDeliveryRequestV1,
-    FishingNonFishRollError, FishingResolvedNonFishOutcomeV1, ManualFishingAexpOutcome,
-    ManualFishingRngContext, ManualFishingUnmodifiedCapabilityPreviewV1, MinerTripReceiptV1,
-    bait_rack_capacity_policy, bridge_canonical_fish_weight_v1, deliver_fishing_fish_instance_v1,
-    fishing_payload_policy, fishing_species_policy, manual_fishing_base_fish_cast_aexp,
-    manual_fishing_base_outcome_aexp, manual_fishing_base_treasure_cast_aexp,
-    manual_fishing_leveled_branch_weights_v2, preview_manual_composed_fish_capability_v1,
+    AutomationError, AutomationTrack, CanonicalEnchant, EquipmentTier, EquippedFishingRodKind,
+    FishingArea, FishingCatchBranch, FishingDirectBookCandidateV1,
+    FishingFishInstanceDeliveryRequestV1, FishingNonFishRollError, FishingResolvedNonFishOutcomeV1,
+    ManualFishingAexpOutcome, ManualFishingRngContext, ManualFishingUnmodifiedCapabilityPreviewV1,
+    MinerTripReceiptV1, bait_rack_capacity_policy, bridge_canonical_fish_weight_v1,
+    deliver_fishing_fish_instance_v1, fishing_payload_policy, fishing_species_policy,
+    manual_fishing_base_fish_cast_aexp, manual_fishing_base_outcome_aexp,
+    manual_fishing_base_treasure_cast_aexp, preview_manual_composed_fish_capability_v1,
     resolve_manual_fishing_direct_book_candidate_v1,
     resolve_manual_fishing_multi_treasure_count_v1, resolve_manual_fishing_multicatch_count_v1,
     resolve_manual_fishing_non_fish_outcome_v1, resolve_manual_fishing_school_bait_quantity_v1,
@@ -112,8 +113,8 @@ pub(crate) async fn start_fisher(
     let tool: Uuid = machine
         .try_get::<Option<Uuid>, _>("tool_item_id")?
         .ok_or(AutomationError::NoTool)?;
-    let rod: Option<(serde_json::Value, i64, i64, Option<serde_json::Value>)> = sqlx::query_as(
-        "SELECT d.data, CASE WHEN i.is_starter THEN $3 ELSE i.current_durability END, \
+    let rod: Option<(serde_json::Value, bool, i64, i64, Option<serde_json::Value>)> = sqlx::query_as(
+        "SELECT d.data, i.is_starter, CASE WHEN i.is_starter THEN $3 ELSE i.current_durability END, \
                 LEAST(COALESCE(x.upgrade_level, 0), 1000)::BIGINT, \n                (SELECT jsonb_object_agg(e.enchant_key, e.level) FROM item_instance_embedded_enchants e \n                  WHERE e.item_instance_id = i.id) \n           FROM item_instances i \
            JOIN item_definition_versions d ON d.key = i.definition_key AND d.version = i.definition_version \
            LEFT JOIN item_instance_equipment_structural_state x ON x.item_instance_id = i.id \
@@ -127,8 +128,12 @@ pub(crate) async fn start_fisher(
     .bind(crate::automation_trip::UNBREAKABLE)
     .fetch_optional(&mut **tx)
     .await?;
-    let (data, durability, upgrade_level, enchants) =
+    let (data, starter, durability, upgrade_level, enchants) =
         rod.ok_or(AutomationError::UnsupportedTool)?;
+    // It never wears out, so outside the Starter Pool it would fish without any upkeep.
+    if starter && area != FishingArea::StarterPool {
+        return Err(AutomationError::StarterRodOutsidePool);
+    }
     let RodEnchants {
         lure,
         unbreaking,
@@ -156,21 +161,20 @@ pub(crate) async fn start_fisher(
     let pool_cap = 3_000 + 160 * level(AutomationTrack::ExperiencePool);
     let strength = level(AutomationTrack::Strength);
     let radar = 1.0 - (-(level(AutomationTrack::Radar) as f64) / 65.0).exp();
-    // Base 176 fish / 17 junk / 7 treasure, per thousand; Radar moves junk -35%, treasure +55%.
-    let radar_weights: [u64; 3] = [
-        176_000,
-        17 * (1_000 - (350.0 * radar).round() as u64),
-        7 * (1_000 + (550.0 * radar).round() as u64),
-    ];
-    // Treasure and Luck of the Sea scale their branch on top of Radar.
-    let base = manual_fishing_leveled_branch_weights_v2(None, None, false)
-        .map_err(|_| AutomationError::InvalidStoredState)?;
-    let enchanted = manual_fishing_leveled_branch_weights_v2(treasure, luck_of_the_sea, false)
-        .map_err(|_| AutomationError::UnsupportedTool)?;
-    // Both vectors are reduced, so compare each branch relative to Fish.
-    let weights: [u64; 3] = std::array::from_fn(|index| {
-        radar_weights[index] * enchanted[index] * base[0] / (base[index] * enchanted[0])
-    });
+    let gold_rod = tier == EquipmentTier::Gold;
+    // Base 176 fish / 17 junk / 7 treasure, per thousand. Radar moves junk by up to -35% and
+    // treasure by up to +55%, and adds to what the enchants, the bait and a Gold Rod do.
+    let branch_weights = |treasure_bait: bool| -> Result<[u64; 3], AutomationError> {
+        let [fish, junk, found] =
+            branch_factors_permille(treasure, luck_of_the_sea, treasure_bait, gold_rod)
+                .map_err(|_| AutomationError::UnsupportedTool)?;
+        Ok([
+            176 * fish,
+            17 * junk.saturating_sub((350.0 * radar).round() as u64),
+            7 * (found + (550.0 * radar).round() as u64),
+        ])
+    };
+    let (plain_weights, baited_weights) = (branch_weights(false)?, branch_weights(true)?);
 
     let root: Vec<u8> = sqlx::query_scalar("SELECT rng_root FROM operations WHERE id = $1")
         .bind(operation_id)
@@ -218,11 +222,10 @@ pub(crate) async fn start_fisher(
         let quality = baited("fishing.bait.quality");
         let sturdy = baited("fishing.bait.sturdy");
         let school = baited("fishing.bait.school");
-        // Treasure Bait: treasure weight x23/20, junk x9/10.
         let cast_weights = if baited("fishing.bait.treasure") {
-            [weights[0] * 20, weights[1] * 18, weights[2] * 23]
+            baited_weights
         } else {
-            weights.map(|weight| weight * 20)
+            plain_weights
         };
         let domain = format!("automation.fisher.v1.{casts}.branch");
         let branch = DomainRng::derive(root, operation, &domain).sample_weighted(&cast_weights)?;
@@ -321,7 +324,7 @@ pub(crate) async fn start_fisher(
                     rare,
                     quality,
                     luck,
-                    false,
+                    gold_rod,
                     large,
                 )
                 .map_err(|_| AutomationError::InvalidStoredState)?,
@@ -521,6 +524,9 @@ pub async fn commit_fisher_collect_v1(
         } => (operation_id, player_id),
     };
     lock_activity_xp_settlement_context(&mut tx, operation_id, player_id).await?;
+    if crate::pending_claim::item_bag_overflows(&mut tx, player_id).await? {
+        return Err(AutomationError::ItemBagFull);
+    }
     let trip: Option<(serde_json::Value, i64, i64, serde_json::Value, serde_json::Value)> = sqlx::query_as(
         "SELECT drops, activity_xp, \
                 GREATEST(0, CEIL(EXTRACT(EPOCH FROM (ends_at - clock_timestamp()))))::BIGINT, items, books \

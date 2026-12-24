@@ -495,6 +495,9 @@ pub async fn commit_miner_collect_v1(
         } => (operation_id, player_id),
     };
     lock_activity_xp_settlement_context(&mut tx, operation_id, player_id).await?;
+    if crate::pending_claim::item_bag_overflows(&mut tx, player_id).await? {
+        return Err(AutomationError::ItemBagFull);
+    }
     let trip: Option<(serde_json::Value, i64, i64)> = sqlx::query_as(
         "SELECT drops, activity_xp, \
                 GREATEST(0, CEIL(EXTRACT(EPOCH FROM (ends_at - clock_timestamp()))))::BIGINT \

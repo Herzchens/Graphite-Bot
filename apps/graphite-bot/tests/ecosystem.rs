@@ -935,7 +935,7 @@ async fn faults(world: Arc<World>, seed: u64, until: Instant) -> (u64, u64) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "heavy: a crowd of players for minutes; run it by name"]
 async fn a_busy_server_stays_consistent() {
-    let Some(world) = World::start("ecosystem").await else {
+    let Some(world) = World::start_with("ecosystem", 32).await else {
         return;
     };
     let world = Arc::new(world);

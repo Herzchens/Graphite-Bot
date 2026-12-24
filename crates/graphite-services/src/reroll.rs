@@ -24,7 +24,7 @@ use crate::request_operation::{
     RequestOperationError, RequestResolution, finalize_request_operation, lock_request_operation,
     operation_seed,
 };
-use crate::soulbind_state::is_soulbound;
+use crate::soulbind_state::{raise_soulbind_paid_appraisal, soulbind_paid_appraisal};
 use crate::upgrade_attempt::spend_enchant_level;
 use crate::{
     CanonicalEquipmentAppraisalError, CreationRoll, OrdinaryEquipmentEnhancedResolverError,
@@ -150,8 +150,9 @@ pub async fn commit_reroll_request_v1(
         .max(MINIMUM_FEE);
     // A SoulBound item owes the top-up on what it actually gains; the player confirms the most it can
     // be, so a lucky roll is never undone for lack of Money.
-    let bound = is_soulbound(&mut tx, item_id).await?;
-    let most = if bound {
+    let paid =
+        soulbind_paid_appraisal(&mut tx, item_id, before.enhanced_canonical_appraisal).await?;
+    let most = if let Some(paid) = paid {
         let perfect = compose_canonical_equipment_appraisal(
             before.recraft.base_appraisal,
             CreationRoll::ONE,
@@ -159,7 +160,7 @@ pub async fn commit_reroll_request_v1(
             before.embedded_enchant_value,
         )?
         .enhanced_canonical_appraisal;
-        preview_soulbind_top_up(before.enhanced_canonical_appraisal, perfect)?.money_charge
+        preview_soulbind_top_up(paid, perfect)?.money_charge
     } else {
         0
     };
@@ -207,12 +208,12 @@ pub async fn commit_reroll_request_v1(
     .await?;
     spend_enchant_level(&mut tx, item_id, CanonicalEnchant::Carving, carving).await?;
     let mut money_spent = fee;
-    if bound {
+    if let Some(paid) = paid {
         let after = lock_owned_ordinary_equipment_enhanced_appraisal(&mut tx, player_id, item_id)
             .await?
             .enhanced_canonical_appraisal;
-        money_spent +=
-            preview_soulbind_top_up(before.enhanced_canonical_appraisal, after)?.money_charge;
+        money_spent += preview_soulbind_top_up(paid, after)?.money_charge;
+        raise_soulbind_paid_appraisal(&mut tx, item_id, after).await?;
     }
     apply_wallet_spend(
         &mut tx,

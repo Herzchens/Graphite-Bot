@@ -64,7 +64,7 @@ async fn storage_and_equipment_are_capacity_safe_idempotent_and_authoritative() 
         .unwrap();
     assert_eq!(fill, fill_retry);
 
-    let bag = items.item_bag(discord_user_id).await.unwrap();
+    let bag = items.item_bag(discord_user_id, 1).await.unwrap();
     assert_eq!(bag.capacity_slots, 36);
     assert_eq!(bag.used_slots, 36);
     assert_eq!(bag.stacks[0].quantity, 2304);
@@ -79,7 +79,7 @@ async fn storage_and_equipment_are_capacity_safe_idempotent_and_authoritative() 
         .await
         .unwrap();
     assert!(overflow.pending);
-    let bag_after_overflow = items.item_bag(discord_user_id).await.unwrap();
+    let bag_after_overflow = items.item_bag(discord_user_id, 1).await.unwrap();
     assert_eq!(bag_after_overflow.used_slots, 36);
     assert_eq!(bag_after_overflow.stacks[0].quantity, 2304);
     assert_eq!(bag_after_overflow.pending_deliveries, 1);
@@ -141,7 +141,37 @@ async fn storage_and_equipment_are_capacity_safe_idempotent_and_authoritative() 
         .unwrap();
     assert_eq!(unequipped.slot.as_deref(), Some("PICKAXE"));
     assert!(items.equipment(discord_user_id).await.unwrap().is_empty());
-    assert_eq!(items.locker(discord_user_id).await.unwrap().len(), 1);
+    assert_eq!(
+        items.locker(discord_user_id, 1).await.unwrap().items.len(),
+        1
+    );
+
+    // The Locker has no limit, so every tool in it must be reachable, the newest first.
+    sqlx::query(
+        "INSERT INTO item_instances (id, definition_key, definition_version, owner_player_id, \
+         created_by_operation_id, location, created_at) \
+         SELECT gen_random_uuid(), $1, 1, $2, $3, 'TOOL_LOCKER', now() + n * INTERVAL '1 second' \
+           FROM generate_series(1, 24) n",
+    )
+    .bind(&equip_definition)
+    .bind(player_id)
+    .bind(creation_operation)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let mut seen = Vec::new();
+    for page in 1..=3 {
+        let locker = items.locker(discord_user_id, page).await.unwrap();
+        assert_eq!((locker.page, locker.pages), (page, 3));
+        seen.extend(locker.items.iter().map(|item| item.item_instance_id));
+    }
+    assert_eq!(seen.len(), 25);
+    assert_eq!(seen.last(), Some(&item_id));
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(seen.len(), 25);
+    assert_eq!(items.locker(discord_user_id, 9).await.unwrap().page, 3);
+    assert_eq!(items.locker(discord_user_id, 0).await.unwrap().page, 1);
 
     let catch_definition = format!("test.fish.{nonce}");
     seed_definition(
@@ -195,7 +225,7 @@ async fn storage_and_equipment_are_capacity_safe_idempotent_and_authoritative() 
     .await
     .unwrap();
 
-    let catch_bag = items.catch_bag(discord_user_id).await.unwrap();
+    let catch_bag = items.catch_bag(discord_user_id, 1).await.unwrap();
     assert_eq!(catch_bag.capacity_grams, 1_000_000);
     assert_eq!(catch_bag.used_grams, 7_234);
     assert_eq!(catch_bag.catches.len(), 2);

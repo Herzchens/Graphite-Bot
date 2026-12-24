@@ -29,7 +29,7 @@ use uuid::Uuid;
 use crate::request_operation::{
     RequestOperationError, RequestResolution, finalize_request_operation, lock_request_operation,
 };
-use crate::soulbind_state::is_soulbound;
+use crate::soulbind_state::{raise_soulbind_paid_appraisal, soulbind_paid_appraisal};
 use crate::{
     CanonicalEnchant, CanonicalEquipmentAppraisalError, OrdinaryEquipmentEnhancedResolverError,
     ProtectionOrbTier, ResolvedUpgradeLevelTransition, SoulBindPolicyError, UpgradeAexpError,
@@ -228,20 +228,17 @@ async fn attempt(
         .ok_or(UpgradeAttemptError::ItemUnavailable)?;
     // A SoulBound item owes the top-up only if the attempt succeeds, but the player must confirm and
     // be able to pay the maximum, so success can never be rolled back for lack of Money.
-    let top_up = if is_soulbound(tx, item_id).await? {
-        let raised = compose_canonical_equipment_appraisal(
-            appraisal.base_appraisal,
-            appraisal.creation_roll,
-            target,
-            enhanced.embedded_enchant_value,
-        )?;
-        preview_soulbind_top_up(
-            enhanced.enhanced_canonical_appraisal,
-            raised.enhanced_canonical_appraisal,
-        )?
-        .money_charge
-    } else {
-        0
+    let paid = soulbind_paid_appraisal(tx, item_id, enhanced.enhanced_canonical_appraisal).await?;
+    let raised = compose_canonical_equipment_appraisal(
+        appraisal.base_appraisal,
+        appraisal.creation_roll,
+        target,
+        enhanced.embedded_enchant_value,
+    )?
+    .enhanced_canonical_appraisal;
+    let top_up = match paid {
+        Some(paid) => preview_soulbind_top_up(paid, raised)?.money_charge,
+        None => 0,
     };
     let enchant_level = |wanted: CanonicalEnchant| {
         enhanced
@@ -384,6 +381,9 @@ async fn attempt(
         None => current,
     };
     let money_spent = cost.money_cost + if succeeded { top_up } else { 0 };
+    if succeeded && paid.is_some() {
+        raise_soulbind_paid_appraisal(tx, item_id, raised).await?;
+    }
     if money_spent > 0 {
         apply_wallet_spend(
             tx,

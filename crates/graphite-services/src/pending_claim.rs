@@ -6,7 +6,7 @@ use graphite_items::{
     StackDeliveryMutationError, UniqueItemBagDeliveryMutationError, claim_pending_stack_deliveries,
     claim_pending_unique_item_bag_deliveries,
 };
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -27,6 +27,24 @@ pub enum PendingClaimError {
     Stack(#[from] StackDeliveryMutationError),
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
+}
+
+/// Whether something from an earlier operation still waits for Item Bag space.
+///
+/// Waiting items are out of reach of a true death and take no slot, so whatever brings in new goods
+/// is refused until they fit (Spec §9: overflow is bounded, same-output actions may be blocked).
+/// The caller holds the player's balance row.
+pub(crate) async fn item_bag_overflows(
+    tx: &mut Transaction<'_, Postgres>,
+    player_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pending_asset_deliveries \
+          WHERE player_id = $1 AND state = 'PENDING' AND desired_location = 'ITEM_BAG')",
+    )
+    .bind(player_id)
+    .fetch_one(&mut **tx)
+    .await
 }
 
 /// Moves what fits into the player's bags and returns how many units moved.

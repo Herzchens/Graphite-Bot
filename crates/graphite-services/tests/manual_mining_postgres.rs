@@ -105,6 +105,92 @@ async fn surface_expedition_commits_replays_and_enforces_cooldown() {
 }
 
 #[tokio::test]
+async fn a_full_item_bag_stops_new_goods_until_the_waiting_ones_fit() {
+    use graphite_services::{
+        ShopBuyError, claim_pending_deliveries_v1, commit_shop_buy_request_v1,
+    };
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (discord, player) = register(&store).await;
+    let mine = async || {
+        let key = format!("test:manual-mining:{}", Uuid::now_v7());
+        let tx = store.pool().begin().await.unwrap();
+        commit_manual_mining_request_v1(tx, discord, &key, MiningDepth::Surface).await
+    };
+    let waiting = async || -> i64 {
+        sqlx::query_scalar(
+            "SELECT COALESCE(SUM(quantity), 0)::BIGINT FROM pending_asset_deliveries \
+              WHERE player_id = $1 AND state = 'PENDING'",
+        )
+        .bind(player)
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+    };
+    sqlx::query(
+        "INSERT INTO item_stacks (player_id, definition_key, definition_version, location, quantity) \
+         SELECT $1, key, version, 'ITEM_BAG', 36 * stack_limit FROM item_definition_versions \
+          WHERE key = 'resource.obsidian' AND version = 1",
+    )
+    .bind(player)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    sqlx::query("UPDATE player_balances SET wallet = 100000 WHERE player_id = $1")
+        .bind(player)
+        .execute(store.pool())
+        .await
+        .unwrap();
+
+    let first = mine().await.unwrap();
+    let kept = waiting().await;
+    assert_eq!(
+        kept,
+        first.drops.iter().map(|drop| drop.quantity).sum::<i64>()
+    );
+
+    let error = mine().await.unwrap_err();
+    assert!(matches!(error, ManualMiningError::ItemBagFull), "{error:?}");
+    let (goods, _, _) = graphite_services::shop_goods_v1(store.pool())
+        .await
+        .unwrap()
+        .remove(0);
+    let buy = async || {
+        let key = format!("test:shop-buy:{}", Uuid::now_v7());
+        let tx = store.pool().begin().await.unwrap();
+        commit_shop_buy_request_v1(tx, discord, &key, &goods, 1).await
+    };
+    let error = buy().await.unwrap_err();
+    assert!(matches!(error, ShopBuyError::ItemBagFull), "{error:?}");
+    let wallet: i64 = sqlx::query_scalar("SELECT wallet FROM player_balances WHERE player_id = $1")
+        .bind(player)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        (wallet, waiting().await),
+        (100_000, kept),
+        "a refusal changes nothing"
+    );
+
+    sqlx::query("DELETE FROM item_stacks WHERE player_id = $1")
+        .bind(player)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        claim_pending_deliveries_v1(store.pool(), discord)
+            .await
+            .unwrap(),
+        kept
+    );
+    buy().await.unwrap();
+    let error = mine().await.unwrap_err();
+    assert!(matches!(error, ManualMiningError::Cooldown(_)), "{error:?}");
+}
+
+#[tokio::test]
 async fn ten_obsidian_open_the_nether_once_and_for_good() {
     use graphite_services::{NetherPortalError, commit_nether_portal_request_v1};
     let Some(store) = test_store().await else {

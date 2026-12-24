@@ -13,7 +13,9 @@ async fn progression_is_capped_idempotent_ledgered_and_rebirth_safe() {
         return;
     };
 
-    let store = PgStore::connect(&database_url).await.unwrap();
+    // One connection: a Rebirth that waits for a second one while it holds the first can block
+    // the whole pool.
+    let store = PgStore::connect_with(&database_url, 1).await.unwrap();
     store.migrate().await.unwrap();
 
     let nonce = Uuid::now_v7();

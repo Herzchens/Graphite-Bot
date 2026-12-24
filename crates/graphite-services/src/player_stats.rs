@@ -10,7 +10,7 @@ use graphite_progression::{
 use sqlx::{PgPool, Row};
 use thiserror::Error;
 
-pub const LEADERBOARD_SIZE: i64 = 10;
+pub const LEADERBOARD_SIZE: usize = 10;
 
 #[derive(Debug, Error)]
 pub enum PlayerStatsError {
@@ -72,12 +72,10 @@ pub async fn load_player_stats(
 ) -> Result<PlayerStats, PlayerStatsError> {
     let row = sqlx::query(
         "SELECT g.account_xp, g.activity_xp_points, p.rebirth_count, \
-           graphite_quest_progress(p.id, 'MINE_EXPEDITIONS', '-infinity', 'infinity') AS expeditions, \
-           graphite_quest_progress(p.id, 'MINE_BLOCKS', '-infinity', 'infinity') AS blocks, \
-           graphite_quest_progress(p.id, 'KILL_MONSTERS', '-infinity', 'infinity') AS kills, \
-           graphite_quest_progress(p.id, 'FISH_CASTS', '-infinity', 'infinity') AS casts, \
+           c.expeditions, c.blocks, c.kills, c.casts, \
            (SELECT COUNT(*) FROM player_quests q WHERE q.player_id = p.id AND q.state = 'CLAIMED') AS quests \
          FROM players p JOIN player_progression g ON g.player_id = p.id \
+         CROSS JOIN LATERAL graphite_lifetime_counters(p.id) c \
          WHERE p.discord_user_id = $1 AND p.status <> 'DELETED'",
     )
     .bind(snowflake(discord_user_id)?)
@@ -119,60 +117,102 @@ pub async fn set_leaderboard_hidden(
     Ok(())
 }
 
-/// Top players among ACTIVE accounts: everyone, or only those seen in one server.
+/// Everybody's place at one moment. Sorting all players takes the database most of a second once
+/// there are a hundred thousand, so a caller may use one snapshot for a while.
+pub struct LeaderboardSnapshot {
+    /// User, Rebirths and Account XP, best first.
+    places: Vec<(i64, i64, i64)>,
+}
+
+impl LeaderboardSnapshot {
+    #[must_use]
+    pub fn players(&self) -> usize {
+        self.places.len()
+    }
+
+    /// Ties share a rank.
+    fn rank(&self, rebirth_count: i64, account_xp: i64) -> Result<i64, PlayerStatsError> {
+        let better = self
+            .places
+            .partition_point(|(_, rebirths, xp)| (*rebirths, *xp) > (rebirth_count, account_xp));
+        i64::try_from(better + 1).map_err(|_| PlayerStatsError::SnowflakeOutOfRange)
+    }
+}
+
+/// The places of ACTIVE accounts: everyone, or only those seen in one server.
+pub async fn load_leaderboard_snapshot(
+    pool: &PgPool,
+    guild_id: Option<u64>,
+) -> Result<LeaderboardSnapshot, PlayerStatsError> {
+    let places = sqlx::query_as(
+        "SELECT p.discord_user_id, p.rebirth_count, g.account_xp \
+           FROM players p JOIN player_progression g ON g.player_id = p.id \
+          WHERE p.status = 'ACTIVE' \
+            AND ($1::BIGINT IS NULL OR EXISTS (SELECT 1 FROM guild_players m \
+                  WHERE m.guild_id = $1 AND m.player_id = p.id)) \
+          ORDER BY p.rebirth_count DESC, g.account_xp DESC, p.id",
+    )
+    .bind(guild_id.map(snowflake).transpose()?)
+    .fetch_all(pool)
+    .await?;
+    Ok(LeaderboardSnapshot { places })
+}
+
+/// The top of a snapshot and the viewer's rank in it. The viewer's own progress, and who does not
+/// want to be listed, are read now.
+pub async fn leaderboard_for(
+    pool: &PgPool,
+    discord_user_id: u64,
+    snapshot: &LeaderboardSnapshot,
+) -> Result<Leaderboard, PlayerStatsError> {
+    let (viewer_hidden, rebirth_count, account_xp): (bool, i64, i64) = sqlx::query_as(
+        "SELECT p.leaderboard_hidden, p.rebirth_count, g.account_xp \
+           FROM players p JOIN player_progression g ON g.player_id = p.id \
+          WHERE p.discord_user_id = $1 AND p.status <> 'DELETED'",
+    )
+    .bind(snowflake(discord_user_id)?)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(PlayerStatsError::PlayerNotFound)?;
+    let mut entries = Vec::new();
+    for places in snapshot.places.chunks(50) {
+        let users: Vec<i64> = places.iter().map(|(user, _, _)| *user).collect();
+        let listed: Vec<i64> = sqlx::query_scalar(
+            "SELECT discord_user_id FROM players \
+              WHERE discord_user_id = ANY($1) AND status = 'ACTIVE' AND NOT leaderboard_hidden",
+        )
+        .bind(users)
+        .fetch_all(pool)
+        .await?;
+        for (user, rebirth_count, account_xp) in places {
+            if entries.len() < LEADERBOARD_SIZE && listed.contains(user) {
+                entries.push(LeaderboardEntry {
+                    rank: snapshot.rank(*rebirth_count, *account_xp)?,
+                    discord_user_id: u64::try_from(*user)
+                        .map_err(|_| PlayerStatsError::SnowflakeOutOfRange)?,
+                    rebirth_count: *rebirth_count,
+                    account_level: account_level(*account_xp)?,
+                    account_xp: *account_xp,
+                });
+            }
+        }
+        if entries.len() == LEADERBOARD_SIZE {
+            break;
+        }
+    }
+    Ok(Leaderboard {
+        entries,
+        viewer_rank: snapshot.rank(rebirth_count, account_xp)?,
+        viewer_hidden,
+    })
+}
+
+/// The leaderboard as it is now.
 pub async fn load_account_leaderboard(
     pool: &PgPool,
     discord_user_id: u64,
     guild_id: Option<u64>,
 ) -> Result<Leaderboard, PlayerStatsError> {
-    let viewer = snowflake(discord_user_id)?;
-    let guild = guild_id.map(snowflake).transpose()?;
-    let own = sqlx::query(
-        "SELECT p.leaderboard_hidden, 1 + (SELECT COUNT(*) FROM player_progression o \
-             JOIN players op ON op.id = o.player_id \
-            WHERE op.status = 'ACTIVE' \
-              AND ($2::BIGINT IS NULL OR EXISTS (SELECT 1 FROM guild_players m \
-                    WHERE m.guild_id = $2 AND m.player_id = op.id)) \
-              AND (op.rebirth_count, o.account_xp) > (p.rebirth_count, g.account_xp)) AS rank \
-           FROM players p JOIN player_progression g ON g.player_id = p.id \
-          WHERE p.discord_user_id = $1 AND p.status <> 'DELETED'",
-    )
-    .bind(viewer)
-    .bind(guild)
-    .fetch_optional(pool)
-    .await?
-    .ok_or(PlayerStatsError::PlayerNotFound)?;
-    let rows = sqlx::query(
-        "SELECT rank, discord_user_id, rebirth_count, account_xp FROM ( \
-             SELECT p.discord_user_id, p.leaderboard_hidden, p.rebirth_count, g.account_xp, p.id, \
-                    RANK() OVER (ORDER BY p.rebirth_count DESC, g.account_xp DESC) AS rank \
-               FROM players p JOIN player_progression g ON g.player_id = p.id \
-              WHERE p.status = 'ACTIVE' \
-                AND ($2::BIGINT IS NULL OR EXISTS (SELECT 1 FROM guild_players m \
-                      WHERE m.guild_id = $2 AND m.player_id = p.id))) ranked \
-          WHERE NOT leaderboard_hidden ORDER BY rank, id LIMIT $1",
-    )
-    .bind(LEADERBOARD_SIZE)
-    .bind(guild)
-    .fetch_all(pool)
-    .await?;
-    let entries = rows
-        .iter()
-        .map(|row| {
-            let account_xp: i64 = row.try_get("account_xp")?;
-            Ok(LeaderboardEntry {
-                rank: row.try_get("rank")?,
-                discord_user_id: u64::try_from(row.try_get::<i64, _>("discord_user_id")?)
-                    .map_err(|_| PlayerStatsError::SnowflakeOutOfRange)?,
-                rebirth_count: row.try_get("rebirth_count")?,
-                account_level: account_level(account_xp)?,
-                account_xp,
-            })
-        })
-        .collect::<Result<Vec<_>, PlayerStatsError>>()?;
-    Ok(Leaderboard {
-        entries,
-        viewer_rank: own.try_get("rank")?,
-        viewer_hidden: own.try_get("leaderboard_hidden")?,
-    })
+    let snapshot = load_leaderboard_snapshot(pool, guild_id).await?;
+    leaderboard_for(pool, discord_user_id, &snapshot).await
 }

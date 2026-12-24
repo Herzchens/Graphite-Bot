@@ -55,6 +55,10 @@ pub struct ShopBuyReceiptV1 {
 
 #[derive(Debug, Error)]
 pub enum ShopBuyError {
+    #[error(
+        "your Item Bag is full and earlier items still wait for space; sell something, or get more slots with `/storage`"
+    )]
+    ItemBagFull,
     #[error("quantity must be within 1..={SHOP_BUY_MAX_QUANTITY}")]
     InvalidQuantity,
     #[error("the Shop does not sell this item")]
@@ -243,8 +247,11 @@ pub async fn commit_shop_buy_request_v1(
         },
     )
     .await?;
-    // Counted after the Wallet spend took the balance lock, so concurrent buys cannot both pass.
-    // A rejected purchase drops the transaction, undoing the spend.
+    // Both checks run after the Wallet spend took the balance lock, so concurrent buys cannot both
+    // pass. A rejected purchase drops the transaction, undoing the spend.
+    if crate::pending_claim::item_bag_overflows(&mut tx, player_id).await? {
+        return Err(ShopBuyError::ItemBagFull);
+    }
     if stock_policy != "WIDE_OR_PER_USER" {
         let bought: i64 = sqlx::query_scalar(
             "SELECT COALESCE(SUM((result->>'quantity')::BIGINT), 0)::BIGINT FROM operations \

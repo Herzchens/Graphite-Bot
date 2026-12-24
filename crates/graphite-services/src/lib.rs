@@ -114,6 +114,8 @@ mod fishing_rod_linear_level;
 mod fishing_rod_state;
 mod fishing_school_bait;
 mod fishing_species;
+#[cfg(test)]
+mod fishing_statistics;
 mod fishing_terminal;
 mod fishing_treasure_x;
 mod fishing_unbreaking_x;
@@ -879,8 +881,9 @@ pub use player_settings::{
     set_auto_pull_v1, set_locale_v1, set_timezone_v1, set_totem_policy_v1,
 };
 pub use player_stats::{
-    LEADERBOARD_SIZE, Leaderboard, LeaderboardEntry, PlayerStats, PlayerStatsError,
-    load_account_leaderboard, load_player_stats, set_leaderboard_hidden,
+    LEADERBOARD_SIZE, Leaderboard, LeaderboardEntry, LeaderboardSnapshot, PlayerStats,
+    PlayerStatsError, leaderboard_for, load_account_leaderboard, load_leaderboard_snapshot,
+    load_player_stats, set_leaderboard_hidden,
 };
 pub use quest_board::{
     QUEST_CLAIM_OPERATION_KIND, QUEST_OPERATION_POLICY_VERSION, QUEST_REROLL_OPERATION_KIND,

@@ -88,22 +88,13 @@ pub(crate) fn fish_candidate(
     if species_pool.is_empty() {
         return Err(ManualFishingUnmodifiedFishCandidateError::EmptySpeciesPool);
     }
-    let mut species_weights =
-        crate::manual_fishing_leveled_species_weights_v2(area, luck_of_the_sea_level, rare_bait)
-            .map_err(|_| ManualFishingUnmodifiedFishCandidateError::UnsupportedLuckOfTheSeaLevel)?;
-    if gold_rod {
-        // Gold Rod: rare-or-better rows x23/20.
-        for (weight, row) in species_weights.iter_mut().zip(species_pool) {
-            let rare = matches!(
-                crate::fishing_species_policy(row.species).rarity,
-                crate::FishingRarity::Rare
-                    | crate::FishingRarity::Epic
-                    | crate::FishingRarity::Legendary
-                    | crate::FishingRarity::Mythic
-            );
-            *weight *= if rare { 23 } else { 20 };
-        }
-    }
+    let species_weights = crate::manual_fishing_leveled_species_weights_v2(
+        area,
+        luck_of_the_sea_level,
+        rare_bait,
+        gold_rod,
+    )
+    .map_err(|_| ManualFishingUnmodifiedFishCandidateError::UnsupportedLuckOfTheSeaLevel)?;
     let species_index = rng.sample_weighted_v1(
         ManualFishingWeightedDrawV1::FishSpecies { fish_slot },
         &species_weights,

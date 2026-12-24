@@ -32,6 +32,8 @@ use crate::unique_transfer::{
 
 pub const MARKET_OPERATION_POLICY_VERSION: i32 = 1;
 pub const MARKET_LISTING_FEE_BP: u32 = 25;
+/// What the Market takes of every sale (Appendix A: 2.25%).
+const MARKET_SALE_FEE_BP: u32 = 225;
 pub const MARKET_LISTING_DURATION_HOURS: i32 = 168;
 pub const MARKET_MAX_PRICE_APPRAISAL_MULTIPLE: i64 = 10;
 pub const MARKET_MAX_ACTIVE_LISTINGS: i64 = 20;
@@ -42,6 +44,10 @@ const EXPEDITION_LOCK_SECONDS: i32 = 600;
 
 #[derive(Debug, Error)]
 pub enum MarketError {
+    #[error(
+        "your Item Bag is full and earlier items still wait for space; sell something, or get more slots with `/storage`"
+    )]
+    ItemBagFull,
     #[error("your account does not exist")]
     PlayerNotFound,
     #[error("your account (or the seller's) is not active")]
@@ -162,6 +168,12 @@ fn fee(unit_appraisal: i64, quantity: i64, basis_points: u32) -> Result<i64, Mar
         .and_then(|money| money.ceil_basis_points(basis_points).ok())
         .map(Money::get)
         .ok_or(MarketError::Overflow)
+}
+
+/// The fee on a sale, paid from what the buyer paid and rounded up. The seller of even one Money
+/// receives something.
+fn sale_fee(total: i64) -> Result<i64, MarketError> {
+    Ok(fee(total, 1, MARKET_SALE_FEE_BP)?.min(total.saturating_sub(1)))
 }
 
 fn request_hash(kind: &str, parts: &[&[u8]]) -> [u8; 32] {
@@ -479,6 +491,9 @@ pub async fn commit_market_buy_request_v1(
         .find(|(id, _, _)| *id == player_id)
         .map(|(_, _, wallet)| *wallet)
         .ok_or(MarketError::PlayerNotFound)?;
+    if crate::pending_claim::item_bag_overflows(&mut tx, player_id).await? {
+        return Err(MarketError::ItemBagFull);
+    }
     let listing = sqlx::query(
         "SELECT id, definition_key, definition_version, quantity_remaining, unit_price, item_instance_id \
            FROM market_listings WHERE number = $1 AND state = 'ACTIVE' AND expires_at > clock_timestamp() \
@@ -504,7 +519,9 @@ pub async fn commit_market_buy_request_v1(
             required: total,
         });
     }
-    for (id, delta) in [(player_id, -total), (seller_id, total)] {
+    let fee = sale_fee(total)?;
+    let proceeds = total - fee;
+    for (id, delta) in [(player_id, -total), (seller_id, proceeds)] {
         sqlx::query(
             "UPDATE player_balances SET wallet = wallet + $2, updated_at = now() WHERE player_id = $1",
         )
@@ -519,7 +536,7 @@ pub async fn commit_market_buy_request_v1(
     )
     .bind(ledger_id)
     .bind(operation_id)
-    .bind(json!({"listing": number, "quantity": quantity, "total": total}))
+    .bind(json!({"listing": number, "quantity": quantity, "total": total, "fee": fee}))
     .execute(&mut *tx)
     .await?;
     sqlx::query(
@@ -530,9 +547,19 @@ pub async fn commit_market_buy_request_v1(
     .bind(player_id)
     .bind(-total)
     .bind(seller_id)
-    .bind(total)
+    .bind(proceeds)
     .execute(&mut *tx)
     .await?;
+    if fee > 0 {
+        sqlx::query(
+            "INSERT INTO ledger_postings (transaction_id, sequence, account_kind, amount) \
+             VALUES ($1, 2, 'SYSTEM', $2)",
+        )
+        .bind(ledger_id)
+        .bind(fee)
+        .execute(&mut *tx)
+        .await?;
+    }
     sqlx::query(
         "UPDATE market_listings SET quantity_remaining = quantity_remaining - $2, \
            state = CASE WHEN quantity_remaining = $2 THEN 'SOLD' ELSE state END, \
@@ -908,6 +935,16 @@ mod tests {
         assert_eq!(market_cancel_fee_bp(72 * 3_600), 100);
         assert_eq!(fee(1, 1, MARKET_LISTING_FEE_BP).unwrap(), 1);
         assert_eq!(fee(400, 1_000, MARKET_LISTING_FEE_BP).unwrap(), 1_000);
+        for (total, taken) in [
+            (1, 0),
+            (2, 1),
+            (44, 1),
+            (45, 2),
+            (400, 9),
+            (1_000_000, 22_500),
+        ] {
+            assert_eq!(sale_fee(total).unwrap(), taken, "{total}");
+        }
         assert!(fee(i64::MAX, 2, 800).is_err());
     }
 }

@@ -82,8 +82,20 @@ async fn listing_partial_fills_pay_the_seller_and_cancel_returns_the_rest_for_a_
     assert_eq!(wallet(&store, buyer_id).await, 1_000_000 - bought.total);
     assert_eq!(
         wallet(&store, seller_id).await,
-        seller_before + bought.total
+        seller_before + after_sale_fee(bought.total)
     );
+    // Appendix A: the Market takes 2.25% of a sale, and that Money leaves the game.
+    let burned: i64 = sqlx::query_scalar(
+        "SELECT SUM(p.amount)::BIGINT FROM ledger_postings p \
+           JOIN ledger_transactions t ON t.id = p.transaction_id \
+          WHERE t.operation_id = $1 AND p.account_kind = 'SYSTEM'",
+    )
+    .bind(bought.operation_id)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(burned, bought.total - after_sale_fee(bought.total));
+    assert!(burned > 0);
     assert_eq!(held(&store, buyer_id, &item).await, 4);
     assert_eq!(
         commit_market_buy_request_v1(begin(&store).await, buyer, &buy_key, listed.number, 4)
@@ -92,14 +104,18 @@ async fn listing_partial_fills_pay_the_seller_and_cancel_returns_the_rest_for_a_
         bought
     );
     assert_eq!(held(&store, buyer_id, &item).await, 4);
-    // Both sides see the one sale, each from their own end; a replay adds nothing.
-    for (who, bought_it) in [(buyer, true), (seller, false)] {
+    // Both sides see the one sale, each with the Money that reached or left them; a replay adds
+    // nothing.
+    for (who, bought_it, total) in [
+        (buyer, true, bought.total),
+        (seller, false, after_sale_fee(bought.total)),
+    ] {
         let history = market_history_v1(store.pool(), who).await.unwrap();
         assert_eq!(history.len(), 1);
         let deal = &history[0];
         assert_eq!(
             (deal.number, deal.quantity, deal.total, deal.bought),
-            (listed.number, 4, bought.total, bought_it)
+            (listed.number, 4, total, bought_it)
         );
         assert_eq!(deal.content_key, item);
     }
@@ -241,6 +257,11 @@ async fn simultaneous_cross_purchases_both_commit() {
         a.unwrap();
         b.unwrap();
     }
+}
+
+/// What the seller keeps: 2.25% goes, rounded up.
+fn after_sale_fee(total: i64) -> i64 {
+    total - (total * 225 + 9_999) / 10_000
 }
 
 async fn age_listing(store: &PgStore, number: i64, hours: i32) {
@@ -439,7 +460,7 @@ async fn equipment_is_sold_whole_with_everything_on_it() {
     assert_eq!(wallet(&store, loser).await, 10_000_000);
     assert_eq!(
         wallet(&store, seller_id).await,
-        10_000_000 - listed.fee + 50_000
+        10_000_000 - listed.fee + 50_000 - 1_125
     );
 }
 

@@ -234,12 +234,13 @@ async fn metrics(
         "WITH ops AS (SELECT kind, COUNT(*) AS n FROM operations \
               WHERE player_id = $1 AND state = 'COMMITTED' AND kind IN ('UPGRADE', 'ENCHANT_APPLY', \
                     'ENCHANT_COMBINE', 'MASTER_ENCHANT', 'CLAN_WEEKLY_REWARD', 'AUTOMATION_COLLECT', \
-                    'AUTOMATION_FISHER_COLLECT', 'LOTTERY_PRIZE') GROUP BY kind) \
+                    'AUTOMATION_FISHER_COLLECT', 'LOTTERY_PRIZE') GROUP BY kind), \
+              life AS MATERIALIZED (SELECT * FROM graphite_lifetime_counters($1)) \
          SELECT v.key, v.value::BIGINT FROM (VALUES \
-           ('expeditioner', graphite_quest_progress($1, 'MINE_EXPEDITIONS', '-infinity', 'infinity')), \
-           ('excavator', graphite_quest_progress($1, 'MINE_BLOCKS', '-infinity', 'infinity')), \
-           ('monster_hunter', graphite_quest_progress($1, 'KILL_MONSTERS', '-infinity', 'infinity')), \
-           ('angler', graphite_quest_progress($1, 'FISH_CASTS', '-infinity', 'infinity')), \
+           ('expeditioner', (SELECT expeditions FROM life)), \
+           ('excavator', (SELECT blocks FROM life)), \
+           ('monster_hunter', (SELECT kills FROM life)), \
+           ('angler', (SELECT casts FROM life)), \
            ('quest_keeper', (SELECT COUNT(*) FROM player_quests WHERE player_id = $1 AND state = 'CLAIMED')), \
            ('fishmonger', (SELECT COALESCE(SUM((result->>'fish_sold')::BIGINT), 0)::BIGINT FROM operations \
                             WHERE player_id = $1 AND kind = 'CATCH_SALE' AND state = 'COMMITTED')), \
@@ -261,8 +262,7 @@ async fn metrics(
            ('reborn', (SELECT rebirth_count FROM players WHERE id = $1)), \
            ('account_xp', (SELECT account_xp FROM player_progression WHERE player_id = $1)), \
            ('lucky_number', (SELECT COALESCE(SUM(n), 0)::BIGINT FROM ops WHERE kind = 'LOTTERY_PRIZE')), \
-           ('hard_lesson', (SELECT COUNT(*) FROM operations WHERE player_id = $1 AND kind = 'MANUAL_MINING' \
-                             AND state = 'COMMITTED' AND result->>'outcome' = 'TrueDeath')), \
+           ('hard_lesson', (SELECT deaths FROM life)), \
            ('beyond_the_portal', (SELECT COUNT(*) FROM players WHERE id = $1 AND nether_unlocked_at IS NOT NULL)) \
          ) v(key, value)",
     )
@@ -395,6 +395,10 @@ async fn grant(
 async fn check(pool: &PgPool, player_id: Uuid, discord: u64) -> Result<(), AchievementError> {
     let started: f64 = sqlx::query_scalar("SELECT EXTRACT(EPOCH FROM clock_timestamp())::float8")
         .fetch_one(pool)
+        .await?;
+    sqlx::query("SELECT graphite_store_lifetime_counters($1)")
+        .bind(player_id)
+        .execute(pool)
         .await?;
     evaluate(pool, player_id, discord).await?;
     sqlx::query(

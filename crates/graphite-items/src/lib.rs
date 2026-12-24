@@ -32,7 +32,8 @@ const ITEM_BAG_BASE_SLOTS: i64 = 36;
 const ITEM_BAG_SLOTS_PER_LEVEL: i64 = 6;
 const CATCH_BAG_BASE_GRAMS: i64 = 1_000_000;
 const CATCH_BAG_GRAMS_PER_LEVEL: i64 = 250_000;
-const READ_LIST_LIMIT: i64 = 25;
+/// How many entries of each kind one page of a storage view shows.
+pub const STORAGE_PAGE_SIZE: u32 = 10;
 
 #[derive(Clone)]
 pub struct ItemService {
@@ -105,10 +106,21 @@ pub struct ItemBagSnapshot {
     pub capacity_slots: u64,
     pub used_slots: u64,
     pub pending_deliveries: u64,
+    /// The page shown, from 1, and how many there are.
+    pub page: u32,
+    pub pages: u32,
     pub stacks: Vec<StackView>,
     pub unique_items: Vec<ItemView>,
     /// Enchant key and level of every finished Enchant Book in `unique_items`.
     pub books: std::collections::HashMap<Uuid, (String, i16)>,
+}
+
+/// One page of the Tool Locker, newest first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LockerPage {
+    pub items: Vec<ItemView>,
+    pub page: u32,
+    pub pages: u32,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -128,6 +140,9 @@ pub struct CatchBagSnapshot {
     pub capacity_grams: i64,
     pub used_grams: i64,
     pub pending_deliveries: u64,
+    /// The page shown, from 1, and how many there are.
+    pub page: u32,
+    pub pages: u32,
     pub catches: Vec<CatchView>,
     /// Junk and treasure.
     pub lots: Vec<CatchLotView>,
@@ -230,6 +245,31 @@ impl From<sqlx::Error> for ItemError {
     }
 }
 
+struct Page {
+    number: u32,
+    count: u32,
+}
+
+impl Page {
+    fn of(wanted: u32, entries: u64) -> Self {
+        let count = u32::try_from(entries.div_ceil(u64::from(STORAGE_PAGE_SIZE)))
+            .unwrap_or(u32::MAX)
+            .max(1);
+        Self {
+            number: wanted.clamp(1, count),
+            count,
+        }
+    }
+
+    fn offset(&self) -> i64 {
+        i64::from(self.number - 1) * i64::from(STORAGE_PAGE_SIZE)
+    }
+
+    fn skipped(&self) -> usize {
+        (self.number as usize - 1) * STORAGE_PAGE_SIZE as usize
+    }
+}
+
 struct LockedPlayer {
     player_id: Uuid,
     status: String,
@@ -262,7 +302,12 @@ impl ItemService {
         Self { store }
     }
 
-    pub async fn item_bag(&self, discord_user_id: u64) -> Result<ItemBagSnapshot, ItemError> {
+    /// A page past the end shows the last one. Items are listed newest first.
+    pub async fn item_bag(
+        &self,
+        discord_user_id: u64,
+        page: u32,
+    ) -> Result<ItemBagSnapshot, ItemError> {
         let discord_user_id = snowflake_to_i64(discord_user_id)?;
         let row = sqlx::query(
             r#"
@@ -310,17 +355,33 @@ impl ItemService {
             used_slots = used_slots
                 .checked_add(occupied_slots)
                 .ok_or(ItemError::ArithmeticOverflow)?;
-            if stacks.len() < usize::try_from(READ_LIST_LIMIT).unwrap_or(25) {
-                stacks.push(StackView {
-                    definition_key: row.try_get("definition_key")?,
-                    definition_version: row.try_get("definition_version")?,
-                    rarity: row.try_get("rarity")?,
-                    quantity,
-                    stack_limit,
-                    occupied_slots,
-                });
-            }
+            stacks.push(StackView {
+                definition_key: row.try_get("definition_key")?,
+                definition_version: row.try_get("definition_version")?,
+                rarity: row.try_get("rarity")?,
+                quantity,
+                stack_limit,
+                occupied_slots,
+            });
         }
+        let unique_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM item_instances \
+              WHERE owner_player_id = $1 AND location = 'ITEM_BAG'",
+        )
+        .bind(player_id)
+        .fetch_one(self.store.pool())
+        .await?;
+        let unique_count =
+            u64::try_from(unique_count).map_err(|_| ItemError::ArithmeticOverflow)?;
+        used_slots = used_slots
+            .checked_add(unique_count)
+            .ok_or(ItemError::ArithmeticOverflow)?;
+        let view = Page::of(page, unique_count.max(stacks.len() as u64));
+        let stacks = stacks
+            .into_iter()
+            .skip(view.skipped())
+            .take(STORAGE_PAGE_SIZE as usize)
+            .collect();
 
         let unique_rows = sqlx::query(
             r#"
@@ -350,28 +411,19 @@ impl ItemService {
                AND d.version = i.definition_version
              WHERE i.owner_player_id = $1
                AND i.location = 'ITEM_BAG'
-             ORDER BY i.created_at, i.id
+             ORDER BY i.created_at DESC, i.id DESC
+             LIMIT $2 OFFSET $3
             "#,
         )
         .bind(player_id)
+        .bind(i64::from(STORAGE_PAGE_SIZE))
+        .bind(view.offset())
         .fetch_all(self.store.pool())
         .await?;
-        used_slots = used_slots
-            .checked_add(
-                u64::try_from(unique_rows.len()).map_err(|_| ItemError::ArithmeticOverflow)?,
-            )
-            .ok_or(ItemError::ArithmeticOverflow)?;
-        let mut unique_items = Vec::with_capacity(
-            unique_rows
-                .len()
-                .min(usize::try_from(READ_LIST_LIMIT).unwrap_or(25)),
-        );
-        for row in unique_rows {
-            if unique_items.len() >= usize::try_from(READ_LIST_LIMIT).unwrap_or(25) {
-                break;
-            }
-            unique_items.push(row_to_item_view(row)?);
-        }
+        let unique_items = unique_rows
+            .into_iter()
+            .map(row_to_item_view)
+            .collect::<Result<Vec<_>, _>>()?;
         let shown: Vec<Uuid> = unique_items
             .iter()
             .map(|item| item.item_instance_id)
@@ -402,13 +454,20 @@ impl ItemService {
             used_slots,
             pending_deliveries: u64::try_from(pending)
                 .map_err(|_| ItemError::ArithmeticOverflow)?,
+            page: view.number,
+            pages: view.count,
             stacks,
             unique_items,
             books,
         })
     }
 
-    pub async fn catch_bag(&self, discord_user_id: u64) -> Result<CatchBagSnapshot, ItemError> {
+    /// A page past the end shows the last one. Catches are listed newest first.
+    pub async fn catch_bag(
+        &self,
+        discord_user_id: u64,
+        page: u32,
+    ) -> Result<CatchBagSnapshot, ItemError> {
         let discord_user_id = snowflake_to_i64(discord_user_id)?;
         let row = sqlx::query(
             r#"
@@ -427,7 +486,28 @@ impl ItemService {
         let level: i64 = row.try_get("catch_bag_level")?;
         let capacity_grams = catch_bag_capacity_grams(level)?;
 
-        let rows = sqlx::query(
+        let (fish, fish_grams): (i64, i64) = sqlx::query_as(
+            "SELECT COUNT(*), COALESCE(SUM(catch_weight_grams), 0)::BIGINT FROM item_instances \
+              WHERE owner_player_id = $1 AND location = 'CATCH_BAG'",
+        )
+        .bind(player_id)
+        .fetch_one(self.store.pool())
+        .await?;
+        let (lot_count, lot_grams): (i64, i64) = sqlx::query_as(
+            "SELECT COUNT(*), COALESCE(SUM(weight_grams), 0)::BIGINT FROM catch_lots \
+              WHERE player_id = $1 AND location = 'CATCH_BAG'",
+        )
+        .bind(player_id)
+        .fetch_one(self.store.pool())
+        .await?;
+        let used_grams = fish_grams
+            .checked_add(lot_grams)
+            .ok_or(ItemError::ArithmeticOverflow)?;
+        let entries =
+            u64::try_from(fish.max(lot_count)).map_err(|_| ItemError::ArithmeticOverflow)?;
+        let view = Page::of(page, entries);
+
+        let catches = sqlx::query(
             r#"
             SELECT i.id,
                    i.definition_key,
@@ -441,38 +521,38 @@ impl ItemService {
                AND d.version = i.definition_version
              WHERE i.owner_player_id = $1
                AND i.location = 'CATCH_BAG'
-             ORDER BY i.created_at, i.id
+             ORDER BY i.created_at DESC, i.id DESC
+             LIMIT $2 OFFSET $3
             "#,
         )
         .bind(player_id)
+        .bind(i64::from(STORAGE_PAGE_SIZE))
+        .bind(view.offset())
         .fetch_all(self.store.pool())
-        .await?;
-
-        let mut used = 0_i128;
-        let mut catches = Vec::new();
-        for row in rows {
-            let weight: Option<i64> = row.try_get("catch_weight_grams")?;
-            let weight = weight.ok_or(ItemError::EquipmentIntegrityMismatch)?;
-            used = used
-                .checked_add(i128::from(weight))
-                .ok_or(ItemError::ArithmeticOverflow)?;
-            if catches.len() < usize::try_from(READ_LIST_LIMIT).unwrap_or(25) {
-                catches.push(CatchView {
-                    item_instance_id: row.try_get("id")?,
-                    definition_key: row.try_get("definition_key")?,
-                    definition_version: row.try_get("definition_version")?,
-                    rarity: row.try_get("rarity")?,
-                    weight_grams: weight,
-                    canonical_weight_scaled_grams: row.try_get("catch_weight_scaled_grams")?,
-                });
-            }
-        }
+        .await?
+        .into_iter()
+        .map(|row| {
+            Ok(CatchView {
+                item_instance_id: row.try_get("id")?,
+                definition_key: row.try_get("definition_key")?,
+                definition_version: row.try_get("definition_version")?,
+                rarity: row.try_get("rarity")?,
+                weight_grams: row
+                    .try_get::<Option<i64>, _>("catch_weight_grams")?
+                    .ok_or(ItemError::EquipmentIntegrityMismatch)?,
+                canonical_weight_scaled_grams: row.try_get("catch_weight_scaled_grams")?,
+            })
+        })
+        .collect::<Result<Vec<_>, ItemError>>()?;
 
         let lots: Vec<CatchLotView> = sqlx::query_as::<_, (Uuid, String, i64, i64)>(
             "SELECT id, definition_key, quantity, weight_grams FROM catch_lots \
-              WHERE player_id = $1 AND location = 'CATCH_BAG' ORDER BY created_at, id",
+              WHERE player_id = $1 AND location = 'CATCH_BAG' \
+              ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3",
         )
         .bind(player_id)
+        .bind(i64::from(STORAGE_PAGE_SIZE))
+        .bind(view.offset())
         .fetch_all(self.store.pool())
         .await?
         .into_iter()
@@ -485,11 +565,6 @@ impl ItemService {
             },
         )
         .collect();
-        for lot in &lots {
-            used = used
-                .checked_add(i128::from(lot.weight_grams))
-                .ok_or(ItemError::ArithmeticOverflow)?;
-        }
 
         let pending: i64 = sqlx::query(
             "SELECT COUNT(*) AS count FROM pending_asset_deliveries WHERE player_id = $1 AND state = 'PENDING' AND desired_location = 'CATCH_BAG'",
@@ -503,16 +578,30 @@ impl ItemService {
             player_id,
             level,
             capacity_grams,
-            used_grams: i64::try_from(used).map_err(|_| ItemError::ArithmeticOverflow)?,
+            used_grams,
             pending_deliveries: u64::try_from(pending)
                 .map_err(|_| ItemError::ArithmeticOverflow)?,
+            page: view.number,
+            pages: view.count,
             catches,
             lots,
         })
     }
 
-    pub async fn locker(&self, discord_user_id: u64) -> Result<Vec<ItemView>, ItemError> {
+    /// A page past the end shows the last one.
+    pub async fn locker(&self, discord_user_id: u64, page: u32) -> Result<LockerPage, ItemError> {
         let player_id = self.player_id(discord_user_id).await?;
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM item_instances \
+              WHERE owner_player_id = $1 AND location = 'TOOL_LOCKER'",
+        )
+        .bind(player_id)
+        .fetch_one(self.store.pool())
+        .await?;
+        let view = Page::of(
+            page,
+            u64::try_from(count).map_err(|_| ItemError::ArithmeticOverflow)?,
+        );
         let rows = sqlx::query(
             r#"
             SELECT i.id,
@@ -541,15 +630,23 @@ impl ItemService {
                AND d.version = i.definition_version
              WHERE i.owner_player_id = $1
                AND i.location = 'TOOL_LOCKER'
-             ORDER BY i.created_at, i.id
-             LIMIT $2
+             ORDER BY i.created_at DESC, i.id DESC
+             LIMIT $2 OFFSET $3
             "#,
         )
         .bind(player_id)
-        .bind(READ_LIST_LIMIT)
+        .bind(i64::from(STORAGE_PAGE_SIZE))
+        .bind(view.offset())
         .fetch_all(self.store.pool())
         .await?;
-        rows.into_iter().map(row_to_item_view).collect()
+        Ok(LockerPage {
+            items: rows
+                .into_iter()
+                .map(row_to_item_view)
+                .collect::<Result<_, _>>()?,
+            page: view.number,
+            pages: view.count,
+        })
     }
 
     pub async fn equipment(&self, discord_user_id: u64) -> Result<Vec<EquipmentEntry>, ItemError> {
@@ -1354,92 +1451,46 @@ fn equipment_slot(definition: &DefinitionVersion) -> Result<String, ItemError> {
     Ok(slot.to_owned())
 }
 
+/// The weight in the Catch Bag. The caller holds the player or storage row, so nothing is added meanwhile;
+/// the fish themselves are not locked, because a full bag has thousands of them.
 pub async fn catch_bag_used_grams(
     tx: &mut Transaction<'_, Postgres>,
     player_id: Uuid,
 ) -> Result<i64, ItemError> {
-    let rows = sqlx::query(
-        r#"
-        SELECT catch_weight_grams
-          FROM item_instances
-         WHERE owner_player_id = $1
-           AND location = 'CATCH_BAG'
-         ORDER BY created_at, id
-         FOR UPDATE
-        "#,
-    )
-    .bind(player_id)
-    .fetch_all(&mut **tx)
-    .await?;
-
-    let mut used = 0_i128;
-    for row in rows {
-        let weight: Option<i64> = row.try_get("catch_weight_grams")?;
-        let weight = weight.ok_or(ItemError::EquipmentIntegrityMismatch)?;
-        used = used
-            .checked_add(i128::from(weight))
-            .ok_or(ItemError::ArithmeticOverflow)?;
-    }
-
-    let lots: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(weight_grams), 0)::BIGINT FROM catch_lots \
-          WHERE player_id = $1 AND location = 'CATCH_BAG'",
+    let (used, unweighed): (i64, i64) = sqlx::query_as(
+        "SELECT (COALESCE(SUM(catch_weight_grams), 0) \
+                    + (SELECT COALESCE(SUM(weight_grams), 0) FROM catch_lots \
+                        WHERE player_id = $1 AND location = 'CATCH_BAG'))::BIGINT, \
+                COUNT(*) FILTER (WHERE catch_weight_grams IS NULL) \
+           FROM item_instances WHERE owner_player_id = $1 AND location = 'CATCH_BAG'",
     )
     .bind(player_id)
     .fetch_one(&mut **tx)
     .await?;
-    used = used
-        .checked_add(i128::from(lots))
-        .ok_or(ItemError::ArithmeticOverflow)?;
-
-    i64::try_from(used).map_err(|_| ItemError::ArithmeticOverflow)
+    if unweighed > 0 {
+        return Err(ItemError::EquipmentIntegrityMismatch);
+    }
+    Ok(used)
 }
 
+/// The Item Bag slots in use. As for the Catch Bag, the caller holds the player row.
 async fn item_bag_used_slots(
     tx: &mut Transaction<'_, Postgres>,
     player_id: Uuid,
 ) -> Result<u64, ItemError> {
-    let rows = sqlx::query(
-        r#"
-        SELECT s.quantity, d.stack_limit
-          FROM item_stacks s
-          JOIN item_definition_versions d
-            ON d.key = s.definition_key
-           AND d.version = s.definition_version
-         WHERE s.player_id = $1
-           AND s.location = 'ITEM_BAG'
-         FOR UPDATE OF s
-        "#,
+    let used: i64 = sqlx::query_scalar(
+        "SELECT (COALESCE(SUM(CEIL(s.quantity::NUMERIC / d.stack_limit)), 0) \
+                    + (SELECT COUNT(*) FROM item_instances \
+                        WHERE owner_player_id = $1 AND location = 'ITEM_BAG'))::BIGINT \
+           FROM item_stacks s \
+           JOIN item_definition_versions d \
+             ON d.key = s.definition_key AND d.version = s.definition_version \
+          WHERE s.player_id = $1 AND s.location = 'ITEM_BAG'",
     )
     .bind(player_id)
-    .fetch_all(&mut **tx)
+    .fetch_one(&mut **tx)
     .await?;
-    let mut used = 0_u64;
-    for row in rows {
-        let quantity: i64 = row.try_get("quantity")?;
-        let stack_limit: i64 = row.try_get("stack_limit")?;
-        used = used
-            .checked_add(slots_for_quantity(quantity, stack_limit)?)
-            .ok_or(ItemError::ArithmeticOverflow)?;
-    }
-
-    let unique_rows = sqlx::query(
-        r#"
-        SELECT id
-          FROM item_instances
-         WHERE owner_player_id = $1
-           AND location = 'ITEM_BAG'
-         ORDER BY id
-         FOR UPDATE
-        "#,
-    )
-    .bind(player_id)
-    .fetch_all(&mut **tx)
-    .await?;
-    used = used
-        .checked_add(u64::try_from(unique_rows.len()).map_err(|_| ItemError::ArithmeticOverflow)?)
-        .ok_or(ItemError::ArithmeticOverflow)?;
-    Ok(used)
+    u64::try_from(used).map_err(|_| ItemError::ArithmeticOverflow)
 }
 
 pub fn item_bag_capacity_slots(level: i64) -> Result<u64, ItemError> {

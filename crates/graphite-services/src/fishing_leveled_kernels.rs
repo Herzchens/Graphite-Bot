@@ -18,6 +18,14 @@ use crate::{
     fishing_rod_linear_level_policy, fishing_species_policy, manual_mine_fish_cooldown_policy,
 };
 
+/// Relative weight changes on one axis add up (owner decision of 6 December 2026); they never
+/// multiply each other. `the_bonuses_of_one_axis_add_up` ties these to their source policies.
+const TREASURE_BAIT_TREASURE_PERMILLE: u64 = 150;
+const TREASURE_BAIT_JUNK_PERMILLE: u64 = 100;
+const RARE_BAIT_PERMILLE: u64 = 120;
+/// Treasure branch and Rare-or-better species alike.
+const GOLD_ROD_PERMILLE: u64 = 10 * crate::GOLD_ROD_TREASURE_RELATIVE_WEIGHT_PERCENT as u64;
+
 const BRANCHES: [FishingCatchBranch; 3] = [
     FishingCatchBranch::Fish,
     FishingCatchBranch::Junk,
@@ -118,6 +126,24 @@ pub fn manual_fishing_leveled_branch_weights_v2(
     treasure_level: Option<u8>,
     luck_of_sea_level: Option<u8>,
     treasure_bait: bool,
+    gold_rod: bool,
+) -> Result<[u64; 3], ManualFishingLeveledKernelError> {
+    let factors =
+        branch_factors_permille(treasure_level, luck_of_sea_level, treasure_bait, gold_rod)?;
+    let mut weights: [u64; 3] = std::array::from_fn(|index| {
+        u64::from(fishing_base_catch_branch_policy(BRANCHES[index]).relative_weight)
+            * factors[index]
+    });
+    reduce_by_gcd(&mut weights);
+    Ok(weights)
+}
+
+/// Fish, Junk and Treasure weight factors in thousandths of the base weight.
+pub(crate) fn branch_factors_permille(
+    treasure_level: Option<u8>,
+    luck_of_sea_level: Option<u8>,
+    treasure_bait: bool,
+    gold_rod: bool,
 ) -> Result<[u64; 3], ManualFishingLeveledKernelError> {
     let treasure_permille = match treasure_level {
         Some(level) => {
@@ -144,27 +170,17 @@ pub fn manual_fishing_leveled_branch_weights_v2(
         }
         None => 0,
     };
-    let mut weights = [0_u64; 3];
-    for (index, branch) in BRANCHES.into_iter().enumerate() {
-        let base = u64::from(fishing_base_catch_branch_policy(branch).relative_weight);
-        let factor_permille = match branch {
-            FishingCatchBranch::Fish => 1_000,
-            FishingCatchBranch::Junk => 1_000_u64
-                .checked_sub(u64::from(junk_decrease_permille))
-                .ok_or(ManualFishingLeveledKernelError::ArithmeticOverflow)?,
-            FishingCatchBranch::Treasure => 1_000 + u64::from(treasure_permille),
-        };
-        weights[index] = base * factor_permille;
-    }
-    if treasure_bait {
-        // Treasure Bait multiplies Fish x1, Junk x9/10, Treasure x23/20 on its own axis; scaling
-        // every row by the common denominator 20 keeps the weights integral (PROPOSED: no shared cap).
-        weights[0] *= 20;
-        weights[1] *= 18;
-        weights[2] *= 23;
-    }
-    reduce_by_gcd(&mut weights);
-    Ok(weights)
+    let bait = u64::from(treasure_bait);
+    Ok([
+        1_000,
+        1_000_u64
+            .checked_sub(u64::from(junk_decrease_permille) + bait * TREASURE_BAIT_JUNK_PERMILLE)
+            .ok_or(ManualFishingLeveledKernelError::ArithmeticOverflow)?,
+        1_000
+            + u64::from(treasure_permille)
+            + bait * TREASURE_BAIT_TREASURE_PERMILLE
+            + u64::from(gold_rod) * GOLD_ROD_PERMILLE,
+    ])
 }
 
 /// Selects the CatchBranch on the pinned domain from the leveled weights.
@@ -175,15 +191,12 @@ pub fn resolve_manual_fishing_leveled_branch_v2(
     treasure_bait: bool,
     gold_rod: bool,
 ) -> Result<FishingCatchBranch, ManualFishingLeveledKernelError> {
-    let mut weights =
-        manual_fishing_leveled_branch_weights_v2(treasure_level, luck_of_sea_level, treasure_bait)?;
-    if gold_rod {
-        // Treasure x23/20 (+15%).
-        weights[0] *= 20;
-        weights[1] *= 20;
-        weights[2] *= 23;
-        reduce_by_gcd(&mut weights);
-    }
+    let weights = manual_fishing_leveled_branch_weights_v2(
+        treasure_level,
+        luck_of_sea_level,
+        treasure_bait,
+        gold_rod,
+    )?;
     let selected = rng.sample_weighted_v1(ManualFishingWeightedDrawV1::CatchBranch, &weights)?;
     Ok(BRANCHES[selected])
 }
@@ -193,6 +206,7 @@ pub fn manual_fishing_leveled_species_weights_v2(
     area: FishingArea,
     luck_of_sea_level: Option<u8>,
     rare_bait: bool,
+    gold_rod: bool,
 ) -> Result<Vec<u64>, ManualFishingLeveledKernelError> {
     let rare_permille = match luck_of_sea_level {
         Some(level) => {
@@ -207,6 +221,9 @@ pub fn manual_fishing_leveled_species_weights_v2(
         }
         None => 0,
     };
+    let bonus_permille = u64::from(rare_permille)
+        + u64::from(rare_bait) * RARE_BAIT_PERMILLE
+        + u64::from(gold_rod) * GOLD_ROD_PERMILLE;
     let mut weights = fishing_area_species_pool(area)
         .iter()
         .map(|row| {
@@ -217,19 +234,17 @@ pub fn manual_fishing_leveled_species_weights_v2(
                     | FishingRarity::Legendary
                     | FishingRarity::Mythic
             );
-            let factor = 1_000 + if boosted { u64::from(rare_permille) } else { 0 };
-            // Rare Bait multiplies the same rare-or-better rows by 28/25 (scaled by 25 per row).
-            let bait = match (rare_bait, boosted) {
-                (true, true) => 28,
-                (true, false) => 25,
-                (false, _) => 1,
+            let factor = if boosted {
+                1_000 + bonus_permille
+            } else {
+                1_000
             };
-            u64::from(row.pool_weight) * factor * bait
+            u64::from(row.pool_weight) * factor
         })
         .collect::<Vec<_>>();
     // Without Luck of the Sea keep the canonical pool weights verbatim so the pinned FishSpecies
     // draw maps exactly like the legacy path; only a boosted pool is gcd-reduced.
-    if rare_permille != 0 || rare_bait {
+    if bonus_permille != 0 {
         reduce_by_gcd(&mut weights);
     } else {
         weights = fishing_area_species_pool(area)
@@ -255,7 +270,7 @@ mod tests {
     #[test]
     fn no_modifier_weights_equal_the_baseline_branch_weights() {
         assert_eq!(
-            manual_fishing_leveled_branch_weights_v2(None, None, false).unwrap(),
+            manual_fishing_leveled_branch_weights_v2(None, None, false, false).unwrap(),
             [176, 17, 7]
         );
         for rng in contexts() {
@@ -269,7 +284,7 @@ mod tests {
     #[test]
     fn treasure_level_x_equals_the_frozen_exact_x_branch_selection() {
         assert_eq!(
-            manual_fishing_leveled_branch_weights_v2(Some(10), None, false).unwrap(),
+            manual_fishing_leveled_branch_weights_v2(Some(10), None, false, false).unwrap(),
             [880, 85, 63]
         );
         for rng in contexts() {
@@ -284,10 +299,11 @@ mod tests {
     #[test]
     fn luck_of_sea_x_junk_weight_is_exactly_seven_tenths() {
         assert_eq!(
-            manual_fishing_leveled_branch_weights_v2(None, Some(10), false).unwrap(),
+            manual_fishing_leveled_branch_weights_v2(None, Some(10), false, false).unwrap(),
             [1_760, 119, 70]
         );
-        let combined = manual_fishing_leveled_branch_weights_v2(Some(10), Some(10), false).unwrap();
+        let combined =
+            manual_fishing_leveled_branch_weights_v2(Some(10), Some(10), false, false).unwrap();
         assert!(
             combined[1] * 176 < combined[0] * 17,
             "Junk shrinks relative to Fish"
@@ -302,14 +318,16 @@ mod tests {
     fn species_weights_with_no_luck_equal_the_canonical_pool_and_boost_only_rare_rows() {
         for area in [FishingArea::River, FishingArea::DeepSea, FishingArea::Abyss] {
             let pool = fishing_area_species_pool(area);
-            let plain = manual_fishing_leveled_species_weights_v2(area, None, false).unwrap();
+            let plain =
+                manual_fishing_leveled_species_weights_v2(area, None, false, false).unwrap();
             assert_eq!(
                 plain,
                 pool.iter()
                     .map(|row| u64::from(row.pool_weight))
                     .collect::<Vec<_>>()
             );
-            let boosted = manual_fishing_leveled_species_weights_v2(area, Some(10), false).unwrap();
+            let boosted =
+                manual_fishing_leveled_species_weights_v2(area, Some(10), false, false).unwrap();
             let rare_index = |index: usize| {
                 matches!(
                     fishing_species_policy(pool[index].species).rarity,
@@ -386,19 +404,46 @@ mod tests {
     fn treasure_bait_scales_branch_weights_by_its_exact_frozen_ratios() {
         // 176 x 20 : 17 x 18 : 7 x 23, already coprime.
         assert_eq!(
-            manual_fishing_leveled_branch_weights_v2(None, None, true).unwrap(),
+            manual_fishing_leveled_branch_weights_v2(None, None, true, false).unwrap(),
             [3520, 306, 161]
         );
-        // Composes multiplicatively with Treasure X (+80% Treasure) without a shared cap.
-        let combined = manual_fishing_leveled_branch_weights_v2(Some(10), None, true).unwrap();
-        assert_eq!(combined[2] * 176 * 20 * 1000, combined[0] * 7 * 1800 * 23);
+        let combined =
+            manual_fishing_leveled_branch_weights_v2(Some(10), None, true, false).unwrap();
+        assert_eq!(combined[2] * 176 * 1000, combined[0] * 7 * 1950);
+    }
+
+    #[test]
+    fn the_bonuses_of_one_axis_add_up() {
+        assert_eq!(
+            crate::GOLD_ROD_TREASURE_RELATIVE_WEIGHT_PERCENT,
+            crate::GOLD_ROD_RARE_OR_BETTER_RELATIVE_WEIGHT_PERCENT
+        );
+        // Treasure X +80%, Treasure Bait +15%, Gold Rod +15%; Luck of the Sea X and the bait take
+        // 30% and 10% off Junk.
+        let [fish, junk, treasure] =
+            manual_fishing_leveled_branch_weights_v2(Some(10), Some(10), true, true).unwrap();
+        assert_eq!(treasure * 176 * 100, fish * 7 * 210);
+        assert_eq!(junk * 176 * 100, fish * 17 * 60);
+        // Luck of the Sea X +60%, Rare Bait +12%, Gold Rod +15% on Rare or better.
+        let area = FishingArea::River;
+        let plain = manual_fishing_leveled_species_weights_v2(area, None, false, false).unwrap();
+        let all = manual_fishing_leveled_species_weights_v2(area, Some(10), true, true).unwrap();
+        let rarity = |index: usize| {
+            fishing_species_policy(fishing_area_species_pool(area)[index].species).rarity
+        };
+        assert_eq!(rarity(0), FishingRarity::Common);
+        let pike = 3;
+        assert_eq!(rarity(pike), FishingRarity::Rare);
+        assert_eq!(all[pike] * plain[0] * 100, plain[pike] * all[0] * 187);
     }
 
     #[test]
     fn rare_bait_boosts_only_rare_or_better_species_rows() {
         for area in [FishingArea::River, FishingArea::DeepSea] {
-            let plain = manual_fishing_leveled_species_weights_v2(area, None, false).unwrap();
-            let baited = manual_fishing_leveled_species_weights_v2(area, None, true).unwrap();
+            let plain =
+                manual_fishing_leveled_species_weights_v2(area, None, false, false).unwrap();
+            let baited =
+                manual_fishing_leveled_species_weights_v2(area, None, true, false).unwrap();
             for (index, row) in fishing_area_species_pool(area).iter().enumerate() {
                 let boosted = matches!(
                     fishing_species_policy(row.species).rarity,

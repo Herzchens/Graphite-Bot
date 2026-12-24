@@ -200,6 +200,56 @@ async fn a_reroll_uses_up_carving_and_charges_bound_gear_only_for_what_it_gains(
 }
 
 #[tokio::test]
+async fn a_soulbound_item_never_pays_twice_for_the_same_appraisal() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (user, player) = register(&store).await;
+    rich(&store, player).await;
+    let upgrade = async |item_id, confirmed: Option<(u64, i64)>| {
+        let (confirmed_target_level, confirmed_money_cost) = confirmed.unwrap_or_default();
+        let action = UpgradeAttemptAction {
+            item_id,
+            confirmed_target_level,
+            confirmed_money_cost,
+            orb: None,
+        };
+        let tx = store.pool().begin().await.unwrap();
+        commit_upgrade_attempt_request_v1(tx, user, &key(), action).await
+    };
+    let [free, bound] = [
+        item(&store, player, "equipment.sword.netherite", "TOOL_LOCKER").await,
+        item(&store, player, "equipment.sword.netherite", "TOOL_LOCKER").await,
+    ];
+    sqlx::query("INSERT INTO item_instance_soulbind_state (item_instance_id, is_soulbound) VALUES ($1, TRUE)")
+        .bind(bound)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let Err(UpgradeAttemptError::Quote { material, .. }) = upgrade(bound, None).await else {
+        panic!("expected a quote");
+    };
+    give(&store, player, material, 1_000).await;
+    let plain = quoted(upgrade(free, None).await);
+    let first = quoted(upgrade(bound, None).await);
+    assert!(first.1 > plain.1, "the first +1 pays for protection");
+    // +1 always succeeds.
+    assert!(upgrade(bound, Some(first)).await.unwrap().succeeded);
+
+    // A lost level comes back without a second charge.
+    set_level(&store, bound, 0).await;
+    assert_eq!(quoted(upgrade(bound, None).await), plain);
+    let receipt = upgrade(bound, Some(plain)).await.unwrap();
+    assert!(receipt.succeeded);
+    assert_eq!(receipt.money_spent, plain.1);
+
+    // Above the highest level paid for, protection costs Money again.
+    set_level(&store, free, 1).await;
+    let plain = quoted(upgrade(free, None).await);
+    assert!(quoted(upgrade(bound, None).await).1 > plain.1);
+}
+
+#[tokio::test]
 async fn a_forged_slot_orb_replaces_its_price() {
     let Some(store) = test_store().await else {
         return;

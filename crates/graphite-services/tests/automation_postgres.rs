@@ -273,6 +273,25 @@ async fn starter_tools_work_in_both_machines_and_never_wear() {
         commit_automation_tool_request_v1(tx, discord, &key(), machine, Some(tool))
             .await
             .unwrap();
+        if machine == Machine::Fisher {
+            // An unlocked River stays closed to the unbreakable Rod, as it does for /fish.
+            sqlx::query(
+                "INSERT INTO player_fishing_area_unlocks (player_id, area, granted_by_operation_id) \
+                 SELECT player_id, 'RIVER', id FROM operations WHERE player_id = $1 LIMIT 1",
+            )
+            .bind(player)
+            .execute(store.pool())
+            .await
+            .unwrap();
+            let (left, right) = issue_miner_challenge(store.pool(), discord, 1)
+                .await
+                .unwrap();
+            let answer = i32::from(left) + i32::from(right);
+            assert!(matches!(
+                commit_automation_start_v1(store.pool(), discord, &key(), machine, 1, answer).await,
+                Err(AutomationError::StarterRodOutsidePool)
+            ));
+        }
         let (left, right) = issue_miner_challenge(store.pool(), discord, 0)
             .await
             .unwrap();
