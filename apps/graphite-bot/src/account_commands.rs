@@ -611,6 +611,17 @@ pub(crate) fn render_notification(row: &Notification) -> String {
 }
 
 /// The `/minigame` input that means the same as a game's own command.
+/// Whether `/trivia` words choose a new run rather than answer one.
+fn quiz_words(args: &str) -> bool {
+    let topics = graphite_services::trivia_topics();
+    args.split_whitespace().all(|word| {
+        let word = word.to_ascii_lowercase();
+        ["en", "vi", "easy", "normal", "hard", "expert"].contains(&word.as_str())
+            || topics.contains(&word)
+            || word.parse::<u8>().is_ok()
+    })
+}
+
 pub(crate) fn game_input(game: GameCommand, args: &str) -> String {
     let args = args.trim();
     let (first, rest) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
@@ -624,7 +635,7 @@ pub(crate) fn game_input(game: GameCommand, args: &str) -> String {
     let text = match (game, first.as_str()) {
         (GameCommand::Trivia, "room") => format!("troom {rest}"),
         (GameCommand::Trivia, "ambient") => format!("ambient {rest}"),
-        (GameCommand::Trivia, _) if options(&["en", "vi", "easy", "normal", "hard", "expert"]) => {
+        (GameCommand::Trivia, _) if quiz_words(args) => {
             format!("trivia {args}")
         }
         (GameCommand::Trivia, _) => format!("answer {args}"),

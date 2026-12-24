@@ -15,6 +15,7 @@ use sqlx::{Postgres, Row, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::content_retirement::retired_named;
 use crate::minigame_envelope::{
     EnvelopeError, MinigameRewardV1, SoloGame, pay_minigame_reward, solo_game_live, solo_start_wait,
 };
@@ -73,11 +74,12 @@ pub(crate) fn pick_secret(
             .iter()
             .copied()
             .filter(|word| difficulty.lengths().contains(&word.len()))
+            .filter(|word| !retired_named("hangman", word))
             .collect(),
     )];
     for secret in hangman_secrets()
         .iter()
-        .filter(|secret| difficulty.fits(secret.text))
+        .filter(|secret| difficulty.fits(secret.text) && !retired_named("hangman", secret.text))
     {
         match pools.last_mut() {
             Some((category, pool)) if *category == secret.category => pool.push(secret.text),

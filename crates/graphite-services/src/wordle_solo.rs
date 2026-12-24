@@ -12,6 +12,7 @@ use sqlx::{Postgres, Row, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::content_retirement::retired_named;
 use crate::minigame_envelope::{
     EnvelopeError, MinigameRewardV1, SoloGame, pay_minigame_reward, solo_game_live, solo_start_wait,
 };
@@ -107,6 +108,15 @@ pub(crate) fn marks(secret: &str, guess: &str) -> String {
         }
     }
     out.iter().map(|mark| char::from(*mark)).collect()
+}
+
+/// The solution words not retired by an operator.
+pub(crate) fn wordle_solutions_in_use() -> Vec<&'static str> {
+    wordle_solutions()
+        .iter()
+        .copied()
+        .filter(|word| !retired_named("wordle", word))
+        .collect()
 }
 
 /// Hard Mode: every revealed letter must be used again, and a placed one in its place.
@@ -306,7 +316,7 @@ async fn start(
         root.try_into()
             .map_err(|_| WordleError::InvalidStoredState)?,
     );
-    let secrets = wordle_solutions();
+    let secrets = wordle_solutions_in_use();
     let index = DomainRng::derive(
         root,
         OperationId::from_uuid(operation_id),

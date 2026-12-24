@@ -50,6 +50,7 @@ async fn lobby(store: &PgStore, mode: TriviaRoomMode, players: &[u64]) -> (u64, 
         channel,
         users[0],
         (mode, TriviaLanguage::English, TriviaDifficulty::Easy),
+        None,
     )
     .await
     .unwrap();

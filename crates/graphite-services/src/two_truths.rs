@@ -17,6 +17,7 @@ use crate::bomb_party::{
     BombError, Draw, alive_seats, claim_lease, constraint_of, lock_match, settle, snowflake,
     unsnowflake,
 };
+use crate::content_retirement::{retired, statement_id};
 
 const GAME: &str = "TWO_TRUTHS";
 const MAX_PLAYERS: usize = 12;
@@ -460,6 +461,11 @@ pub async fn truths_submit_v1(
         clean_statement(statements[1])?,
         clean_statement(statements[2])?,
     ];
+    if cleaned.iter().any(|text| retired(&statement_id(text))) {
+        return Err(BombError::BadStatement(
+            "a moderator removed one of those statements; write another",
+        ));
+    }
     let distinct: HashSet<String> = cleaned.iter().map(|text| text.to_lowercase()).collect();
     if distinct.len() != 3 {
         return Err(BombError::BadStatement("the three statements must differ"));

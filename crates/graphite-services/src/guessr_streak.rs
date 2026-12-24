@@ -17,6 +17,7 @@ use sqlx::{Postgres, Row, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::content_retirement::retired;
 use crate::guessr_solo::GuessrLanguage;
 use crate::minigame_envelope::{
     EnvelopeError, MinigameRewardV1, SoloGame, pay_minigame_reward, solo_game_live, solo_start_wait,
@@ -116,7 +117,8 @@ async fn pick_item(
     correct: i16,
     used: &[String],
 ) -> Result<Option<&'static PackItem>, StreakError> {
-    let unused = |item: &&PackItem| item.lang == lang && !used.contains(&item.id);
+    let unused =
+        |item: &&PackItem| item.lang == lang && !used.contains(&item.id) && !retired(&item.id);
     let mut pool: Vec<&'static PackItem> = guessr_items()
         .iter()
         .filter(unused)

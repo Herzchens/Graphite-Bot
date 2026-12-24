@@ -20,6 +20,7 @@ fn start(questions: u8) -> TriviaInput {
         language: TriviaLanguage::English,
         difficulty: TriviaDifficulty::Easy,
         questions,
+        topic: None,
     }
 }
 

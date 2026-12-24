@@ -24,6 +24,7 @@ use sqlx::{PgPool, Row};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::content_retirement::retired;
 use crate::minigame_envelope::{MinigameRewardV1, pay_minigame_reward};
 use crate::request_operation::{
     RequestOperationError, RequestResolution, finalize_request_operation, lock_request_operation,
@@ -146,7 +147,8 @@ fn pick_item(seed: [u8; 16], lang: &str, recent: &[String]) -> Option<&'static P
     let digest = blake3::hash(&seed);
     let bytes = digest.as_bytes();
     let tier = draw_difficulty(word(bytes, 0));
-    let usable = |item: &&PackItem| item.lang == lang && !recent.contains(&item.id);
+    let usable =
+        |item: &&PackItem| item.lang == lang && !recent.contains(&item.id) && !retired(&item.id);
     let mut pool: Vec<&'static PackItem> = trivia_items()
         .iter()
         .filter(usable)
@@ -158,7 +160,7 @@ fn pick_item(seed: [u8; 16], lang: &str, recent: &[String]) -> Option<&'static P
     if pool.is_empty() {
         pool = trivia_items()
             .iter()
-            .filter(|item| item.lang == lang)
+            .filter(|item| item.lang == lang && !retired(&item.id))
             .collect();
     }
     let mut families: Vec<&str> = pool.iter().map(|item| item.family.as_str()).collect();
