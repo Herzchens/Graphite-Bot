@@ -2,9 +2,9 @@ use graphite_core::RootSeed;
 use graphite_services::{
     AquariumError, AquariumMove, DiscardTarget, ItemMark, StorageTrack, StorageUpgradeError,
     TRASH_LIMIT, TrashError, commit_aquarium_move_v1, commit_discard_request_v1,
-    commit_storage_upgrade_request_v1, commit_trash_restore_request_v1, expire_trash_v1,
-    load_aquarium_v1, load_pokedex_v1, set_item_mark_v1, settle_true_death_inventory,
-    storage_upgrade_quotes_v1, trash_entries_v1,
+    commit_open_request_v1, commit_storage_upgrade_request_v1, commit_trash_restore_request_v1,
+    expire_trash_v1, item_name, load_aquarium_v1, load_pokedex_v1, set_item_mark_v1,
+    settle_true_death_inventory, storage_upgrade_quotes_v1, trash_entries_v1,
 };
 use graphite_store::{PgStore, TosDocument};
 use uuid::Uuid;
@@ -351,6 +351,38 @@ async fn a_true_death_reaches_the_stacks_in_the_trash() {
         lost >= 8,
         "only {lost} of 10 stacks were lost in ten deaths"
     );
+}
+
+/// Replies show names instead of keys, so every name must be the catalog's and usable in a command.
+#[tokio::test]
+async fn item_names_match_the_catalog_and_can_be_typed() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let catalog: Vec<(String, String)> = sqlx::query_as(
+        "SELECT c.content_key, c.display_name FROM active_content_registry a \
+           JOIN content_catalog_entries c ON c.policy_version = a.version",
+    )
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    assert!(catalog.len() > 90);
+    for (key, name) in catalog {
+        assert_eq!(item_name(&key), Some(name), "{key}");
+    }
+
+    let (user, player) = register(&store).await;
+    give(&store, player, "fishing.material_bundle.common", 2).await;
+    let name = item_name("fishing.material_bundle.common").unwrap();
+    let tx = store.pool().begin().await.unwrap();
+    commit_open_request_v1(tx, user, &key(), &name, 1)
+        .await
+        .unwrap();
+    let tx = store.pool().begin().await.unwrap();
+    let target = DiscardTarget::Stack { name, quantity: 1 };
+    commit_discard_request_v1(tx, user, &key(), &target)
+        .await
+        .unwrap();
 }
 
 async fn set_wallet(store: &PgStore, player: Uuid, wallet: i64) {

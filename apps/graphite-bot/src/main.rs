@@ -9,6 +9,7 @@ use std::{
 
 mod account_commands;
 mod i18n;
+mod names;
 mod overload;
 mod picture;
 mod slash_options;
@@ -52,7 +53,7 @@ use serenity::{
     client::ClientBuilder,
 };
 use surface::{Choice, Offers, Taken};
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
 
@@ -2251,7 +2252,7 @@ error!(%error, "verification failed inside");
                     internal_error("upgrade your storage", error)
                 }
                 Err(error) => {
-                    warn!(%error, "storage upgrade rejected");
+                    debug!(%error, "storage upgrade rejected");
                     Reply::private(format!("Storage: {error}."))
                 }
             };
@@ -2386,7 +2387,7 @@ error!(%error, "verification failed inside");
                 internal_error("extract that", error)
             }
             Err(error) => {
-                warn!(%error, "catch extraction rejected");
+                debug!(%error, "catch extraction rejected");
                 Reply::private(format!("Unable to extract that: {error}."))
             }
         }
@@ -2636,7 +2637,7 @@ error!(%error, "verification failed inside");
             }
             Err(LotteryError::Database(error)) => internal_error("buy a ticket", error),
             Err(error) => {
-                warn!(%error, "Lottery ticket rejected");
+                debug!(%error, "Lottery ticket rejected");
                 Reply::private(format!("Lottery: {error}."))
             }
         }
@@ -2698,7 +2699,7 @@ error!(%error, "verification failed inside");
                 internal_error("remove that enchant", error)
             }
             Err(error) => {
-                warn!(%error, "enchant removal rejected");
+                debug!(%error, "enchant removal rejected");
                 Reply::private(format!("Enchant: {error}."))
             }
         }
@@ -2752,7 +2753,7 @@ error!(%error, "verification failed inside");
             )
             .await
             {
-                warn!(%error, "bait selection rejected");
+                debug!(%error, "bait selection rejected");
                 return Reply::private(format!("Bait: {error}"));
             }
         }
@@ -2775,7 +2776,7 @@ error!(%error, "verification failed inside");
                 ))
             }
             Err(error) => {
-                warn!(%error, "bait status rejected");
+                debug!(%error, "bait status rejected");
                 Reply::private(format!("Bait: {error}"))
             }
         }
@@ -2841,7 +2842,7 @@ error!(%error, "verification failed inside");
                 ),
             },
             Err(error) => {
-                warn!(%error, "manual fishing cast rejected");
+                debug!(%error, "manual fishing cast rejected");
                 Reply::private(format!("You cannot fish right now: {error}"))
             }
         }
@@ -2883,7 +2884,7 @@ error!(%error, "verification failed inside");
                 receipt.amount, receipt.sender_wallet_after
             )),
             Err(error) => {
-                warn!(%error, "pay rejected");
+                debug!(%error, "pay rejected");
                 Reply::private(format!("You cannot pay right now: {error}"))
             }
         }
@@ -3094,7 +3095,7 @@ error!(%error, "verification failed inside");
                 confirm: Some(cost),
             }))),
             Err(error) => {
-                warn!(%error, "automation purchase rejected");
+                debug!(%error, "automation purchase rejected");
                 Reply::private(format!("Purchase failed: {error}"))
             }
         }
@@ -3200,7 +3201,7 @@ error!(%error, "verification failed inside");
                         ))
                     }
                     Err(error) => {
-                        warn!(%error, "advanced forge request rejected");
+                        debug!(%error, "advanced forge request rejected");
                         Reply::private(format!("Forge: {error}"))
                     }
                 };
@@ -3217,7 +3218,7 @@ error!(%error, "verification failed inside");
                         "The Nether Portal is open. `/mine` now accepts the Nether depths.",
                     ),
                     Err(error) => {
-                        warn!(%error, "nether portal request rejected");
+                        debug!(%error, "nether portal request rejected");
                         Reply::private(format!("Forge: {error}"))
                     }
                 };
@@ -3266,7 +3267,7 @@ error!(%error, "verification failed inside");
         match result {
             Ok(text) => Reply::private(text),
             Err(error) => {
-                warn!(%error, "forge request rejected");
+                debug!(%error, "forge request rejected");
                 Reply::private(format!("Forge failed: {error}"))
             }
         }
@@ -3336,7 +3337,7 @@ error!(%error, "verification failed inside");
                 }
             }
             Err(error) => {
-                warn!(%error, "repair request rejected");
+                debug!(%error, "repair request rejected");
                 Reply::private(format!("Repair failed: {error}"))
             }
         }
@@ -3383,7 +3384,7 @@ error!(%error, "verification failed inside");
             ) => Reply::private(format!("Slot unlock failed: {error}"))
                 .confirm(CommandPayload::Slot(Some((item_id, family, money)))),
             Err(error) => {
-                warn!(%error, "slot request rejected");
+                debug!(%error, "slot request rejected");
                 Reply::private(format!("Slot unlock failed: {error}"))
             }
         }
@@ -3433,7 +3434,7 @@ error!(%error, "verification failed inside");
                 ),
             }),
             Err(error) => {
-                warn!(%error, "master request rejected");
+                debug!(%error, "master request rejected");
                 Reply::private(format!("Master: {error}"))
             }
         }
@@ -3481,7 +3482,7 @@ error!(%error, "verification failed inside");
                     .confirm_loss(CommandPayload::Words(format!("{item_id} {money}")))
             }
             Err(error) => {
-                warn!(%error, "reroll request rejected");
+                debug!(%error, "reroll request rejected");
                 Reply::private(format!("Reroll: {error}"))
             }
         }
@@ -3532,7 +3533,7 @@ error!(%error, "verification failed inside");
                 }),
             )),
             Err(error) => {
-                warn!(%error, "combine request rejected");
+                debug!(%error, "combine request rejected");
                 Reply::private(format!("Combine failed: {error}"))
             }
         }
@@ -3579,7 +3580,7 @@ error!(%error, "verification failed inside");
                     .confirm(CommandPayload::Enchant(Some((book_id, item_id, money))))
             }
             Err(error) => {
-                warn!(%error, "enchant request rejected");
+                debug!(%error, "enchant request rejected");
                 Reply::private(format!("Enchant failed: {error}"))
             }
         }
@@ -3632,7 +3633,7 @@ error!(%error, "verification failed inside");
                 ),
             }),
             Err(error) => {
-                warn!(%error, "smelt request rejected");
+                debug!(%error, "smelt request rejected");
                 Reply::private(format!("Smelting failed: {error}"))
             }
         }
@@ -3689,7 +3690,7 @@ error!(%error, "verification failed inside");
                 )))
             }
             Err(error) => {
-                warn!(%error, "upgrade request rejected");
+                debug!(%error, "upgrade request rejected");
                 Reply::private(format!("Upgrade: {error}"))
             }
         }
@@ -3729,7 +3730,7 @@ error!(%error, "verification failed inside");
                     .confirm(CommandPayload::Bind(Some((item_id, money))))
             }
             Err(error) => {
-                warn!(%error, "bind request rejected");
+                debug!(%error, "bind request rejected");
                 Reply::private(format!("SoulBind: {error}"))
             }
         }
@@ -3753,7 +3754,7 @@ error!(%error, "verification failed inside");
         {
             Ok(receipt) => Reply::private(format!("Rebirth {} complete.", receipt.rebirth_count)),
             Err(error) => {
-                warn!(%error, "rebirth request rejected");
+                debug!(%error, "rebirth request rejected");
                 Reply::private(format!("Rebirth: {error}"))
             }
         }
@@ -3908,7 +3909,7 @@ error!(%error, "verification failed inside");
         match outcome {
             Ok(text) => Reply::public(text),
             Err(error) => {
-                warn!(%error, "minigame rejected");
+                debug!(%error, "minigame rejected");
                 Reply::private(error)
             }
         }
@@ -3948,7 +3949,7 @@ error!(%error, "verification failed inside");
             Ok(receipt) if receipt.pending => Reply::private("Sent; waiting for the other side."),
             Ok(_) => Reply::private("Clan updated."),
             Err(error) => {
-                warn!(%error, "clan request rejected");
+                debug!(%error, "clan request rejected");
                 Reply::private(format!("Clan request failed: {error}"))
             }
         }
@@ -3991,7 +3992,7 @@ error!(%error, "verification failed inside");
                 }
                 Ok(_) => header = "Trade updated.\n".to_owned(),
                 Err(error) => {
-                    warn!(%error, "trade request rejected");
+                    debug!(%error, "trade request rejected");
                     return Reply::private(format!("Trade request failed: {error}"));
                 }
             }
@@ -4028,7 +4029,7 @@ error!(%error, "verification failed inside");
             }
             Ok(None) => Reply::private(format!("You have no open trade. {TRADE_USAGE}")),
             Err(error) => {
-                warn!(%error, "trade status rejected");
+                debug!(%error, "trade status rejected");
                 Reply::private(format!("Trade request failed: {error}"))
             }
         }
@@ -4229,7 +4230,7 @@ error!(%error, "verification failed inside");
                 Reply::private(content)
             }
             Err(error) => {
-                warn!(%error, "leaderboard rejected");
+                debug!(%error, "leaderboard rejected");
                 Reply::private(format!("Leaderboard unavailable: {error}"))
             }
         }
@@ -4330,7 +4331,7 @@ error!(%error, "verification failed inside");
         match result {
             Ok(content) => Reply::private(content),
             Err(error) => {
-                warn!(%error, "quest request rejected");
+                debug!(%error, "quest request rejected");
                 Reply::private(format!("Quest request failed: {error}"))
             }
         }
@@ -4382,7 +4383,7 @@ error!(%error, "verification failed inside");
                 }
             )),
             Err(error) => {
-                warn!(%error, "Shop purchase rejected");
+                debug!(%error, "Shop purchase rejected");
                 Reply::private(format!("You cannot buy that: {error}"))
             }
         }
@@ -4428,7 +4429,7 @@ error!(%error, "verification failed inside");
                     receipt.fish_sold, receipt.total, receipt.wallet_after
                 )),
                 Err(error) => {
-                    warn!(%error, "catch sale rejected");
+                    debug!(%error, "catch sale rejected");
                     Reply::private(format!("You cannot sell that: {error}"))
                 }
             };
@@ -4458,7 +4459,7 @@ error!(%error, "verification failed inside");
                 receipt.wallet_after
             )),
             Err(error) => {
-                warn!(%error, "NPC sale rejected");
+                debug!(%error, "NPC sale rejected");
                 Reply::private(format!("You cannot sell that: {error}"))
             }
         }
@@ -4495,7 +4496,7 @@ error!(%error, "verification failed inside");
         {
             Ok(receipt) => Reply::public(render_mine_receipt(&receipt)),
             Err(error) => {
-                warn!(%error, "manual mining expedition rejected");
+                debug!(%error, "manual mining expedition rejected");
                 Reply::private(format!("You cannot mine right now: {error}"))
             }
         }
@@ -6171,7 +6172,7 @@ fn conversion_reply(
         )),
         Err(StackConversionError::Database(error)) => internal_error(action, error),
         Err(error) => {
-            warn!(%error, "stack conversion rejected");
+            debug!(%error, "stack conversion rejected");
             Reply::private(format!("That did not work: {error}."))
         }
     }
@@ -6196,7 +6197,7 @@ fn trash_error(action: &str, error: graphite_services::TrashError) -> Reply {
     if let graphite_services::TrashError::Database(error) = error {
         return internal_error(action, error);
     }
-    warn!(%error, action, "item request rejected");
+    debug!(%error, action, "item request rejected");
     Reply::private(format!("Unable to {action}: {error}."))
 }
 
@@ -6614,7 +6615,7 @@ fn market_answer(result: Result<String, graphite_services::MarketError>) -> Repl
     match result {
         Ok(content) => Reply::private(content),
         Err(error) => {
-            warn!(%error, "Market request rejected");
+            debug!(%error, "Market request rejected");
             Reply::private(format!("Market request failed: {error}"))
         }
     }
@@ -11862,7 +11863,7 @@ mod fish_tests {
         };
         let text = super::render_mine_receipt(&receipt);
         assert!(text.contains("3 block(s)"));
-        assert!(text.contains("resource.stone x3"));
+        assert!(crate::names::readable(&text).contains("Stone x3"));
         assert!(text.contains("+2 XP, +3 Mining EXP"));
         assert!(text.contains("10.0s"));
     }

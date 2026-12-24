@@ -12,6 +12,7 @@ mod enchant_remove;
 mod guessr_room;
 mod guessr_solo;
 mod guessr_streak;
+mod item_names;
 mod liability;
 mod lottery;
 mod rollback;
@@ -726,6 +727,7 @@ pub use integrity_policy::{
     EscalationEvidence, RiskDimension, VERDICT_FLAVOR_LINE, Verdict, render_verdict_lines,
     validate_escalation, verdict_label, verify_challenge,
 };
+pub use item_names::item_name;
 pub use lottery::{
     LOTTERY_PRIZE, LOTTERY_SLOTS, LOTTERY_TICKET_PRICE, LOTTERY_TICKETS_PER_PLAYER, LotteryError,
     LotteryResult, LotteryTicketReceiptV1, LotteryView, commit_lottery_ticket_request_v1,

@@ -218,7 +218,11 @@ pub async fn commit_open_request_v1(
     let wanted = item.trim().to_ascii_lowercase();
     let &(key, _, draws) = SEALED
         .iter()
-        .find(|(key, names, _)| *key == wanted || names.contains(&wanted.as_str()))
+        .find(|(key, names, _)| {
+            *key == wanted
+                || names.contains(&wanted.as_str())
+                || crate::item_name(key).is_some_and(|name| name.eq_ignore_ascii_case(&wanted))
+        })
         .ok_or(StackConversionError::NotSealed)?;
     let (operation_id, player_id) = match begin(
         &mut tx,
