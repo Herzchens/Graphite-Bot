@@ -212,6 +212,16 @@ async fn pay(
         )
         .await?;
     }
+    crate::notifications::notify(
+        tx,
+        player_id,
+        "CLAN",
+        "CLAN_WEEK_REWARD",
+        &key,
+        json!({"activity_xp": activity_xp}),
+        money,
+    )
+    .await?;
     close_child_operation(tx, operation_id, player_id, "clan.rewarded").await?;
     Ok(())
 }

@@ -36,7 +36,9 @@ async fn stats_derive_from_operations_and_leaderboard_respects_ties_and_opt_out(
         .execute(store.pool())
         .await
         .unwrap();
-    let board = load_account_leaderboard(store.pool(), first).await.unwrap();
+    let board = load_account_leaderboard(store.pool(), first, None)
+        .await
+        .unwrap();
     assert_eq!(board.viewer_rank, 1);
     assert!(!board.viewer_hidden);
     assert!(
@@ -49,7 +51,7 @@ async fn stats_derive_from_operations_and_leaderboard_respects_ties_and_opt_out(
     set_leaderboard_hidden(store.pool(), second, true)
         .await
         .unwrap();
-    let hidden = load_account_leaderboard(store.pool(), second)
+    let hidden = load_account_leaderboard(store.pool(), second, None)
         .await
         .unwrap();
     assert!(hidden.viewer_hidden);
@@ -64,7 +66,9 @@ async fn stats_derive_from_operations_and_leaderboard_respects_ties_and_opt_out(
         .await
         .unwrap();
     for (user, rank) in [(first, 1), (second, 2)] {
-        let board = load_account_leaderboard(store.pool(), user).await.unwrap();
+        let board = load_account_leaderboard(store.pool(), user, None)
+            .await
+            .unwrap();
         assert_eq!(board.viewer_rank, rank);
     }
     let reborn = load_player_stats(store.pool(), first).await.unwrap();

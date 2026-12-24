@@ -7,8 +7,11 @@ use std::{
     time::Duration,
 };
 
+mod account_commands;
+
+use account_commands::{CONFIG_USAGE, NPC_TEXT, game_input, render_notification};
 use anyhow::{Context as _, Result, bail};
-use graphite_core::{CommandId, IdentityFingerprint, parse_text_command};
+use graphite_core::{CommandId, GameCommand, IdentityFingerprint, parse_text_command};
 use graphite_economy::{
     BANK_BONUS_PRINCIPAL_TRANCHE, BANK_MIN_WITHDRAWAL, BankError, BankInterestError,
     BankInterestService, BankService, WalletSpendError,
@@ -103,7 +106,7 @@ enum CommandPayload {
     /// `None` means the quest arguments were malformed.
     Quests(Option<QuestRequest>),
     /// `Some(None)` views; `Some(Some(hidden))` changes visibility; `None` is malformed.
-    Leaderboard(Option<Option<bool>>),
+    Leaderboard(Option<LeaderboardRequest>),
     /// `None` means the market arguments were malformed.
     Market(Option<MarketRequest>),
     /// `None` means the trade arguments were malformed.
@@ -290,7 +293,9 @@ fn operator_args(content: &str) -> Option<&str> {
 fn prefixed_args<'a>(content: &'a str, word: &str) -> Option<&'a str> {
     let input = content.trim_start();
     for prefix in ["graphite", "g"] {
-        let rest = input.get(prefix.len()..)?;
+        let Some(rest) = input.get(prefix.len()..) else {
+            continue;
+        };
         if input[..prefix.len()].eq_ignore_ascii_case(prefix)
             && rest.starts_with(char::is_whitespace)
         {
@@ -833,7 +838,16 @@ impl App {
     }
 
     async fn run(&self, request: CommandRequest) -> Reply {
-        if !matches!(request.id, CommandId::Help | CommandId::Tos) {
+        // A restricted player can still read why, and appeal.
+        if !matches!(
+            request.id,
+            CommandId::Help
+                | CommandId::Tos
+                | CommandId::Case
+                | CommandId::Appeal
+                | CommandId::Notifications
+                | CommandId::Config
+        ) {
             let gate = if matches!(request.id, CommandId::AutoMiner | CommandId::AutoFisher) {
                 graphite_services::EnforcementGate::Automation
             } else {
@@ -850,6 +864,12 @@ impl App {
                 | CommandId::Register
                 | CommandId::Leaderboard
                 | CommandId::Minigame
+                | CommandId::Case
+                | CommandId::Appeal
+                | CommandId::Shop
+                | CommandId::Npc
+                | CommandId::Events
+                | CommandId::Config
         );
         if !open_to_everyone {
             match self
@@ -876,7 +896,7 @@ impl App {
         }
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /storage, /discard, /trash, /open, /lottery, /settings, /chatxp, /fish, /bait, /mine [depth], /quests, /leaderboard, /market, /trade, /autominer, /autofisher, /clan, /minigame (`g mg`), /forge, /repair, /smelt, /upgrade, /bind, /rebirth, /enchant, /combine, /master, /reroll, /slot, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, or a bot mention. Storage reads, equipment moves, and SoulBind removal are live; unfinished gameplay systems remain unavailable.",
+                "Active commands: /help, /tos, /register, /profile [user], /stats, /level, /activity, /achievements, /notifications, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /storage, /discard, /trash, /open, /lottery, /settings, /chatxp, /fish, /bait, /mine [depth], /quest, /leaderboard, /market, /trade, /autominer, /autofisher, /clan, /minigame, /trivia, /wordchain, /wordle, /hangman, /typing, /guessr, /mathrush, /bombparty, /twotruths, /werewolf, /events, /case, /appeal, /config, /forge, /repair, /smelt, /upgrade, /soulbind, /rebirth, /enchant, /combine, /master, /reroll, /slot, /npc, /shop, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, a bot mention, or the one your server chose.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -887,7 +907,38 @@ impl App {
                 )
                 .await
             }
-            CommandId::Profile => self.profile_reply(request.discord_user_id).await,
+            CommandId::Profile => {
+                self.profile_reply(request.discord_user_id, request.payload)
+                    .await
+            }
+            CommandId::Stats => self.stats_reply(request.discord_user_id).await,
+            CommandId::Activity => self.activity_reply(request.discord_user_id).await,
+            CommandId::Level => self.level_reply(request.discord_user_id).await,
+            CommandId::Achievements => self.achievements_reply(request.discord_user_id).await,
+            CommandId::Notifications => {
+                self.notifications_reply(
+                    request.discord_user_id,
+                    request.channel_id,
+                    request.payload,
+                )
+                .await
+            }
+            CommandId::Shop => self.shop_list_reply().await,
+            CommandId::Npc => Reply::private(NPC_TEXT),
+            CommandId::Events => self.events_reply(request.guild_id).await,
+            CommandId::Case => self.case_reply(request.discord_user_id).await,
+            CommandId::Appeal => {
+                let CommandPayload::Words(statement) = request.payload else {
+                    return Reply::private(CONFIG_USAGE);
+                };
+                Reply::private(
+                    self.appeal_command(request.discord_user_id, &statement)
+                        .await,
+                )
+            }
+            CommandId::Config => {
+                Reply::private("Use the slash command `/config` inside your server.")
+            }
             CommandId::Balance => self.balance_reply(request.discord_user_id).await,
             CommandId::Bank => {
                 self.bank_reply(
@@ -1122,7 +1173,7 @@ impl App {
                 .await
             }
             CommandId::Leaderboard => {
-                self.leaderboard_reply(request.discord_user_id, request.payload)
+                self.leaderboard_reply(request.discord_user_id, request.guild_id, request.payload)
                     .await
             }
             CommandId::Quests => {
@@ -1247,35 +1298,6 @@ impl App {
                 receipt.operation_id
             )),
             Err(error) => Reply::private(format!("Registration rejected: {error}")),
-        }
-    }
-
-    async fn profile_reply(&self, discord_user_id: u64) -> Reply {
-        if let Err(reply) = self.refresh_bank_interest(discord_user_id).await {
-            return reply;
-        }
-        match self.store.profile_for_discord(discord_user_id).await {
-            Ok(Some(profile)) => {
-                let stats =
-                    match graphite_services::load_player_stats(self.store.pool(), discord_user_id)
-                        .await
-                    {
-                        Ok(stats) => stats,
-                        Err(error) => {
-                            error!(%error, "failed to load profile statistics");
-                            return Reply::private("Unable to load your profile right now.");
-                        }
-                    };
-                Reply::public(format!(
-                    "Graphite profile `{}`\nCreated: {}\nStarter loadout: {}/7\n{}",
-                    profile.player_id,
-                    profile.created_at,
-                    profile.starter_item_count,
-                    render_stats(&stats) + &render_achievements(&stats)
-                ))
-            }
-            Ok(None) => Reply::private(NO_ACCOUNT),
-            Err(error) => internal_error("load profile", error),
         }
     }
 
@@ -1851,8 +1873,7 @@ impl App {
 
     async fn settings_reply(&self, discord_user_id: u64, payload: CommandPayload) -> Reply {
         use graphite_services::{PlayerSettingsError, TotemPolicy};
-        const USAGE: &str =
-            "Usage: `/settings timezone:<Area/City>` or `/settings totem:<escape|continue>`.";
+        const USAGE: &str = "Usage: `/settings` with one of `timezone:<Area/City>`, `totem:<escape|continue>`, `privacy:<public|limited|private>`, `show:<section>` or `hide:<section>`.";
         let CommandPayload::Words(args) = payload else {
             return Reply::private(USAGE);
         };
@@ -1881,6 +1902,9 @@ impl App {
                 graphite_services::set_totem_policy_v1(pool, discord_user_id, policy)
                     .await
                     .map(|()| "Saved.".to_owned())
+            }
+            [setting @ ("privacy" | "show" | "hide"), value] => {
+                return self.privacy_reply(discord_user_id, setting, value).await;
             }
             ["timezone", name] => graphite_services::set_timezone_v1(pool, discord_user_id, name)
                 .await
@@ -3266,11 +3290,23 @@ impl App {
         }
     }
 
-    async fn leaderboard_reply(&self, discord_user_id: u64, payload: CommandPayload) -> Reply {
-        let CommandPayload::Leaderboard(Some(visibility)) = payload else {
-            return Reply::private("Usage: `/leaderboard`, `g leaderboard hide` or `show`.");
+    async fn leaderboard_reply(
+        &self,
+        discord_user_id: u64,
+        guild_id: Option<u64>,
+        payload: CommandPayload,
+    ) -> Reply {
+        let CommandPayload::Leaderboard(Some(board)) = payload else {
+            return Reply::private("Usage: `g leaderboard [global|server|hide|show]`.");
         };
-        if let Some(hidden) = visibility {
+        let guild = match (board, guild_id) {
+            (LeaderboardRequest::Server, None) => {
+                return Reply::private("The server leaderboard is shown inside a server.");
+            }
+            (LeaderboardRequest::Server, guild) => guild,
+            _ => None,
+        };
+        if let LeaderboardRequest::Hide(hidden) = board {
             return match graphite_services::set_leaderboard_hidden(
                 self.store.pool(),
                 discord_user_id,
@@ -3283,10 +3319,15 @@ impl App {
                 Err(error) => Reply::private(format!("Leaderboard unavailable: {error}")),
             };
         }
-        match graphite_services::load_account_leaderboard(self.store.pool(), discord_user_id).await
+        match graphite_services::load_account_leaderboard(self.store.pool(), discord_user_id, guild)
+            .await
         {
             Ok(board) => {
-                let mut content = String::from("**Account level leaderboard**");
+                let mut content = String::from(if guild.is_some() {
+                    "**Account level leaderboard of this server**"
+                } else {
+                    "**Account level leaderboard**"
+                });
                 for entry in &board.entries {
                     content.push_str(&format!(
                         "\n#{} <@{}> — Rebirth {}, Lv {} ({} XP)",
@@ -3701,11 +3742,19 @@ fn render_mine_receipt(receipt: &ManualMiningReceiptV1) -> String {
     text
 }
 
-fn parse_leaderboard_request(args: &str) -> Option<Option<bool>> {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LeaderboardRequest {
+    Global,
+    Server,
+    Hide(bool),
+}
+
+fn parse_leaderboard_request(args: &str) -> Option<LeaderboardRequest> {
     match args.trim().to_ascii_lowercase().as_str() {
-        "" | "view" => Some(None),
-        "hide" => Some(Some(true)),
-        "show" => Some(Some(false)),
+        "" | "view" | "global" => Some(LeaderboardRequest::Global),
+        "server" => Some(LeaderboardRequest::Server),
+        "hide" => Some(LeaderboardRequest::Hide(true)),
+        "show" => Some(LeaderboardRequest::Hide(false)),
         _ => None,
     }
 }
@@ -4928,6 +4977,18 @@ fn trash_error(action: &str, error: graphite_services::TrashError) -> Reply {
 }
 
 /// Joins slash options in the order the command declares them.
+/// `name value` for every text option, as the text commands write it.
+fn named_options(options: &[serenity::all::CommandDataOption]) -> String {
+    options
+        .iter()
+        .filter_map(|option| match &option.value {
+            CommandDataOptionValue::String(value) => Some(format!("{} {value}", option.name)),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn option_words(options: &[serenity::all::CommandDataOption], order: &[&str]) -> String {
     order
         .iter()
@@ -4935,6 +4996,7 @@ fn option_words(options: &[serenity::all::CommandDataOption], order: &[&str]) ->
         .filter_map(|option| match &option.value {
             CommandDataOptionValue::String(value) => Some(value.clone()),
             CommandDataOptionValue::Integer(value) => Some(value.to_string()),
+            CommandDataOptionValue::User(value) => Some(value.get().to_string()),
             _ => None,
         })
         .collect::<Vec<_>>()
@@ -5317,6 +5379,43 @@ struct Handler {
     chat_xp: ChainCache,
     dev_guild_id: Option<u64>,
     bot_user_id: AtomicU64,
+    guilds: GuildCache,
+    /// One "plays here" write an hour per person and server.
+    guild_players: ChainCache,
+}
+
+/// Server settings, read again after a minute so another process's change shows up.
+#[derive(Default)]
+struct GuildCache(
+    std::sync::Mutex<
+        std::collections::HashMap<u64, (std::time::Instant, Arc<graphite_services::GuildSettings>)>,
+    >,
+);
+
+impl GuildCache {
+    fn get(&self, guild: u64) -> Option<Arc<graphite_services::GuildSettings>> {
+        let guilds = self.0.lock().ok()?;
+        let (at, settings) = guilds.get(&guild)?;
+        (at.elapsed() < Duration::from_secs(60)).then(|| settings.clone())
+    }
+
+    fn put(&self, guild: u64, settings: Arc<graphite_services::GuildSettings>) {
+        if let Ok(mut guilds) = self.0.lock() {
+            if guilds.len() > 50_000 {
+                guilds.clear();
+            }
+            guilds.insert(guild, (std::time::Instant::now(), settings));
+        }
+    }
+}
+
+/// The `input` of a `/minigame` interaction, or of a game's own command.
+fn slash_game_input(command: &serenity::all::CommandInteraction) -> Option<String> {
+    let input = option_words(&command.data.options, &["input"]);
+    match GameCommand::from_token(&command.data.name) {
+        Some(game) => Some(game_input(game, &input)),
+        None => (command.data.name == "minigame").then_some(input),
+    }
 }
 
 #[serenity::async_trait]
@@ -5379,27 +5478,53 @@ impl EventHandler for Handler {
             return;
         };
 
-        let Some(id) = CommandId::from_token(&command.data.name) else {
-            return;
+        let input = slash_game_input(&command);
+        let id = match (&input, CommandId::from_token(&command.data.name)) {
+            (Some(_), _) => CommandId::Minigame,
+            (None, Some(id)) => id,
+            (None, None) => return,
         };
+        let input = input.unwrap_or_default();
         let allowed = self
             .ingress
             .allow(command.user.id.get(), std::time::Instant::now());
         let special = if !allowed {
             Some(Reply::private(TOO_FAST))
-        } else if let Some(reply) = self.wordchain_config(&command).await {
+        } else if let Some(reply) = self.wordchain_config(&command, &input).await {
             Some(reply)
+        } else if id == CommandId::Config {
+            Some(self.guild_config(&command).await)
         } else if id == CommandId::ChatXp {
             Some(self.chat_xp_config(&command).await)
-        } else if let Some(reply) = self.ambient_config(&command).await {
+        } else if let Some(reply) = self.ambient_config(&command, &input).await {
             Some(reply)
+        } else if id == CommandId::Minigame
+            && let Some(reply) = self
+                .games_refused(
+                    command.guild_id.map(|guild| guild.get()),
+                    command.channel_id.get(),
+                    &input,
+                )
+                .await
+        {
+            Some(reply)
+        } else if id == CommandId::Minigame {
+            self.bomb_slash(&ctx.http, &command, &input).await
         } else {
-            self.bomb_slash(&ctx.http, &command).await
+            None
         };
+        if let Some(guild) = command.guild_id {
+            self.remember_guild_player(guild.get(), command.user.id.get())
+                .await;
+        }
         let reply = if let Some(reply) = special {
             reply
         } else {
-            let payload = slash_payload(id, &command.data.options);
+            let payload = if id == CommandId::Minigame {
+                text_payload(id, &input)
+            } else {
+                slash_payload(id, &command.data.options)
+            };
             let request = CommandRequest {
                 id,
                 payload,
@@ -5431,7 +5556,18 @@ impl EventHandler for Handler {
         if bot_user_id == 0 {
             return;
         }
-        let parsed = parse_text_command(&message.content, bot_user_id, None);
+        let guild = message.guild_id.map(|guild| guild.get());
+        let settings = match guild {
+            Some(guild) => self.guild_settings(guild).await,
+            None => None,
+        };
+        let parsed = parse_text_command(
+            &message.content,
+            bot_user_id,
+            settings
+                .as_ref()
+                .and_then(|settings| settings.prefix.as_deref()),
+        );
         let is_command = parsed.is_some()
             || ["op", "appeal", "verify"]
                 .iter()
@@ -5504,15 +5640,31 @@ impl EventHandler for Handler {
             }
             return;
         };
-        if parsed.id == CommandId::Minigame
-            && let Some(reply) = self.bomb_text(&ctx.http, &message, parsed.args).await
+        if let Some(guild) = guild {
+            self.remember_guild_player(guild, message.author.id.get())
+                .await;
+        }
+        let args = match parsed.game {
+            Some(game) => game_input(game, parsed.args),
+            None => parsed.args.to_owned(),
+        };
+        let game_reply = if parsed.id != CommandId::Minigame {
+            None
+        } else if let Some(reply) = self
+            .games_refused(guild, message.channel_id.get(), &args)
+            .await
         {
+            Some(reply)
+        } else {
+            self.bomb_text(&ctx.http, &message, &args).await
+        };
+        if let Some(reply) = game_reply {
             if let Err(error) = message.reply(&ctx.http, reply.content).await {
                 warn!(%error, "failed to respond to a Bomb Party command");
             }
             return;
         }
-        let payload = text_payload(parsed.id, parsed.args);
+        let payload = text_payload(parsed.id, &args);
         let request = CommandRequest {
             id: parsed.id,
             payload,
@@ -5550,7 +5702,26 @@ async fn bomb_party_sweeper(app: Arc<App>, http: Arc<serenity::http::Http>) {
                 Err(error) => warn!(%error, "detector run failed"),
             }
         }
+        if ticks % 15 == 3
+            && let Err(error) =
+                graphite_services::collect_ready_notifications_v1(app.store.pool()).await
+        {
+            warn!(%error, "finished-job notifications failed");
+        }
+        if ticks % 5 == 2 {
+            match graphite_services::take_notification_deliveries_v1(app.store.pool()).await {
+                Ok(deliveries) => {
+                    for delivery in deliveries {
+                        deliver_notification(&http, &delivery).await;
+                    }
+                }
+                Err(error) => warn!(%error, "notification delivery failed"),
+            }
+        }
         if ticks % 3_600 == 1 {
+            if let Err(error) = graphite_services::purge_notifications_v1(app.store.pool()).await {
+                warn!(%error, "notification purge failed");
+            }
             match graphite_services::reports_purge_v1(app.store.pool()).await {
                 Ok(0) => {}
                 Ok(purged) => info!(purged, "purged expired content-report evidence"),
@@ -5654,6 +5825,25 @@ async fn bomb_party_sweeper(app: Arc<App>, http: Arc<serenity::http::Http>) {
             }
             Err(error) => warn!(%error, "Bomb Party sweep failed"),
         }
+    }
+}
+
+/// Sends one notification. The inbox keeps it, so a closed DM is not an error.
+async fn deliver_notification(
+    http: &serenity::http::Http,
+    delivery: &graphite_services::NotificationDelivery,
+) {
+    let text = render_notification(&delivery.notification);
+    if delivery.direct_message {
+        let user = serenity::all::UserId::new(delivery.discord_user_id);
+        match user.create_dm_channel(http).await {
+            Ok(dm) => post_text(http, dm.id.get(), Some(text.clone())).await,
+            Err(error) => info!(%error, "a notification stays in the inbox only"),
+        }
+    }
+    if let Some(channel) = delivery.channel_id {
+        let text = format!("<@{}> {text}", delivery.discord_user_id);
+        post_text(http, channel, Some(text)).await;
     }
 }
 
@@ -6446,13 +6636,8 @@ impl Handler {
         &self,
         http: &serenity::http::Http,
         command: &serenity::all::CommandInteraction,
+        input: &str,
     ) -> Option<Reply> {
-        let input = command.data.options.iter().find_map(|option| {
-            match (option.name.as_str(), &option.value) {
-                ("input", CommandDataOptionValue::String(value)) => Some(value.as_str()),
-                _ => None,
-            }
-        })?;
         let Some(guild) = command.guild_id else {
             let lower = input.trim().to_ascii_lowercase();
             return (lower.starts_with("bomb")
@@ -6463,7 +6648,8 @@ impl Handler {
                 || lower.starts_with("groom")
                 || lower.starts_with("hroom")
                 || lower.starts_with("relay")
-                || lower.starts_with("mrush"))
+                || lower.starts_with("mrush")
+                || lower.starts_with("werewolf"))
             .then(|| Reply::private("Multiplayer games are played inside a server channel."));
         };
         self.bomb_command(
@@ -7619,13 +7805,12 @@ impl Handler {
     }
 
     /// `/minigame input:ambient <en|vi|off>`: needs Manage Channels in the channel's guild.
-    async fn ambient_config(&self, command: &serenity::all::CommandInteraction) -> Option<Reply> {
-        let input = command.data.options.iter().find_map(|option| {
-            match (option.name.as_str(), &option.value) {
-                ("input", CommandDataOptionValue::String(value)) => Some(value.to_lowercase()),
-                _ => None,
-            }
-        })?;
+    async fn ambient_config(
+        &self,
+        command: &serenity::all::CommandInteraction,
+        input: &str,
+    ) -> Option<Reply> {
+        let input = input.to_lowercase();
         let setting = input.strip_prefix("ambient")?.trim().to_owned();
         let (Some(guild), Some(member)) = (command.guild_id, command.member.as_ref()) else {
             return Some(Reply::private(
@@ -7679,6 +7864,78 @@ impl Handler {
     }
 
     /// `/chatxp state:<on|off>`: needs Manage Channels in the channel's guild.
+    async fn guild_settings(&self, guild: u64) -> Option<Arc<graphite_services::GuildSettings>> {
+        if let Some(settings) = self.guilds.get(guild) {
+            return Some(settings);
+        }
+        match graphite_services::guild_settings_v1(self.app.store.pool(), guild).await {
+            Ok(settings) => {
+                let settings = Arc::new(settings);
+                self.guilds.put(guild, settings.clone());
+                Some(settings)
+            }
+            Err(error) => {
+                warn!(%error, "server settings lookup failed");
+                None
+            }
+        }
+    }
+
+    async fn remember_guild_player(&self, guild: u64, user: u64) {
+        if self
+            .guild_players
+            .throttle(guild.rotate_left(17) ^ user, 3_600)
+            && let Err(error) =
+                graphite_services::record_guild_player_v1(self.app.store.pool(), guild, user).await
+        {
+            warn!(%error, "server player write failed");
+        }
+    }
+
+    /// A refusal when the server limits Minigames to other channels. Leaving is always possible.
+    async fn games_refused(&self, guild: Option<u64>, channel: u64, input: &str) -> Option<Reply> {
+        let settings = self.guild_settings(guild?).await?;
+        if settings.allows_games_in(channel) || input.to_ascii_lowercase().ends_with(" leave") {
+            return None;
+        }
+        let channels: Vec<String> = settings
+            .game_channels
+            .iter()
+            .map(|channel| format!("<#{channel}>"))
+            .collect();
+        Some(Reply::private(format!(
+            "This server plays Minigames in {}.",
+            channels.join(" ")
+        )))
+    }
+
+    /// `/config`: needs Manage Guild.
+    async fn guild_config(&self, command: &serenity::all::CommandInteraction) -> Reply {
+        let (Some(guild), Some(member)) = (command.guild_id, command.member.as_ref()) else {
+            return Reply::private("Server settings are changed inside the server.");
+        };
+        if !member
+            .permissions
+            .is_some_and(|permissions| permissions.manage_guild())
+        {
+            return Reply::private("Changing server settings needs the Manage Server permission.");
+        }
+        let options = named_options(&command.data.options);
+        let (reply, settings) = self
+            .app
+            .config_reply(
+                guild.get(),
+                command.channel_id.get(),
+                command.user.id.get(),
+                &options,
+            )
+            .await;
+        if let Some(settings) = settings {
+            self.guilds.put(guild.get(), Arc::new(settings));
+        }
+        reply
+    }
+
     async fn chat_xp_config(&self, command: &serenity::all::CommandInteraction) -> Reply {
         let (Some(guild), Some(member)) = (command.guild_id, command.member.as_ref()) else {
             return Reply::private("Chat XP is set up inside a server channel.");
@@ -7736,6 +7993,16 @@ impl Handler {
         .await
         {
             Ok(Some(receipt)) if receipt.level_after > receipt.level_before => {
+                let announce = match message.guild_id {
+                    Some(guild) => self
+                        .guild_settings(guild.get())
+                        .await
+                        .is_none_or(|settings| settings.level_messages),
+                    None => true,
+                };
+                if !announce {
+                    return;
+                }
                 let text = format!(
                     "Level {}! +{} Money.",
                     receipt.level_after, receipt.level_money_reward
@@ -7750,13 +8017,12 @@ impl Handler {
     }
 
     /// `/minigame input:wordchain <en|vi|off>`: needs Manage Channels in the channel's guild.
-    async fn wordchain_config(&self, command: &serenity::all::CommandInteraction) -> Option<Reply> {
-        let input = command.data.options.iter().find_map(|option| {
-            match (option.name.as_str(), &option.value) {
-                ("input", CommandDataOptionValue::String(value)) => Some(value.to_lowercase()),
-                _ => None,
-            }
-        })?;
+    async fn wordchain_config(
+        &self,
+        command: &serenity::all::CommandInteraction,
+        input: &str,
+    ) -> Option<Reply> {
+        let input = input.to_lowercase();
         let setting = input.strip_prefix("wordchain")?.trim().to_owned();
         let (Some(guild), Some(member)) = (command.guild_id, command.member.as_ref()) else {
             return Some(Reply::private(
@@ -7854,20 +8120,14 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
             CommandPayload::Words(option_words(options, &["action", "gear", "top_up"]))
         }
         CommandId::Reroll => CommandPayload::Words(option_words(options, &["gear", "money"])),
+        CommandId::Profile => CommandPayload::Words(option_words(options, &["user"])),
+        CommandId::Notifications => {
+            CommandPayload::Words(option_words(options, &["category", "delivery"]))
+        }
+        CommandId::Appeal => CommandPayload::Words(option_words(options, &["case", "statement"])),
         CommandId::Open => CommandPayload::Words(option_words(options, &["item", "quantity"])),
         CommandId::Lottery => CommandPayload::Words(option_words(options, &["tickets"])),
-        CommandId::Settings => CommandPayload::Words(
-            options
-                .iter()
-                .filter_map(|option| match &option.value {
-                    CommandDataOptionValue::String(value) => {
-                        Some(format!("{} {value}", option.name))
-                    }
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join(" "),
-        ),
+        CommandId::Settings => CommandPayload::Words(named_options(options)),
         CommandId::Equip | CommandId::Unequip | CommandId::Unbind => {
             let item_id = options.iter().find_map(|option| {
                 if option.name == "item_id"
@@ -8173,6 +8433,9 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
         | CommandId::Lottery
         | CommandId::Master
         | CommandId::Reroll
+        | CommandId::Profile
+        | CommandId::Notifications
+        | CommandId::Appeal
         | CommandId::Settings => CommandPayload::Words(args.to_owned()),
         CommandId::Equip | CommandId::Unequip | CommandId::Unbind => {
             CommandPayload::ItemId(parse_single_uuid(args))
@@ -8259,6 +8522,24 @@ fn parse_single_uuid(args: &str) -> Option<Uuid> {
     Uuid::parse_str(value).ok()
 }
 
+/// A game's own command; its text means what it means after the game's name in `g`.
+fn game_command(name: &str, description: &str) -> CreateCommand {
+    CreateCommand::new(name)
+        .description(description)
+        .add_option(CreateCommandOption::new(
+            CommandOptionType::String,
+            "input",
+            "Your move or option",
+        ))
+}
+
+fn profile_section_option(name: &str, description: &str) -> CreateCommandOption {
+    graphite_services::PROFILE_FIELDS.iter().fold(
+        CreateCommandOption::new(CommandOptionType::String, name, description),
+        |option, field| option.add_string_choice(field.to_lowercase().replace('_', " "), *field),
+    )
+}
+
 fn item_id_command(name: &str, description: &str) -> CreateCommand {
     CreateCommand::new(name)
         .description(description)
@@ -8290,7 +8571,98 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                 )
                 .required(false),
             ),
-        CreateCommand::new("profile").description("Show your public Graphite profile"),
+        CreateCommand::new("profile")
+            .description("Show a Graphite profile")
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::User,
+                "user",
+                "Whose profile; yours by default",
+            )),
+        CreateCommand::new("stats").description("Show your statistics"),
+        CreateCommand::new("level").description("Show your Account Level and Rebirth"),
+        CreateCommand::new("activity").description("Show your Activity EXP"),
+        CreateCommand::new("achievements").description("Show your achievements"),
+        CreateCommand::new("shop").description("Show what the NPC Shop sells"),
+        CreateCommand::new("npc").description("Show every NPC service"),
+        CreateCommand::new("events").description("Show the running events"),
+        CreateCommand::new("case").description("Show the cases on your account"),
+        CreateCommand::new("appeal")
+            .description("Appeal a guilty verdict within 30 days")
+            .add_option(
+                CreateCommandOption::new(CommandOptionType::Integer, "case", "Case number")
+                    .min_int_value(1)
+                    .required(true),
+            )
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "statement",
+                    "Why the verdict is wrong",
+                )
+                .max_length(500)
+                .required(true),
+            ),
+        CreateCommand::new("notifications")
+            .description("Read your notifications or choose how they arrive")
+            .add_option(
+                graphite_services::NOTIFICATION_CATEGORIES.iter().fold(
+                    CreateCommandOption::new(
+                        CommandOptionType::String,
+                        "category",
+                        "Which notifications to change",
+                    ),
+                    |option, category| option.add_string_choice(category.to_lowercase(), *category),
+                ),
+            )
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "delivery",
+                    "Where they arrive; the inbox keeps them unless off",
+                )
+                .add_string_choice("Off", "off")
+                .add_string_choice("Inbox only", "inbox")
+                .add_string_choice("Direct message", "dm")
+                .add_string_choice("This channel", "channel")
+                .add_string_choice("Direct message and this channel", "both"),
+            ),
+        CreateCommand::new("config")
+            .description("Show or change the settings of this server")
+            .default_member_permissions(serenity::all::Permissions::MANAGE_GUILD)
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::String,
+                "prefix",
+                "A text prefix besides g and graphite, or none",
+            ))
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "level_messages",
+                    "Announce level-ups",
+                )
+                .add_string_choice("On", "on")
+                .add_string_choice("Off", "off"),
+            )
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "games",
+                    "Where Minigames can be played",
+                )
+                .add_string_choice("Allow this channel", "allow")
+                .add_string_choice("Remove this channel", "remove")
+                .add_string_choice("Everywhere", "everywhere"),
+            ),
+        game_command("trivia", "Trivia alone, or `room` for a group"),
+        game_command("wordchain", "Turn WordChain on or off here: en, vi or off"),
+        game_command("wordle", "Wordle: a guess, `daily`, or `room` for a group"),
+        game_command("hangman", "Hangman: a letter, `daily`, or `room` for a group"),
+        game_command("typing", "Typing Race: your text, `room` or `relay`"),
+        game_command("guessr", "Guess the flag: `daily`, `streak` or `room`"),
+        game_command("mathrush", "Math Rush: a number, or `room` for a group"),
+        game_command("bombparty", "Bomb Party: create, join, start or leave"),
+        game_command("twotruths", "Two Truths and a Lie: create, join, start or leave"),
+        game_command("werewolf", "Werewolf in Vietnamese: create, join, start or leave"),
         CreateCommand::new("balance").description("Show your Wallet and Bank balances"),
         CreateCommand::new("bank")
             .description("View Bank or move Money between Wallet and Bank")
@@ -8387,7 +8759,19 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                 )
                 .add_string_choice("Leave the mine", "escape")
                 .add_string_choice("Fight on", "continue"),
-            ),
+            )
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "privacy",
+                    "What other people see on your profile",
+                )
+                .add_string_choice("Everything except exact Money and Activity EXP", "public")
+                .add_string_choice("Level, achievements and Clan", "limited")
+                .add_string_choice("Nothing", "private"),
+            )
+            .add_option(profile_section_option("show", "Show one profile section"))
+            .add_option(profile_section_option("hide", "Hide one profile section")),
         CreateCommand::new("storage")
             .description("Show or buy Wallet, Item Bag and Catch Bag capacity")
             .add_option(
@@ -8572,7 +8956,7 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                 )
                 .required(true),
             ),
-        CreateCommand::new("bind")
+        CreateCommand::new("soulbind")
             .description("SoulBind Netherite or Graphite equipment")
             .add_option(
                 CreateCommandOption::new(
@@ -8676,7 +9060,8 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
             .description("View the Account level leaderboard or change your visibility")
             .add_option(
                 CreateCommandOption::new(CommandOptionType::String, "action", "Default: view")
-                    .add_string_choice("View", "view")
+                    .add_string_choice("Everyone", "view")
+                    .add_string_choice("This server", "server")
                     .add_string_choice("Hide me", "hide")
                     .add_string_choice("Show me", "show"),
             ),
@@ -8687,7 +9072,7 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                 "input",
                 "math, wordle, hangman, a guess, skip, wordchain en|vi|off or ambient en|vi|off",
             )),
-        CreateCommand::new("quests")
+        CreateCommand::new("quest")
             .description("View, claim or reroll your Daily and Weekly quests")
             .add_option(
                 CreateCommandOption::new(CommandOptionType::String, "action", "Default: view")
@@ -8925,6 +9310,8 @@ async fn main() -> Result<()> {
         sweeper_started: std::sync::atomic::AtomicBool::new(false),
         dev_guild_id: settings.dev_guild_id,
         bot_user_id: AtomicU64::new(0),
+        guilds: GuildCache::default(),
+        guild_players: ChainCache::default(),
     };
     let intents = GatewayIntents::GUILDS
         | GatewayIntents::GUILD_MESSAGES

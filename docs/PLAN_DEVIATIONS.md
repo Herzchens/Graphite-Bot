@@ -4147,3 +4147,15 @@ The specification fixes the probabilities, Master prices, enchant effects and co
 ## Migrations are LF on every platform
 
 sqlx checksums the bytes of each migration. Without `.gitattributes`, a Windows checkout turned them into CRLF, so a database migrated by a Windows build refused a Linux build and the reverse (`VersionMismatch`). `migrations/*.sql` is now `eol=lf`. A database first migrated by a CRLF build needs its `_sqlx_migrations.checksum` values replaced once with the SHA-384 of the LF files; the SQL itself is the same.
+
+## Server settings, notifications, privacy and game commands
+
+Migration 0091. Values below are PROPOSED unless the specification fixes them.
+
+- **Server settings**: `/config` needs Manage Server. A prefix has 1 to 5 characters without spaces and cannot start with `/`, `<` or `@`; `g`, `graphite` and a mention always keep working. Limiting Minigames to channels never blocks leaving a game.
+- **Server leaderboard**: it lists people who used the bot in that server, because the bot does not request member lists.
+- **Notifications** are written by database triggers in the transaction of the event, so a committed sale or payment always has its row. Finished jobs and trips are found by polling. The default is the inbox alone, plus a DM for SECURITY and SYSTEM, which cannot be turned off. Unread sales join one row, a row waits 30 seconds before it is sent, and it is sent once: the inbox is the reliable copy. Read rows are deleted after 90 days, except security, job and trip rows. QUEST, EVENT and ACHIEVEMENT have no source yet.
+- **Profiles** look the same to their owner as to others. Money and Activity EXP are private by default. Net Worth is public by default but rounded down to two digits unless the balance is public too, because someone who owns only Money would otherwise show the exact amount.
+- **Net Worth** counts Money (with trade escrow, less liability), stacks, active listings and items in open trades at the system appraisal, fish at their stored value, books, forged gear, and machines at what they cost. Starter gear is worth nothing. Materials reserved by a running job are not counted.
+- **Restricted accounts** can always read `/case` and `/notifications` and use `/appeal`.
+- **Parser fix**: a message whose first character has several bytes, common in Vietnamese, panicked the message handler, which lost its chat XP and game input.
