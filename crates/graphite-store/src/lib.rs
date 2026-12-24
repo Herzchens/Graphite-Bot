@@ -293,7 +293,7 @@ impl PgStore {
         };
 
         let player_row = sqlx::query(
-            "SELECT id, created_at FROM players WHERE discord_user_id = $1 AND status <> 'DELETED' FOR UPDATE",
+            "SELECT id, created_at FROM players WHERE discord_user_id = $1 AND status <> 'DELETED' FOR NO KEY UPDATE",
         )
         .bind(discord_user_id)
         .fetch_optional(&mut *tx)

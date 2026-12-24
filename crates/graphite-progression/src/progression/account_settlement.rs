@@ -398,7 +398,7 @@ async fn lock_account_xp_state(
     player_id: Uuid,
 ) -> Result<LockedAccountXpState, AccountXpSettlementError> {
     let player = sqlx::query(
-        "SELECT discord_user_id, status FROM players WHERE id = $1 AND status <> 'DELETED' FOR UPDATE",
+        "SELECT discord_user_id, status FROM players WHERE id = $1 AND status <> 'DELETED' FOR NO KEY UPDATE",
     )
     .bind(player_id)
     .fetch_optional(&mut **tx)

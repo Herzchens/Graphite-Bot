@@ -137,7 +137,7 @@ pub async fn commit_enchant_removal_request_v1(
     };
     // Lock order: operation -> balance -> player -> items, as applying a book does.
     lock_new_wallet_spend_context(&mut tx, operation_id, player_id).await?;
-    sqlx::query("SELECT 1 FROM players WHERE id = $1 FOR UPDATE")
+    sqlx::query("SELECT 1 FROM players WHERE id = $1 FOR NO KEY UPDATE")
         .bind(player_id)
         .execute(&mut *tx)
         .await?;

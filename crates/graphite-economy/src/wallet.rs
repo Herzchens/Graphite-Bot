@@ -400,7 +400,7 @@ async fn lock_active_balance(
           JOIN player_balances b ON b.player_id = p.id
          WHERE p.id = $1
            AND p.status <> 'DELETED'
-         FOR UPDATE OF p, b
+         FOR NO KEY UPDATE OF p, b
         "#,
     )
     .bind(player_id)

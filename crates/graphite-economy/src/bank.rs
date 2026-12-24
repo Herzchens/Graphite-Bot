@@ -399,7 +399,7 @@ async fn lock_player(
           JOIN player_balances b ON b.player_id = p.id
          WHERE p.discord_user_id = $1
            AND p.status <> 'DELETED'
-         FOR UPDATE OF p, b
+         FOR NO KEY UPDATE OF p, b
         "#,
     )
     .bind(discord_user_id)

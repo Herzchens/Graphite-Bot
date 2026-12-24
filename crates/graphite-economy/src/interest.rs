@@ -270,7 +270,7 @@ async fn lock_interest_player_by_discord(
           JOIN bank_interest_state s ON s.player_id = p.id
          WHERE p.discord_user_id = $1
            AND p.status <> 'DELETED'
-         FOR UPDATE OF p, b, s
+         FOR NO KEY UPDATE OF p, b, s
         "#,
     )
     .bind(discord_user_id)
@@ -302,7 +302,7 @@ async fn lock_interest_player_by_id(
           JOIN bank_interest_state s ON s.player_id = p.id
          WHERE p.id = $1
            AND p.status <> 'DELETED'
-         FOR UPDATE OF p, b, s
+         FOR NO KEY UPDATE OF p, b, s
         "#,
     )
     .bind(player_id)

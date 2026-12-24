@@ -146,7 +146,7 @@ pub async fn apply_stack_delivery_mutation(
           JOIN player_storage_profiles s ON s.player_id = p.id
          WHERE p.id = $1
            AND p.status <> 'DELETED'
-         FOR UPDATE OF p, s
+         FOR NO KEY UPDATE OF p, s
         "#,
     )
     .bind(request.player_id)
@@ -327,7 +327,7 @@ pub async fn claim_pending_stack_deliveries(
     let player = sqlx::query(
         "SELECT p.status, s.item_bag_level FROM players p \
            JOIN player_storage_profiles s ON s.player_id = p.id \
-          WHERE p.id = $1 AND p.status <> 'DELETED' FOR UPDATE OF p, s",
+          WHERE p.id = $1 AND p.status <> 'DELETED' FOR NO KEY UPDATE OF p, s",
     )
     .bind(player_id)
     .fetch_optional(&mut **tx)

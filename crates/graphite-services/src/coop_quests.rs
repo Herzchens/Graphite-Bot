@@ -402,10 +402,11 @@ pub async fn commit_coop_request_v1(
     };
     // Balance, progression and player first: this serializes everything one person does here.
     let context = lock_account_xp_settlement_context(&mut tx, operation_id, player_id).await?;
-    let status: String = sqlx::query_scalar("SELECT status FROM players WHERE id = $1 FOR UPDATE")
-        .bind(player_id)
-        .fetch_one(&mut *tx)
-        .await?;
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM players WHERE id = $1 FOR NO KEY UPDATE")
+            .bind(player_id)
+            .fetch_one(&mut *tx)
+            .await?;
     if status != "ACTIVE" {
         return Err(CoopError::NotActive);
     }

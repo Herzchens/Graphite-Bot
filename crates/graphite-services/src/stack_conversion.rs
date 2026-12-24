@@ -299,7 +299,7 @@ async fn convert(
     consumed: Vec<(String, i64)>,
     received: Vec<(String, i64)>,
 ) -> Result<StackConversionReceiptV1, StackConversionError> {
-    sqlx::query("SELECT 1 FROM players WHERE id = $1 FOR UPDATE")
+    sqlx::query("SELECT 1 FROM players WHERE id = $1 FOR NO KEY UPDATE")
         .bind(player_id)
         .execute(&mut *tx)
         .await?;

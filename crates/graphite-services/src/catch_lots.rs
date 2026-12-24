@@ -137,10 +137,11 @@ pub async fn commit_catch_extraction_v1(
             player_id,
         } => (operation_id, player_id),
     };
-    let status: String = sqlx::query_scalar("SELECT status FROM players WHERE id = $1 FOR UPDATE")
-        .bind(player_id)
-        .fetch_one(&mut *tx)
-        .await?;
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM players WHERE id = $1 FOR NO KEY UPDATE")
+            .bind(player_id)
+            .fetch_one(&mut *tx)
+            .await?;
     if status != "ACTIVE" {
         return Err(CatchExtractionError::AccountNotActive(status));
     }

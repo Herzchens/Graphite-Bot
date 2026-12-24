@@ -144,12 +144,13 @@ pub async fn apply_stack_consumption_mutation(
         ));
     }
 
-    let player =
-        sqlx::query("SELECT status FROM players WHERE id = $1 AND status <> 'DELETED' FOR UPDATE")
-            .bind(request.player_id)
-            .fetch_optional(&mut **tx)
-            .await?
-            .ok_or(StackConsumptionMutationError::PlayerNotFound)?;
+    let player = sqlx::query(
+        "SELECT status FROM players WHERE id = $1 AND status <> 'DELETED' FOR NO KEY UPDATE",
+    )
+    .bind(request.player_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(StackConsumptionMutationError::PlayerNotFound)?;
     let status: String = player.try_get("status")?;
     if status != "ACTIVE" {
         return Err(StackConsumptionMutationError::AccountFrozen(status));

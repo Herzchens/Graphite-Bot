@@ -185,7 +185,7 @@ pub async fn apply_unique_item_bag_delivery_mutation(
           JOIN player_storage_profiles s ON s.player_id = p.id
          WHERE p.id = $1
            AND p.status <> 'DELETED'
-         FOR UPDATE OF p, s
+         FOR NO KEY UPDATE OF p, s
         "#,
     )
     .bind(request.player_id)
@@ -413,7 +413,7 @@ pub async fn claim_pending_unique_item_bag_deliveries(
           JOIN player_storage_profiles s ON s.player_id = p.id
          WHERE p.id = $1
            AND p.status <> 'DELETED'
-         FOR UPDATE OF p, s
+         FOR NO KEY UPDATE OF p, s
         "#,
     )
     .bind(player_id)

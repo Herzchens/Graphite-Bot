@@ -4270,3 +4270,9 @@ Migration 0104. PROPOSED values:
 - A pause freezes every running deadline. A restart that took over 5 seconds gives the lost time back.
 - Retired content is never served again; running rounds keep it. Generated content cannot be retired.
 - Eight correct Math Rush answers in a row under 1.5 seconds require `g verify` before the next rewarded run. This opens no case and holds no reward.
+
+## One lock strength for player rows
+
+Every service locks a `players` row with `FOR NO KEY UPDATE`; only account deletion uses `FOR UPDATE`. Each open operation holds a key-share lock on its player through the foreign key. `FOR UPDATE` waits for that lock, so a trade that returned escrow could deadlock with another command of the same player. `NO KEY UPDATE` still excludes every other service that locks the player.
+
+`apps/graphite-bot/tests/ecosystem.rs` found this. It is an ignored test that runs a crowd of simulated players, deliberate races, operator rollbacks and a bot restart on the fake Discord server, then checks Money, escrow, equipment, clan and deadlock invariants. Run it with `cargo test -p graphite-bot --features e2e --test ecosystem -- --ignored --nocapture`; `GRAPHITE_SIM_PLAYERS`, `GRAPHITE_SIM_SECONDS` and `GRAPHITE_SIM_SEED` change its size.
