@@ -1,9 +1,10 @@
 use graphite_services::{
     AutomationError, AutomationPurchase, AutomationTrack, DirectFishingBookPool,
-    FishingDirectBookCandidateV1, Machine, commit_automation_fuel_request_v1,
+    FishingDirectBookCandidateV1, Machine, automation_target_v1, commit_automation_fuel_request_v1,
     commit_automation_purchase_v1, commit_automation_start_v1, commit_automation_tool_request_v1,
     commit_fisher_collect_v1, commit_miner_collect_v1, commit_shop_buy_request_v1,
     direct_fishing_book_pool_members, issue_miner_challenge, load_machine,
+    preview_automation_start_v1,
 };
 use graphite_store::{PgStore, TosDocument};
 use uuid::Uuid;
@@ -172,10 +173,41 @@ async fn unlock_and_upgrade_spend_activity_xp_once_at_the_confirmed_price() {
         commit_automation_start_v1(store.pool(), discord, &key(), miner, 1, 0).await,
         Err(AutomationError::ChallengeFailed)
     ));
-    let (left, right) = issue_miner_challenge(store.pool(), discord, 0)
+    // Without a depth the first target is the Surface, and nothing is spent by looking.
+    assert_eq!(
+        automation_target_v1(store.pool(), discord, miner, false)
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(matches!(
+        preview_automation_start_v1(store.pool(), discord, miner, 1).await,
+        Err(AutomationError::DepthLocked)
+    ));
+    let preview = preview_automation_start_v1(store.pool(), discord, miner, 0)
         .await
         .unwrap();
+    assert_eq!(
+        (
+            preview.cycles,
+            preview.coal,
+            preview.runtime_seconds,
+            preview.wear
+        ),
+        (2, 1, 240, Some(10))
+    );
+    let mine = preview.mine.unwrap();
+    assert_eq!((mine.deepest, mine.density_percent), (0, 100));
+    // The preview replaced the challenge above.
+    let (left, right) = preview.challenge;
     let answer = i32::from(left) + i32::from(right);
+    assert!(
+        load_machine(store.pool(), discord, miner)
+            .await
+            .unwrap()
+            .trip
+            .is_none()
+    );
     let start_key = key();
     let trip = commit_automation_start_v1(store.pool(), discord, &start_key, miner, 0, answer)
         .await
@@ -191,6 +223,17 @@ async fn unlock_and_upgrade_spend_activity_xp_once_at_the_confirmed_price() {
             .unwrap(),
         trip
     );
+    assert!(matches!(
+        load_machine(store.pool(), discord, miner)
+            .await
+            .unwrap()
+            .trip,
+        Some((0, _))
+    ));
+    assert!(matches!(
+        preview_automation_start_v1(store.pool(), discord, miner, 0).await,
+        Err(AutomationError::TripActive)
+    ));
     assert!(matches!(
         commit_automation_tool_request_v1(begin().await, discord, &key(), miner, None).await,
         Err(AutomationError::TripActive)
@@ -541,6 +584,12 @@ async fn fortune_units_of_the_auto_miner_add_geological_pressure() {
         .await
         .unwrap();
     let answer = i32::from(left) + i32::from(right);
+    assert_eq!(
+        automation_target_v1(store.pool(), discord, Machine::Miner, true)
+            .await
+            .unwrap(),
+        3
+    );
     commit_automation_start_v1(store.pool(), discord, &key(), Machine::Miner, 3, answer)
         .await
         .unwrap();
@@ -574,10 +623,9 @@ async fn fortune_units_of_the_auto_miner_add_geological_pressure() {
     // Fortune X makes six units out of five, so a sixth of the ore is extra.
     let extra = ore.iter().sum::<i64>() / 6;
     assert!(extra > 50, "a long trip was expected: {delivered:?}");
-    let quarters = i64::try_from(
-        (i128::from(pressure) * 8_800 * 4 + 500_000_000_000) / 1_000_000_000_000,
-    )
-    .unwrap();
+    let quarters =
+        i64::try_from((i128::from(pressure) * 8_800 * 4 + 500_000_000_000) / 1_000_000_000_000)
+            .unwrap();
     let expected = 4 * (units - extra) + extra;
     let tolerance = 3 * i64::try_from(ore.len()).unwrap();
     assert!(

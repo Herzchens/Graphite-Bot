@@ -36,8 +36,9 @@ pub use automation_fisher::{FisherCollectReceiptV1, commit_fisher_collect_v1};
 mod automation_trip;
 mod catch_sale;
 pub use automation_trip::{
-    MinerCollectReceiptV1, MinerTripReceiptV1, commit_automation_start_v1, commit_miner_collect_v1,
-    issue_miner_challenge,
+    AutomationStartPreviewV1, MinerCollectReceiptV1, MinerStartPreviewV1, MinerTripReceiptV1,
+    automation_target_v1, commit_automation_start_v1, commit_miner_collect_v1,
+    issue_miner_challenge, preview_automation_start_v1,
 };
 mod bait_selection;
 mod bomb_party;
@@ -412,7 +413,7 @@ pub use fishing_aexp::{
     manual_fishing_base_outcome_aexp, manual_fishing_base_treasure_cast_aexp,
 };
 pub use fishing_area::{
-    FishingArea, FishingAreaFirstUnlockPolicy, FishingAreaFirstUnlockPreview,
+    ALL_FISHING_AREAS, FishingArea, FishingAreaFirstUnlockPolicy, FishingAreaFirstUnlockPreview,
     FishingAreaPolicyError, FishingRodForUnlock, fishing_area_first_unlock_policy,
     preview_first_fishing_area_unlock,
 };

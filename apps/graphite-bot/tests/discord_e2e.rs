@@ -322,6 +322,35 @@ async fn public_answers_do_not_show_what_somebody_owns() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_trip_that_cannot_leave_is_refused_before_the_question() {
+    let Some(world) = World::start("trips").await else {
+        return;
+    };
+    let user = player(1);
+    register(&world, &[user]).await;
+    let refused = world.say(user, "g am start").await;
+    assert!(refused.contains("not unlocked"), "{refused}");
+    sqlx::query(
+        "INSERT INTO automation_machines (player_id, machine, fuel_coal) SELECT id, 'MINER', 2 FROM players",
+    )
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    let status = world.slash(user, "autominer", json!([])).await;
+    assert!(
+        status.content.contains("No trip is out"),
+        "{}",
+        status.content
+    );
+    let refused = world.press(user, &status, "Start").await;
+    assert!(
+        refused.content.contains("no tool installed"),
+        "{}",
+        refused.content
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_flood_of_commands_is_refused_for_that_person_only() {
     let Some(world) = World::start("flood").await else {
         return;

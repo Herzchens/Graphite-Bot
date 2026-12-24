@@ -228,6 +228,8 @@ pub struct MachineView {
     pub unlocked: bool,
     pub activity_xp_points: i64,
     pub levels: Vec<(AutomationTrack, u16)>,
+    /// Target index and return time of the trip that is out or waiting to be collected.
+    pub trip: Option<(u8, i64)>,
 }
 
 /// Prices a purchase from the current level and budget. `levels = None` takes every consecutive
@@ -678,9 +680,11 @@ pub async fn load_machine(
 ) -> Result<MachineView, AutomationError> {
     let actor = i64::try_from(discord_user_id).map_err(|_| AutomationError::SnowflakeOutOfRange)?;
     let row = sqlx::query(
-        "SELECT g.activity_xp_points, m.levels, m.fuel_coal, m.tool_item_id FROM players p \
+        "SELECT g.activity_xp_points, m.levels, m.fuel_coal, m.tool_item_id, t.depth_index, \
+                CEIL(EXTRACT(EPOCH FROM t.ends_at))::BIGINT AS ends_at FROM players p \
            JOIN player_progression g ON g.player_id = p.id \
            LEFT JOIN automation_machines m ON m.player_id = p.id AND m.machine = $2 \
+           LEFT JOIN automation_trips t ON t.player_id = p.id AND t.machine = $2 \
           WHERE p.discord_user_id = $1 AND p.status <> 'DELETED'",
     )
     .bind(actor)
@@ -689,7 +693,14 @@ pub async fn load_machine(
     .await?
     .ok_or(AutomationError::PlayerNotFound)?;
     let levels: Option<serde_json::Value> = row.try_get("levels")?;
+    let trip = row
+        .try_get::<Option<i16>, _>("depth_index")?
+        .zip(row.try_get::<Option<i64>, _>("ends_at")?)
+        .map(|(target, ends_at)| u8::try_from(target).map(|target| (target, ends_at)))
+        .transpose()
+        .map_err(|_| AutomationError::InvalidStoredState)?;
     Ok(MachineView {
+        trip,
         unlocked: levels.is_some(),
         tool_item_id: row.try_get("tool_item_id")?,
         fuel_coal: row.try_get::<Option<i32>, _>("fuel_coal")?.unwrap_or(0),

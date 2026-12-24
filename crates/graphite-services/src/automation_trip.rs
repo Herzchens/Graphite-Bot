@@ -21,14 +21,17 @@ use serde_json::json;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
-use crate::manual_mining::{ManualMiningDropV1, apply_fortune, apply_smelt, automation_pickaxe};
+use crate::manual_mining::{
+    AutomationPickaxe, ManualMiningDropV1, apply_fortune, apply_smelt, automation_pickaxe,
+};
 use crate::request_operation::{
     RequestResolution, finalize_request_operation, lock_request_operation,
 };
 use crate::{
     ALL_MINING_DEPTHS, AutomationError, AutomationTrack, EquipmentTier, Machine,
-    MiningNaturalRowClass, apply_mining_disturbance, lock_recovered_mining_pressure,
-    manual_mining_base_aexp, mining_natural_row_class, mining_pickaxe_allows_resource,
+    MiningCapabilityClass, MiningNaturalRowClass, apply_mining_disturbance,
+    lock_recovered_mining_pressure, manual_mining_base_aexp, mining_natural_row_class,
+    mining_pickaxe_allows_resource, mining_pickaxe_max_capability,
     mining_pressure_weighted_natural_rows, physical_block_pressure_contribution,
 };
 
@@ -53,6 +56,140 @@ pub struct MinerCollectReceiptV1 {
     pub drops: Vec<(String, i64)>,
 }
 
+/// What a Start at `target` would use at most; storage or the Experience Pool can end it earlier.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AutomationStartPreviewV1 {
+    /// Mining depth or fishing area index.
+    pub target: u8,
+    pub cycles: i64,
+    pub coal: i64,
+    pub runtime_seconds: i64,
+    /// `None` for the starter Rod, which never wears out.
+    pub wear: Option<i64>,
+    /// Auto Miner only.
+    pub mine: Option<MinerStartPreviewV1>,
+    pub challenge: (u8, u8),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MinerStartPreviewV1 {
+    pub deepest: u8,
+    pub capability: MiningCapabilityClass,
+    /// Ore density left in the selected depth, in percent.
+    pub density_percent: u8,
+}
+
+/// The target of a Start that names none: the open challenge's when it is being answered, else the
+/// one used last (Spec §43).
+pub async fn automation_target_v1(
+    pool: &PgPool,
+    discord_user_id: u64,
+    machine: Machine,
+    answering: bool,
+) -> Result<u8, AutomationError> {
+    let actor = i64::try_from(discord_user_id).map_err(|_| AutomationError::SnowflakeOutOfRange)?;
+    let target: Option<i16> = sqlx::query_scalar(
+        "SELECT COALESCE(CASE WHEN $3 THEN c.depth_index END, m.target_index) FROM players p \
+           JOIN automation_machines m ON m.player_id = p.id AND m.machine = $2 \
+           LEFT JOIN automation_challenges c ON c.player_id = p.id \
+          WHERE p.discord_user_id = $1",
+    )
+    .bind(actor)
+    .bind(machine.code())
+    .bind(answering)
+    .fetch_optional(pool)
+    .await?;
+    u8::try_from(target.ok_or(AutomationError::NotUnlocked)?)
+        .map_err(|_| AutomationError::InvalidStoredState)
+}
+
+/// Checks a Start without spending anything and, when it is possible, issues its challenge.
+pub async fn preview_automation_start_v1(
+    pool: &PgPool,
+    discord_user_id: u64,
+    machine: Machine,
+    target: u8,
+) -> Result<AutomationStartPreviewV1, AutomationError> {
+    let actor = i64::try_from(discord_user_id).map_err(|_| AutomationError::SnowflakeOutOfRange)?;
+    let mut tx = pool.begin().await?;
+    // Account first, like a Start.
+    let player_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM players WHERE discord_user_id = $1 AND status = 'ACTIVE' FOR NO KEY UPDATE",
+    )
+    .bind(actor)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AutomationError::PlayerNotFound)?;
+    let (cycles, coal, runtime_seconds, wear, mine) = match machine {
+        Machine::Miner => {
+            let depth = miner_depth(target)?;
+            let plan = plan_miner(&mut tx, player_id, depth).await?;
+            let pressure = lock_recovered_mining_pressure(&mut tx, player_id, depth).await?;
+            let cycles = plan.projected();
+            (
+                cycles,
+                (cycles * CYCLE_MILLIS + plan.millis_per_coal - 1) / plan.millis_per_coal,
+                cycles * CYCLE_MILLIS / 1_000,
+                Some(
+                    plan.pickaxe
+                        .durability
+                        .min(cycles * i64::from(UNITS_PER_CYCLE)),
+                ),
+                Some(MinerStartPreviewV1 {
+                    deepest: plan.deepest(),
+                    capability: mining_pickaxe_max_capability(plan.pickaxe.tier)?,
+                    density_percent: pressure.band().density_percent,
+                }),
+            )
+        }
+        Machine::Fisher => {
+            let (casts, coal, seconds, wear) =
+                crate::automation_fisher::preview_fisher(&mut tx, player_id, target).await?;
+            (casts, coal, seconds, wear, None)
+        }
+    };
+    let challenge = store_challenge(&mut tx, player_id, target).await?;
+    tx.commit().await?;
+    Ok(AutomationStartPreviewV1 {
+        target,
+        cycles,
+        coal,
+        runtime_seconds,
+        wear,
+        mine,
+        challenge,
+    })
+}
+
+async fn store_challenge(
+    tx: &mut Transaction<'_, Postgres>,
+    player_id: Uuid,
+    target: u8,
+) -> Result<(u8, u8), AutomationError> {
+    let seed = *RootSeed::generate().as_bytes();
+    let (left, right) = (10 + seed[0] % 90, 10 + seed[1] % 90);
+    sqlx::query(
+        "INSERT INTO automation_challenges (player_id, depth_index, answer, expires_at) \
+         VALUES ($1, $2, $3, clock_timestamp() + interval '2 minutes') \
+         ON CONFLICT (player_id) DO UPDATE SET depth_index = EXCLUDED.depth_index, \
+           answer = EXCLUDED.answer, expires_at = EXCLUDED.expires_at",
+    )
+    .bind(player_id)
+    .bind(i16::from(target))
+    .bind(i32::from(left) + i32::from(right))
+    .execute(&mut **tx)
+    .await?;
+    Ok((left, right))
+}
+
+fn miner_depth(index: u8) -> Result<crate::MiningDepth, AutomationError> {
+    ALL_MINING_DEPTHS
+        .get(usize::from(index))
+        .copied()
+        .filter(|depth| depth.index() <= 10)
+        .ok_or(AutomationError::DepthLocked)
+}
+
 /// Issues a fresh arithmetic challenge for a Start at `depth_index`; replaces any earlier one.
 pub async fn issue_miner_challenge(
     pool: &PgPool,
@@ -60,24 +197,17 @@ pub async fn issue_miner_challenge(
     depth_index: u8,
 ) -> Result<(u8, u8), AutomationError> {
     let actor = i64::try_from(discord_user_id).map_err(|_| AutomationError::SnowflakeOutOfRange)?;
-    let seed = *RootSeed::generate().as_bytes();
-    let (left, right) = (10 + seed[0] % 90, 10 + seed[1] % 90);
-    let stored = sqlx::query(
-        "INSERT INTO automation_challenges (player_id, depth_index, answer, expires_at) \
-         SELECT id, $2, $3, clock_timestamp() + interval '2 minutes' FROM players \
-          WHERE discord_user_id = $1 AND status = 'ACTIVE' \
-         ON CONFLICT (player_id) DO UPDATE SET depth_index = EXCLUDED.depth_index, \
-           answer = EXCLUDED.answer, expires_at = EXCLUDED.expires_at",
+    let mut tx = pool.begin().await?;
+    let player_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM players WHERE discord_user_id = $1 AND status = 'ACTIVE' FOR KEY SHARE",
     )
     .bind(actor)
-    .bind(i16::from(depth_index))
-    .bind(i32::from(left) + i32::from(right))
-    .execute(pool)
-    .await?;
-    if stored.rows_affected() != 1 {
-        return Err(AutomationError::PlayerNotFound);
-    }
-    Ok((left, right))
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AutomationError::PlayerNotFound)?;
+    let challenge = store_challenge(&mut tx, player_id, depth_index).await?;
+    tx.commit().await?;
+    Ok(challenge)
 }
 
 /// Verifies the challenge and resolves one trip. A wrong answer consumes the challenge.
@@ -133,17 +263,21 @@ pub async fn commit_automation_start_v1(
     }
     let receipt = match machine {
         Machine::Miner => {
-            let depth = *ALL_MINING_DEPTHS
-                .get(usize::from(depth_index))
-                .filter(|depth| depth.index() <= 10)
-                .ok_or(AutomationError::DepthLocked)?;
-            start(&mut tx, operation_id, player_id, depth).await?
+            start(&mut tx, operation_id, player_id, miner_depth(depth_index)?).await?
         }
         Machine::Fisher => {
             crate::automation_fisher::start_fisher(&mut tx, operation_id, player_id, depth_index)
                 .await?
         }
     };
+    sqlx::query(
+        "UPDATE automation_machines SET target_index = $3 WHERE player_id = $1 AND machine = $2",
+    )
+    .bind(player_id)
+    .bind(machine.code())
+    .bind(i16::from(depth_index))
+    .execute(&mut *tx)
+    .await?;
     finalize_request_operation(
         &mut tx,
         operation_id,
@@ -156,12 +290,43 @@ pub async fn commit_automation_start_v1(
     Ok(receipt)
 }
 
-async fn start(
+struct MinerPlan {
+    levels: serde_json::Value,
+    tool: Uuid,
+    pickaxe: AutomationPickaxe,
+    millis_per_coal: i64,
+    max_cycles: i64,
+}
+
+impl MinerPlan {
+    fn level(&self, track: AutomationTrack) -> i64 {
+        track_level(&self.levels, track)
+    }
+
+    fn deepest(&self) -> u8 {
+        u8::try_from(self.level(AutomationTrack::DeepSeek) / 5).unwrap_or(0)
+    }
+
+    /// The cycles that fuel and the Pickaxe allow.
+    fn projected(&self) -> i64 {
+        self.max_cycles
+            .min((self.pickaxe.durability + 4) / i64::from(UNITS_PER_CYCLE))
+    }
+}
+
+pub(crate) fn track_level(levels: &serde_json::Value, track: AutomationTrack) -> i64 {
+    levels
+        .get(track.code())
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(0)
+}
+
+/// Locks the machine with its Pickaxe and refuses a trip that cannot leave.
+async fn plan_miner(
     tx: &mut Transaction<'_, Postgres>,
-    operation_id: Uuid,
     player_id: Uuid,
     depth: crate::MiningDepth,
-) -> Result<MinerTripReceiptV1, AutomationError> {
+) -> Result<MinerPlan, AutomationError> {
     let machine = sqlx::query(
         "SELECT levels, fuel_coal, tool_item_id FROM automation_machines \
           WHERE player_id = $1 AND machine = 'MINER' FOR UPDATE",
@@ -171,12 +336,7 @@ async fn start(
     .await?
     .ok_or(AutomationError::NotUnlocked)?;
     let levels: serde_json::Value = machine.try_get("levels")?;
-    let level = |track: AutomationTrack| {
-        levels
-            .get(track.code())
-            .and_then(serde_json::Value::as_i64)
-            .unwrap_or(0)
-    };
+    let level = |track: AutomationTrack| track_level(&levels, track);
     if i64::from(depth.index()) > level(AutomationTrack::DeepSeek) / 5 {
         return Err(AutomationError::DepthLocked);
     }
@@ -201,6 +361,31 @@ async fn start(
     if max_cycles == 0 {
         return Err(AutomationError::NoFuel);
     }
+    Ok(MinerPlan {
+        levels,
+        tool,
+        pickaxe,
+        millis_per_coal,
+        max_cycles,
+    })
+}
+
+async fn start(
+    tx: &mut Transaction<'_, Postgres>,
+    operation_id: Uuid,
+    player_id: Uuid,
+    depth: crate::MiningDepth,
+) -> Result<MinerTripReceiptV1, AutomationError> {
+    let plan = plan_miner(tx, player_id, depth).await?;
+    let projected = plan.projected();
+    let level = |track: AutomationTrack| plan.level(track);
+    let MinerPlan {
+        tool,
+        ref pickaxe,
+        millis_per_coal,
+        max_cycles,
+        ..
+    } = plan;
     let slots = 12 + level(AutomationTrack::Storage) * 2 / 5;
     let pool_cap = 4_000 + 200 * level(AutomationTrack::ExperiencePool);
     let radar = 1.0 - (-(level(AutomationTrack::Radar) as f64) / 70.0).exp();
@@ -226,7 +411,6 @@ async fn start(
     let (roll_min, roll_max) = pickaxe.rolls;
     // One Drill check per trip, 25% into the projected runtime: min(20%, 0.2% per level).
     let drill = level(AutomationTrack::Drill).min(100);
-    let projected = max_cycles.min((pickaxe.durability + 4) / i64::from(UNITS_PER_CYCLE));
     let drill_from = (draw("automation.miner.v1.drill".to_owned(), 500)?
         < u64::try_from(drill).unwrap_or(0))
     .then_some((projected + 3) / 4);

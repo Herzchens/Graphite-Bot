@@ -21,6 +21,7 @@ use serde_json::json;
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
+use crate::automation_trip::track_level;
 use crate::fishing_book_delivery::deliver_direct_book;
 use crate::fishing_fish_candidate::fish_candidate;
 use crate::fishing_leveled_kernels::branch_factors_permille;
@@ -65,12 +66,25 @@ pub struct FisherCollectReceiptV1 {
     pub remaining: i64,
 }
 
-pub(crate) async fn start_fisher(
+struct FisherPlan {
+    levels: serde_json::Value,
+    tool: Uuid,
+    area: FishingArea,
+    tier: EquipmentTier,
+    upgrade_level: i64,
+    durability: i64,
+    enchants: RodEnchants,
+    cast_millis: i64,
+    millis_per_coal: i64,
+    max_casts: i64,
+}
+
+/// Locks the machine with its Rod and refuses a trip that cannot leave.
+async fn plan_fisher(
     tx: &mut Transaction<'_, Postgres>,
-    operation_id: Uuid,
     player_id: Uuid,
     area_index: u8,
-) -> Result<MinerTripReceiptV1, AutomationError> {
+) -> Result<FisherPlan, AutomationError> {
     let &(area, area_code) = FISHING_AREAS
         .get(usize::from(area_index))
         .ok_or(AutomationError::DepthLocked)?;
@@ -83,12 +97,6 @@ pub(crate) async fn start_fisher(
     .await?
     .ok_or(AutomationError::NotUnlocked)?;
     let levels: serde_json::Value = machine.try_get("levels")?;
-    let level = |track: AutomationTrack| {
-        levels
-            .get(track.code())
-            .and_then(serde_json::Value::as_i64)
-            .unwrap_or(0)
-    };
     if area_index > 0 {
         let unlocked: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM player_fishing_area_unlocks WHERE player_id = $1 AND area = $2)",
@@ -134,8 +142,68 @@ pub(crate) async fn start_fisher(
     if starter && area != FishingArea::StarterPool {
         return Err(AutomationError::StarterRodOutsidePool);
     }
+    let enchants = rod_enchants(enchants.as_ref()).ok_or(AutomationError::UnsupportedTool)?;
+    // Lure is 1.5% action speed per level; automation never casts faster than every 24 s.
+    let cast_millis = (CAST_MILLIS * 1_000 / (1_000 + 15 * enchants.lure)).max(24_000);
+    let tier = crate::fishing_rod_state::ordinary_rod_tier_from_definition(&data)
+        .ok_or(AutomationError::UnsupportedTool)?;
+
+    let coal = i64::from(machine.try_get::<i32, _>("fuel_coal")?);
+    let millis_per_coal = 720_000 + 4_608 * track_level(&levels, AutomationTrack::Fuel);
+    let max_casts = coal * millis_per_coal / cast_millis;
+    if max_casts == 0 {
+        return Err(AutomationError::NoFuel);
+    }
+    Ok(FisherPlan {
+        levels,
+        tool,
+        area,
+        tier,
+        upgrade_level,
+        durability,
+        enchants,
+        cast_millis,
+        millis_per_coal,
+        max_casts,
+    })
+}
+
+/// `(casts, Coal, seconds, Rod wear)` that a trip can use at most.
+pub(crate) async fn preview_fisher(
+    tx: &mut Transaction<'_, Postgres>,
+    player_id: Uuid,
+    area_index: u8,
+) -> Result<(i64, i64, i64, Option<i64>), AutomationError> {
+    let plan = plan_fisher(tx, player_id, area_index).await?;
+    let casts = plan.max_casts.min(plan.durability);
+    Ok((
+        casts,
+        (casts * plan.cast_millis + plan.millis_per_coal - 1) / plan.millis_per_coal,
+        casts * plan.cast_millis / 1_000,
+        (plan.durability < crate::automation_trip::UNBREAKABLE).then_some(casts),
+    ))
+}
+
+pub(crate) async fn start_fisher(
+    tx: &mut Transaction<'_, Postgres>,
+    operation_id: Uuid,
+    player_id: Uuid,
+    area_index: u8,
+) -> Result<MinerTripReceiptV1, AutomationError> {
+    let FisherPlan {
+        levels,
+        tool,
+        area,
+        tier,
+        upgrade_level,
+        durability,
+        enchants,
+        cast_millis,
+        millis_per_coal,
+        max_casts,
+    } = plan_fisher(tx, player_id, area_index).await?;
+    let level = |track: AutomationTrack| track_level(&levels, track);
     let RodEnchants {
-        lure,
         unbreaking,
         strengthen,
         luck,
@@ -145,18 +213,8 @@ pub(crate) async fn start_fisher(
         luck_of_the_sea,
         multicatch,
         bait_rack,
-    } = rod_enchants(enchants.as_ref()).ok_or(AutomationError::UnsupportedTool)?;
-    // Lure is 1.5% action speed per level; automation never casts faster than every 24 s.
-    let cast_millis = (CAST_MILLIS * 1_000 / (1_000 + 15 * lure)).max(24_000);
-    let tier = crate::fishing_rod_state::ordinary_rod_tier_from_definition(&data)
-        .ok_or(AutomationError::UnsupportedTool)?;
-
-    let coal = i64::from(machine.try_get::<i32, _>("fuel_coal")?);
-    let millis_per_coal = 720_000 + 4_608 * level(AutomationTrack::Fuel);
-    let max_casts = coal * millis_per_coal / cast_millis;
-    if max_casts == 0 {
-        return Err(AutomationError::NoFuel);
-    }
+        ..
+    } = enchants;
     let capacity_grams = (150 + 10 * level(AutomationTrack::Storage)) * 1_000;
     let pool_cap = 3_000 + 160 * level(AutomationTrack::ExperiencePool);
     let strength = level(AutomationTrack::Strength);

@@ -14,6 +14,16 @@ pub enum FishingArea {
     Abyss,
 }
 
+/// Every area, in the order in which they open.
+pub const ALL_FISHING_AREAS: [FishingArea; 6] = [
+    FishingArea::StarterPool,
+    FishingArea::River,
+    FishingArea::Lake,
+    FishingArea::Coast,
+    FishingArea::DeepSea,
+    FishingArea::Abyss,
+];
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum FishingRodForUnlock {
