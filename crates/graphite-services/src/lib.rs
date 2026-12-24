@@ -1,22 +1,32 @@
 mod account_deletion;
+mod achievements;
 mod action_speed;
 mod advanced_forge_jobs;
 mod aquarium;
 mod automation;
 mod automation_fisher;
+mod catch_lots;
 mod chat_xp;
 mod coop_quests;
 mod enchant_remove;
 mod guessr_room;
 mod guessr_solo;
 mod guessr_streak;
+mod liability;
 mod lottery;
+mod rollback;
+pub use liability::{LiabilityError, repay_due_liabilities_v1, repay_liability_v1};
+pub use rollback::{
+    RollbackError, RollbackOutcome, RollbackPlayer, RollbackReceiptV1, rollback_operation_v1,
+};
+mod mob_chest;
 mod stack_conversion;
 mod storage_upgrade;
 mod trash;
 mod trivia_ambient;
 mod trivia_room;
 mod trivia_solo;
+mod unique_transfer;
 pub mod werewolf;
 pub mod werewolf_narration;
 mod werewolf_room;
@@ -39,6 +49,7 @@ mod combat_encounter;
 mod combat_monsters;
 mod combat_rewards;
 mod content_report;
+mod content_retirement;
 mod daily_guessr;
 mod daily_hangman;
 mod daily_wordle;
@@ -130,6 +141,7 @@ mod mending;
 mod minigame_envelope;
 mod minigame_records;
 mod minigame_room;
+mod minigame_system;
 mod mining_aexp;
 mod mining_capability;
 mod mining_death;
@@ -159,6 +171,8 @@ mod quest_policy;
 mod repair;
 mod repair_jobs;
 mod request_operation;
+mod reward_hold;
+pub use reward_hold::held_rewards_resolve_v1;
 mod reroll;
 mod reservation;
 mod shadow_walker_mutation;
@@ -200,6 +214,12 @@ pub use account_deletion::{
     AccountDeletionError, AccountDeletionReceiptV1, commit_account_deletion_v1,
     expire_deletion_cooldowns_v1,
 };
+pub use achievements::{
+    ACHIEVEMENT_PICKS, ACHIEVEMENTS, AchievementBoard, AchievementCategory, AchievementError,
+    AchievementProgress, Showcase, TitleList, WorldFirst, achievement_board_v1,
+    achievement_sweep_v1, equip_title_v1, profile_showcase_v1, select_achievements_v1,
+    title_list_v1,
+};
 pub use action_speed::{
     ActionSpeedBonus, ActionSpeedPolicyError, BASE_REPEATABLE_MANUAL_REWARD_ACTION_COOLDOWN_MILLIS,
     MAX_SHARED_ACTION_SPEED_BONUS_DENOMINATOR, MAX_SHARED_ACTION_SPEED_BONUS_NUMERATOR,
@@ -230,12 +250,14 @@ pub use bomb_party::{
     bomb_party_leave_v1, bomb_party_load_active_v1, bomb_party_start_v1, bomb_party_submit_v1,
     bomb_party_sweep_v1,
 };
+pub use catch_lots::{CatchExtractionError, CatchExtractionReceiptV1, commit_catch_extraction_v1};
 pub use catch_sale::{
     CATCH_SALE_OPERATION_KIND, CATCH_SALE_OPERATION_POLICY_VERSION, CatchSaleError,
     CatchSaleReceiptV1, catch_sale_request_hash_v1, commit_catch_sale_request_v1,
 };
 pub use chat_xp::{
-    ChatXpError, ChatXpReceiptV1, commit_chat_xp_v1, eligible_chat_text, set_chat_xp_channel_v1,
+    CHAT_XP_MODIFIER_BPS, ChatXpError, ChatXpReceiptV1, commit_chat_xp_v1, eligible_chat_text,
+    set_chat_xp_channel_v1,
 };
 pub use clan::{
     ClanAction, ClanError, ClanJoinMode, ClanMemberView, ClanQuestView, ClanReceiptV1, ClanView,
@@ -281,6 +303,11 @@ pub use content_report::{
     ContentReport, ReportCategory, ReportError, ReportOutcome, report_close_v1, report_get_v1,
     report_hold_v1, report_truths_v1, reports_open_v1, reports_purge_v1,
 };
+pub use content_retirement::{
+    RetireError, content_find_v1, content_restore_v1, content_retire_statements_v1,
+    content_retire_v1, content_retirement_load_v1,
+};
+pub use coop_quests::quest_ready_sweep_v1;
 pub use coop_quests::{
     CoopAction, CoopError, CoopMember, CoopOffer, CoopParty, CoopReceiptV1, CoopView,
     GUILD_QUEST_GOAL, GUILD_QUEST_MIN_ACTIONS, GUILD_QUEST_MIN_MEMBERS, GlobalObjective,
@@ -680,7 +707,7 @@ pub use guessr_streak::{
 };
 pub use guild_settings::{
     GuildSettings, GuildSettingsChange, GuildSettingsError, change_guild_settings_v1,
-    guild_locales_v1, guild_settings_v1, record_guild_player_v1,
+    guild_locales_v1, guild_settings_v1, record_guild_player_v1, set_partner_xp_modifier_v1,
 };
 pub use hangman_room::{
     HangmanRaceGuess, HangmanRoomEvent, HangmanRoomMode, hangman_coop_channel_active,
@@ -749,7 +776,13 @@ pub use minigame_envelope::{EnvelopeError, MinigameRewardV1};
 pub use minigame_records::{MinigameRecord, minigame_records_v1};
 pub use minigame_room::{
     RoomAction, RoomView, drop_room_v1, find_room_v1, finished_room_threads_v1, is_room_thread_v1,
-    place_room_v1, room_action_v1, room_thread_closed_v1, room_view_v1,
+    place_room_v1, room_action_v1, room_again_v1, room_code_v1, room_fill_v1, room_redeem_code_v1,
+    room_thread_closed_v1, room_unqueue_v1, room_view_v1, room_wait_v1, room_watch_v1,
+    rooms_to_offer_again_v1,
+};
+pub use minigame_system::{
+    minigames_heartbeat_v1, minigames_pause_v1, minigames_paused, minigames_recover_v1,
+    minigames_resume_v1,
 };
 pub use mining_aexp::manual_mining_base_aexp;
 pub use mining_capability::{
@@ -801,6 +834,7 @@ pub use mining_special_proc::{
     MiningNukeProcPolicy, MiningSpecialProcPolicyError, MiningTrenchProcPolicy,
     mining_nuke_proc_policy, mining_trench_proc_policy,
 };
+pub use mob_chest::{ChestGood, ChestPayout, ChestPrices, MobChestError, resolve_chest_entry};
 pub use modifier_registry::{
     Automation, CRIT_DAMAGE_CAP_BP, CRIT_DAMAGE_PIERCING_CAP_BP, CRIT_RATE_CAP_BP,
     CRIT_RATE_PIERCING_CAP_BP, CombinedModifier, DODGE_CAP_BP, FISHING_EV_GUARDRAIL_HUNDREDTHS,
@@ -841,7 +875,7 @@ pub use pending_claim::{PendingClaimError, claim_pending_deliveries_v1};
 pub use player_settings::{
     PROFILE_FIELDS, PlayerSettings, PlayerSettingsError, PrivacyChange, TIMEZONE_COOLDOWN_DAYS,
     TotemPolicy, change_privacy_v1, player_locale_v1, player_settings_v1, public_profile_fields_v1,
-    set_locale_v1, set_timezone_v1, set_totem_policy_v1,
+    set_auto_pull_v1, set_locale_v1, set_timezone_v1, set_totem_policy_v1,
 };
 pub use player_stats::{
     LEADERBOARD_SIZE, Leaderboard, LeaderboardEntry, PlayerStats, PlayerStatsError,
@@ -970,7 +1004,7 @@ pub use trivia_room::{
 };
 pub use trivia_solo::{
     TriviaDifficulty, TriviaError, TriviaInput, TriviaLanguage, TriviaReceiptV1, TriviaStatus,
-    commit_trivia_request_v1,
+    commit_trivia_request_v1, trivia_topics,
 };
 pub use two_truths::{
     TruthsEvent, TruthsOutcome, truths_create_v1, truths_join_v1, truths_leave_v1, truths_start_v1,
@@ -988,6 +1022,7 @@ pub use typing_relay::{
     RelayEvent, relay_channel_active, relay_create_v1, relay_join_v1, relay_leave_v1,
     relay_load_active_v1, relay_start_v1, relay_submit_v1, relay_sweep_v1,
 };
+pub use unique_transfer::UniqueTransferError;
 pub use upgrade_aexp::{
     UPGRADE_AEXP_ALGORITHM_VERSION, UpgradeAexp, UpgradeAexpError, upgrade_aexp,
 };

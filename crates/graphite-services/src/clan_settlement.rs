@@ -3,9 +3,17 @@
 //! Each clan-week settles once, in order, in one transaction. Contribution is the manual Activity
 //! EXP of current members since the later of the week start and joining, so members who left or were
 //! kicked before settlement contribute nothing. Rewards use the clan level held before this
-//! settlement. Crates and top-contributor extras are not paid: their item pools are not versioned.
+//! settlement.
+//!
+//! PROPOSED crates: they open at once. A Common Clan Crate holds basic utility goods worth 20,000
+//! Money on average and a Rare one advanced goods worth 60,000. Each of the top 30% of active
+//! contributors who reached M1 gets one extra Common crate; with at least ten active members, the
+//! three highest get an extra Rare crate instead.
 
-use graphite_core::OperationId;
+use std::collections::BTreeMap;
+
+use graphite_core::{DomainRng, OperationId, RootSeed};
+use graphite_items::{StackDeliveryMutationRequest, apply_stack_delivery_mutation};
 use graphite_progression::{
     ActivityXpMutationKind, ActivityXpMutationRequest, apply_activity_xp_mutation,
 };
@@ -13,11 +21,13 @@ use serde_json::json;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
-use crate::request_operation::{child_operation, close_child_operation};
+use crate::manual_mining::chest_prices;
+use crate::request_operation::{child_operation, close_child_operation, operation_seed};
 use crate::{
-    ClanError, clan_apply_multipliers, clan_inactivity_decay, clan_level_for_progress,
-    clan_level_multiplier_hundredths, clan_owner_reward_base, clan_week_is_active,
-    clan_weekly_member_reward, clan_weekly_progress_gain,
+    ChestEntry, ChestFamily, ChestGood, ChestGrade, ChestPrices, ClanError, MiningDepth,
+    clan_apply_multipliers, clan_inactivity_decay, clan_level_for_progress,
+    clan_level_multiplier_hundredths, clan_owner_reward_base, clan_top_contributor_count,
+    clan_week_is_active, clan_weekly_member_reward, clan_weekly_progress_gain, resolve_chest_entry,
 };
 
 /// Week start (epoch seconds) of the oldest unsettled, already finished week of a clan.
@@ -107,6 +117,15 @@ async fn settle_next_week(
     let active =
         u8::try_from(members.iter().filter(|member| member.3 > 0).count()).unwrap_or(u8::MAX);
 
+    let prices = chest_prices(&mut tx).await?;
+    // Highest contribution first; a tie goes to the older account id.
+    let mut ranking: Vec<(Uuid, i64)> = members
+        .iter()
+        .filter(|member| member.2 == "ACTIVE" && member.3 > 0)
+        .map(|member| (member.0, member.3))
+        .collect();
+    ranking.sort_unstable_by_key(|&(id, contribution)| (std::cmp::Reverse(contribution), id));
+    let top = clan_top_contributor_count(u32::from(active)) as usize;
     for (player_id, role, status, contribution) in &members {
         if status != "ACTIVE" || *contribution <= 0 {
             continue;
@@ -118,8 +137,23 @@ async fn settle_next_week(
             money += clan_owner_reward_base(weekly_xp, *contribution) * multiplier / 100;
         }
         let activity_xp = clan_apply_multipliers(reward.base_aexp, level, active)?;
-        if money > 0 || activity_xp > 0 {
-            pay(&mut tx, clan_id, week, *player_id, money, activity_xp).await?;
+        let (mut common, mut rare) = (reward.common_crates, reward.rare_crates);
+        let rank = ranking.iter().position(|member| member.0 == *player_id);
+        if reward.highest_milestone > 0 && rank.is_some_and(|rank| rank < top) {
+            if active >= 10 && rank < Some(3) {
+                rare += 1;
+            } else {
+                common += 1;
+            }
+        }
+        if money > 0 || activity_xp > 0 || common + rare > 0 {
+            let reward = Reward {
+                money,
+                activity_xp,
+                common,
+                rare,
+            };
+            pay(&mut tx, clan_id, week, *player_id, reward, &prices).await?;
         }
     }
 
@@ -159,16 +193,73 @@ async fn settle_next_week(
     Ok(true)
 }
 
+struct Reward {
+    money: i64,
+    activity_xp: i64,
+    common: u8,
+    rare: u8,
+}
+
 async fn pay(
     tx: &mut Transaction<'_, Postgres>,
     clan_id: Uuid,
     week: i64,
     player_id: Uuid,
-    money: i64,
-    activity_xp: i64,
+    reward: Reward,
+    prices: &ChestPrices,
 ) -> Result<(), ClanError> {
+    let Reward {
+        mut money,
+        activity_xp,
+        common,
+        rare,
+    } = reward;
     let key = format!("clan:{clan_id}:week:{week}:{player_id}");
     let operation_id = child_operation(tx, player_id, "CLAN_WEEKLY_REWARD", &key).await?;
+    let mut rng = DomainRng::derive(
+        RootSeed::from_bytes(operation_seed(tx, operation_id).await?),
+        OperationId::from_uuid(operation_id),
+        "clan.crates.v1",
+    );
+    let mut goods = BTreeMap::new();
+    for number in 0..common + rare {
+        let (family, budget) = if number < common {
+            (ChestFamily::BlankBookBasicUtility, 20_000)
+        } else {
+            (ChestFamily::AdvancedUtility, 60_000)
+        };
+        // Neither family depends on the depth.
+        let opened = resolve_chest_entry(
+            &mut rng,
+            MiningDepth::Shallow,
+            ChestGrade::Rare,
+            ChestEntry { family, budget },
+            0,
+            prices,
+        )?;
+        if let Some(opened) = opened {
+            money += opened.money;
+            if let Some((ChestGood::Stack { key }, units)) = opened.good {
+                *goods.entry(key).or_insert(0_i64) += units;
+            }
+        }
+    }
+    for (definition_key, quantity) in &goods {
+        apply_stack_delivery_mutation(
+            tx,
+            &StackDeliveryMutationRequest {
+                operation_id,
+                player_id,
+                mutation_key: format!("clan:crate:{definition_key}"),
+                definition_key: definition_key.clone(),
+                definition_version: 1,
+                quantity: *quantity,
+                source: "CLAN_CRATE".to_owned(),
+                provenance: json!({"clan_id": clan_id, "week": week}),
+            },
+        )
+        .await?;
+    }
     if money > 0 {
         sqlx::query(
             "UPDATE player_balances SET wallet = wallet + $2, updated_at = now() WHERE player_id = $1",
@@ -218,7 +309,7 @@ async fn pay(
         "CLAN",
         "CLAN_WEEK_REWARD",
         &key,
-        json!({"activity_xp": activity_xp}),
+        json!({"activity_xp": activity_xp, "crates": common + rare, "goods": goods}),
         money,
     )
     .await?;

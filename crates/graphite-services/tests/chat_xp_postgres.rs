@@ -1,4 +1,6 @@
-use graphite_services::{commit_chat_xp_v1, eligible_chat_text, set_chat_xp_channel_v1};
+use graphite_services::{
+    commit_chat_xp_v1, eligible_chat_text, set_chat_xp_channel_v1, set_partner_xp_modifier_v1,
+};
 use graphite_store::{PgStore, TosDocument};
 use uuid::Uuid;
 
@@ -10,9 +12,10 @@ async fn chat_pays_once_a_minute_and_never_for_repeats_or_blocked_channels() {
     let pool = store.pool();
     let (user, player) = register(&store).await;
     let channel = snowflake();
+    let guild = snowflake();
     let say = async |channel: u64, text: &str| {
         let text = eligible_chat_text(text).unwrap();
-        commit_chat_xp_v1(pool, user, channel, snowflake(), &text)
+        commit_chat_xp_v1(pool, user, guild, channel, snowflake(), &text)
             .await
             .unwrap()
     };
@@ -67,21 +70,44 @@ async fn chat_pays_once_a_minute_and_never_for_repeats_or_blocked_channels() {
     // A redelivered event pays nothing more, and a stranger has nothing to pay into.
     minute_passes().await;
     let id = snowflake();
-    let once = commit_chat_xp_v1(pool, user, channel, id, "one event")
+    let once = commit_chat_xp_v1(pool, user, guild, channel, id, "one event")
         .await
         .unwrap();
     assert!(once.is_some());
     let total = xp().await;
     minute_passes().await;
-    let again = commit_chat_xp_v1(pool, user, channel, id, "one event")
+    let again = commit_chat_xp_v1(pool, user, guild, channel, id, "one event")
         .await
         .unwrap();
     assert_eq!(again, once);
     assert_eq!(xp().await, total);
-    let stranger = commit_chat_xp_v1(pool, snowflake(), channel, snowflake(), "hello there")
-        .await
-        .unwrap();
+    let stranger = commit_chat_xp_v1(
+        pool,
+        snowflake(),
+        guild,
+        channel,
+        snowflake(),
+        "hello there",
+    )
+    .await
+    .unwrap();
     assert_eq!(stranger, None);
+
+    // A partner server's modifier applies there; out-of-range values are refused.
+    assert!(
+        set_partner_xp_modifier_v1(pool, 1, guild, 151)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        set_partner_xp_modifier_v1(pool, 1, guild, 150)
+            .await
+            .unwrap(),
+        (10_000, 15_000)
+    );
+    minute_passes().await;
+    let boosted = say(channel, "partner bonus please").await.unwrap();
+    assert!((23..=38).contains(&boosted.rolled_xp));
 }
 
 fn snowflake() -> u64 {

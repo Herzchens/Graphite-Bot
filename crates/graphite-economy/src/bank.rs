@@ -106,6 +106,7 @@ struct LockedPlayer {
     bank: i64,
 }
 
+#[derive(Clone)]
 struct LotDebit {
     id: Uuid,
     amount: i64,
@@ -246,28 +247,12 @@ impl BankService {
             });
         }
 
-        let now = transaction_now(&mut tx).await?;
-        let debits = load_fifo_lot_debits(&mut tx, player.player_id, amount).await?;
-        let fee_lots = debits
-            .iter()
-            .map(|debit| FeeLot {
-                amount: debit.amount,
-                deposited_at: debit.deposited_at.to_owned(),
-            })
-            .collect::<Vec<_>>();
-        let prior_24h_gross = rolling_24h_gross(&mut tx, player.player_id).await?;
-        let fee_amount = withdrawal_fee(amount, player.bank, prior_24h_gross, &fee_lots, now)?;
+        let source = WithdrawalSource::lock(&mut tx, player.player_id, player.bank).await?;
+        let fee_amount = source.withdraw(&mut tx, operation_id, amount).await?;
         let net_amount = checked_sub(amount, fee_amount)?;
-        if net_amount <= 0 {
-            return Err(BankError::InvalidFee);
-        }
-
-        apply_lot_debits(&mut tx, &debits).await?;
         let bank = checked_sub(player.bank, amount)?;
         let wallet = checked_add(player.wallet, net_amount)?;
         update_balances(&mut tx, player.player_id, wallet, bank).await?;
-        insert_withdrawal_audit(&mut tx, operation_id, player.player_id, amount, fee_amount)
-            .await?;
         insert_ledger(
             &mut tx,
             operation_id,
@@ -462,10 +447,107 @@ async fn create_bank_lot(
     Ok(())
 }
 
-async fn load_fifo_lot_debits(
+/// A player's locked lots and rolling gross, from which any withdrawal can be priced. The caller
+/// holds the player and balance locks. Shared by `withdraw` and the Wallet auto-pull.
+pub(crate) struct WithdrawalSource {
+    player_id: Uuid,
+    bank: i64,
+    lots: Vec<LotDebit>,
+    prior_24h_gross: i128,
+    now: DateTime<Utc>,
+}
+
+impl WithdrawalSource {
+    pub(crate) async fn lock(
+        tx: &mut Transaction<'_, Postgres>,
+        player_id: Uuid,
+        bank: i64,
+    ) -> Result<Self, BankError> {
+        Ok(Self {
+            player_id,
+            bank,
+            lots: lock_lots(tx, player_id).await?,
+            prior_24h_gross: rolling_24h_gross(tx, player_id).await?,
+            now: transaction_now(tx).await?,
+        })
+    }
+
+    /// The FIFO debits and fee of withdrawing `gross`.
+    fn quote(&self, gross: i64) -> Result<(Vec<LotDebit>, i64), BankError> {
+        let debits = fifo_debits(&self.lots, gross)?;
+        let fee_lots = debits
+            .iter()
+            .map(|debit| FeeLot {
+                amount: debit.amount,
+                deposited_at: debit.deposited_at,
+            })
+            .collect::<Vec<_>>();
+        let fee = withdrawal_fee(gross, self.bank, self.prior_24h_gross, &fee_lots, self.now)?;
+        if fee >= gross {
+            return Err(BankError::InvalidFee);
+        }
+        Ok((debits, fee))
+    }
+
+    fn net(&self, gross: i64) -> Result<i64, BankError> {
+        checked_sub(gross, self.quote(gross)?.1)
+    }
+
+    /// The most a withdrawal could put in the Wallet.
+    pub(crate) fn max_net(&self) -> Result<i64, BankError> {
+        if self.bank < BANK_MIN_WITHDRAWAL {
+            return Ok(0);
+        }
+        self.net(self.bank)
+    }
+
+    /// The smallest allowed withdrawal that pays at least `missing`, or `None` if the Bank cannot.
+    pub(crate) fn gross_for_net(&self, missing: i64) -> Result<Option<i64>, BankError> {
+        if self.max_net()? < missing || self.bank < BANK_MIN_WITHDRAWAL {
+            return Ok(None);
+        }
+        // Net never falls when gross grows, since the marginal fee rate is far below one.
+        let (mut low, mut high) = (BANK_MIN_WITHDRAWAL.max(missing), self.bank);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if self.net(middle)? >= missing {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        Ok(Some(low))
+    }
+
+    /// Takes the lots and writes the withdrawal audit row; returns the fee. Balances and ledger
+    /// postings belong to the caller.
+    pub(crate) async fn withdraw(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        operation_id: Uuid,
+        gross: i64,
+    ) -> Result<i64, BankError> {
+        let (debits, fee) = self.quote(gross)?;
+        apply_lot_debits(tx, &debits).await?;
+        insert_withdrawal_audit(tx, operation_id, self.player_id, gross, fee).await?;
+        Ok(fee)
+    }
+}
+
+/// Takes `amount` of principal from the oldest lots without any fee (operator clawback).
+pub(crate) async fn take_lots(
     tx: &mut Transaction<'_, Postgres>,
     player_id: Uuid,
     amount: i64,
+) -> Result<(), BankError> {
+    let lots = lock_lots(tx, player_id).await?;
+    apply_lot_debits(tx, &fifo_debits(&lots, amount)?).await
+}
+
+/// Open lots, oldest first, each as the debit that would empty it.
+async fn lock_lots(
+    tx: &mut Transaction<'_, Postgres>,
+    player_id: Uuid,
 ) -> Result<Vec<LotDebit>, BankError> {
     let rows = sqlx::query(
         r#"
@@ -480,25 +562,31 @@ async fn load_fifo_lot_debits(
     .bind(player_id)
     .fetch_all(&mut **tx)
     .await?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(LotDebit {
+                id: row.try_get("id")?,
+                amount: row.try_get("principal_remaining")?,
+                deposited_at: row.try_get("deposited_at")?,
+            })
+        })
+        .collect()
+}
 
+fn fifo_debits(lots: &[LotDebit], amount: i64) -> Result<Vec<LotDebit>, BankError> {
     let mut remaining = amount;
     let mut debits = Vec::new();
-    for row in rows {
+    for lot in lots {
         if remaining == 0 {
             break;
         }
-        let principal: i64 = row.try_get("principal_remaining")?;
-        let take = principal.min(remaining);
-        if take > 0 {
-            debits.push(LotDebit {
-                id: row.try_get("id")?,
-                amount: take,
-                deposited_at: row.try_get("deposited_at")?,
-            });
-            remaining -= take;
-        }
+        let take = lot.amount.min(remaining);
+        debits.push(LotDebit {
+            amount: take,
+            ..lot.clone()
+        });
+        remaining -= take;
     }
-
     if remaining != 0 {
         return Err(BankError::LotIntegrityMismatch);
     }
@@ -738,4 +826,40 @@ fn checked_sub(left: i64, right: i64) -> Result<i64, BankError> {
 
 fn snowflake_to_i64(value: u64) -> Result<i64, BankError> {
     i64::try_from(value).map_err(|_| BankError::SnowflakeOutOfRange)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source(bank: i64) -> WithdrawalSource {
+        let now = Utc::now();
+        WithdrawalSource {
+            player_id: Uuid::nil(),
+            bank,
+            lots: vec![LotDebit {
+                id: Uuid::nil(),
+                amount: bank,
+                deposited_at: now,
+            }],
+            prior_24h_gross: 0,
+            now,
+        }
+    }
+
+    #[test]
+    fn auto_pull_finds_the_smallest_gross_that_covers_the_shortfall() {
+        let source = source(100_000);
+        let gross = source.gross_for_net(10_000).unwrap().unwrap();
+        assert_eq!(source.net(gross).unwrap(), 10_000);
+        assert!(source.net(gross - 1).unwrap() < 10_000);
+        // Below the minimum withdrawal the surplus stays in the Wallet.
+        assert_eq!(source.gross_for_net(1).unwrap(), Some(BANK_MIN_WITHDRAWAL));
+    }
+
+    #[test]
+    fn auto_pull_refuses_what_the_bank_cannot_cover() {
+        assert_eq!(source(100_000).gross_for_net(99_500).unwrap(), None);
+        assert_eq!(source(499).gross_for_net(1).unwrap(), None);
+    }
 }

@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex};
 
-use graphite_content::words::{is_english_word, wordle_solutions};
+use graphite_content::words::is_english_word;
 use graphite_core::{DomainRng, OperationId, RootSeed};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -18,6 +18,7 @@ use crate::bomb_party::{
     BombError, claim_lease, constraint_of, lock_match, settle, snowflake, unsnowflake,
 };
 use crate::wordle_solo::marks;
+use crate::wordle_solo::wordle_solutions_in_use;
 
 const GAME: &str = "WORDLE_ROOM";
 const MAX_PLAYERS: usize = 8;
@@ -245,7 +246,7 @@ pub async fn wordle_room_start_v1(
     } else {
         WordleRoomMode::CoOp
     };
-    let secrets = wordle_solutions();
+    let secrets = wordle_solutions_in_use();
     let count = u64::try_from(secrets.len()).map_err(|_| BombError::NoPrompt)?;
     let index = DomainRng::derive(
         RootSeed::generate(),

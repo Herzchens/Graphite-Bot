@@ -19,6 +19,7 @@ use uuid::Uuid;
 use crate::bomb_party::{
     BombError, Draw, claim_lease, constraint_of, lock_match, settle, snowflake, unsnowflake,
 };
+use crate::content_retirement::retired;
 use crate::guessr_solo::{GuessrDifficulty, GuessrLanguage};
 
 const GAME: &str = "GUESSR_ROOM";
@@ -279,7 +280,8 @@ fn find_item(id: &str) -> Option<&'static PackItem> {
 }
 
 fn pick(lang: &str, difficulty: &str, used: &[String]) -> Result<&'static PackItem, BombError> {
-    let fresh = |item: &&PackItem| item.lang == lang && !used.contains(&item.id);
+    let fresh =
+        |item: &&PackItem| item.lang == lang && !used.contains(&item.id) && !retired(&item.id);
     let mut pool: Vec<&'static PackItem> = guessr_items()
         .iter()
         .filter(fresh)

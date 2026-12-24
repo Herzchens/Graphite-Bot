@@ -58,6 +58,32 @@ pub fn preview_manual_fishing_fish_candidate_v2(
     luck_level: Option<u8>,
     gold_rod: bool,
 ) -> Result<FishingFishInstanceDeliveryRequestV1, ManualFishingUnmodifiedFishCandidateError> {
+    fish_candidate(
+        rng,
+        area,
+        fish_slot,
+        luck_of_the_sea_level,
+        rare_bait,
+        quality_bait,
+        luck_level,
+        gold_rod,
+        false,
+    )
+}
+
+/// `upper_size_tail` moves the size draw into the heavier half of its distribution.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fish_candidate(
+    rng: ManualFishingRngContext,
+    area: FishingArea,
+    fish_slot: u8,
+    luck_of_the_sea_level: Option<u8>,
+    rare_bait: bool,
+    quality_bait: bool,
+    luck_level: Option<u8>,
+    gold_rod: bool,
+    upper_size_tail: bool,
+) -> Result<FishingFishInstanceDeliveryRequestV1, ManualFishingUnmodifiedFishCandidateError> {
     let species_pool = fishing_area_species_pool(area);
     if species_pool.is_empty() {
         return Err(ManualFishingUnmodifiedFishCandidateError::EmptySpeciesPool);
@@ -115,8 +141,11 @@ pub fn preview_manual_fishing_fish_candidate_v2(
     )?;
     let variant = variants[variant_index].variant;
 
-    let weight_quantile_ppm =
+    let mut weight_quantile_ppm =
         rng.sample_ppm_v1(ManualFishingPpmDrawV1::FishWeight { fish_slot })?;
+    if upper_size_tail {
+        weight_quantile_ppm = 500_000 + weight_quantile_ppm / 2;
+    }
     let biological_noise_quantile_ppm =
         rng.sample_ppm_v1(ManualFishingPpmDrawV1::FishBiologicalNoise { fish_slot })?;
     let numeric = resolve_fish_instance_numeric_v2(

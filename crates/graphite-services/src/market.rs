@@ -1,4 +1,4 @@
-//! Fixed-price player Market for stackable registry resources (Spec §56).
+//! Fixed-price player Market for stackable registry resources and equipment (Spec §56).
 //!
 //! Listing moves units out of the Item Bag into the listing (escrow) and charges a non-refundable
 //! 0.25% fee on canonical appraisal. Buying fills partially, pays the seller's Wallet from the
@@ -6,11 +6,11 @@
 //! of the remaining appraisal by listing age, after a one-hour lock, and never within ten minutes of
 //! a death-risk expedition; expired listings return without fee. Market prices are never used as
 //! appraisal. Duration, rounding and the price ceiling are PROPOSED (`docs/PLAN_DEVIATIONS.md`).
-//! Unique items and Catch Bag lots are not listable yet.
+//! Equipment is listed whole by its item number; fish never change hands (Spec §20).
 
 use blake3::Hasher;
 use graphite_core::{Money, OperationId};
-use graphite_economy::{WalletSpendError, WalletSpendRequest, apply_wallet_spend};
+use graphite_economy::{WalletSpendError, WalletSpendRequest, apply_wallet_spend, spendable_money};
 use graphite_items::{
     StackConsumptionMutationError, StackConsumptionMutationRequest, StackDeliveryMutationError,
     StackDeliveryMutationRequest, apply_stack_consumption_mutation, apply_stack_delivery_mutation,
@@ -24,6 +24,10 @@ use uuid::Uuid;
 use crate::request_operation::{
     RequestOperationError, RequestResolution, child_operation, close_child_operation,
     finalize_request_operation, lock_request_operation,
+};
+use crate::unique_transfer::{
+    Escrow, UniqueTransferError, deliver_from_escrow, lock_transferable, move_to_escrow,
+    parse_item_id, return_from_escrow,
 };
 
 pub const MARKET_OPERATION_POLICY_VERSION: i32 = 1;
@@ -74,8 +78,12 @@ pub enum MarketError {
     Wallet(#[from] WalletSpendError),
     #[error(transparent)]
     Consumption(#[from] StackConsumptionMutationError),
+    #[error("equipment is listed one at a time")]
+    OneAtATime,
     #[error(transparent)]
     Delivery(#[from] StackDeliveryMutationError),
+    #[error(transparent)]
+    Unique(#[from] UniqueTransferError),
     #[error("serialization failed: {0}")]
     Serde(#[from] serde_json::Error),
     #[error("database error: {0}")]
@@ -125,6 +133,8 @@ pub struct MarketCancelReceiptV1 {
 pub struct MarketListingView {
     pub number: i64,
     pub content_key: String,
+    /// Level, roll, enchants and durability of a listed piece of equipment.
+    pub label: Option<String>,
     pub quantity_remaining: i64,
     pub unit_price: i64,
     pub own: bool,
@@ -206,7 +216,7 @@ async fn charge(
     if amount == 0 {
         return Ok(());
     }
-    if wallet < amount {
+    if wallet < amount && spendable_money(tx, player_id).await? < amount {
         return Err(MarketError::InsufficientWallet {
             available: wallet,
             required: amount,
@@ -226,6 +236,14 @@ async fn charge(
     Ok(())
 }
 
+/// What a listing holds, resolved once per request.
+struct Goods {
+    content_key: String,
+    definition_version: i32,
+    appraisal: i64,
+    label: Option<String>,
+}
+
 pub async fn commit_market_list_request_v1(
     mut tx: Transaction<'_, Postgres>,
     discord_user_id: u64,
@@ -237,17 +255,23 @@ pub async fn commit_market_list_request_v1(
     if quantity <= 0 || unit_price <= 0 {
         return Err(MarketError::InvalidAmount);
     }
-    let normalized = item_text.trim().to_ascii_lowercase();
-    let content_key: String = sqlx::query_scalar(
-        "SELECT c.content_key FROM active_content_registry a \
-           JOIN content_catalog_entries c ON c.policy_version = a.version \
-          WHERE c.content_key = $1 OR lower(c.display_name) = $1 \
-          ORDER BY (c.content_key = $1) DESC, c.content_key LIMIT 1",
-    )
-    .bind(&normalized)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(MarketError::NotListable)?;
+    let item_id = parse_item_id(item_text);
+    if item_id.is_some() && quantity != 1 {
+        return Err(MarketError::OneAtATime);
+    }
+    let content_key: String = match item_id {
+        Some(id) => id.to_string(),
+        None => sqlx::query_scalar(
+            "SELECT c.content_key FROM active_content_registry a \
+               JOIN content_catalog_entries c ON c.policy_version = a.version \
+              WHERE c.content_key = $1 OR lower(c.display_name) = $1 \
+              ORDER BY (c.content_key = $1) DESC, c.content_key LIMIT 1",
+        )
+        .bind(item_text.trim().to_ascii_lowercase())
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(MarketError::NotListable)?,
+    };
     let hash = request_hash(
         "list",
         &[
@@ -275,23 +299,6 @@ pub async fn commit_market_list_request_v1(
             player_id,
         } => (operation_id, player_id),
     };
-    // Only stackable definitions with a canonical appraisal are listable: fees need it.
-    let unit_appraisal: i64 = sqlx::query_scalar(
-        "SELECT p.canonical_appraisal FROM active_content_registry a \
-           JOIN npc_price_entries p ON p.policy_version = a.version \
-           JOIN item_definition_versions d ON d.key = p.content_key AND d.version = $2 AND d.stackable \
-          WHERE p.content_key = $1 AND p.canonical_appraisal > 0",
-    )
-    .bind(&content_key)
-    .bind(STACK_DEFINITION_VERSION)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(MarketError::NotListable)?;
-    let max = unit_appraisal.saturating_mul(MARKET_MAX_PRICE_APPRAISAL_MULTIPLE);
-    if unit_price > max {
-        return Err(MarketError::PriceAboveCeiling { max });
-    }
-
     // Lock order: balance, then listings, then the item stack.
     let balances = lock_balances(&mut tx, &[player_id]).await?;
     let &(_, active, wallet) = balances.first().ok_or(MarketError::PlayerNotFound)?;
@@ -307,19 +314,55 @@ pub async fn commit_market_list_request_v1(
     if listed >= MARKET_MAX_ACTIVE_LISTINGS {
         return Err(MarketError::TooManyListings);
     }
+    let goods = match item_id {
+        Some(id) => {
+            let item = lock_transferable(&mut tx, player_id, id).await?;
+            Goods {
+                content_key: item.definition_key,
+                definition_version: item.definition_version,
+                appraisal: item.appraisal,
+                label: Some(item.label),
+            }
+        }
+        None => Goods {
+            // Only stackable definitions with a canonical appraisal are listable: fees need it.
+            appraisal: sqlx::query_scalar(
+                "SELECT p.canonical_appraisal FROM active_content_registry a \
+                   JOIN npc_price_entries p ON p.policy_version = a.version \
+                   JOIN item_definition_versions d ON d.key = p.content_key AND d.version = $2 AND d.stackable \
+                  WHERE p.content_key = $1 AND p.canonical_appraisal > 0",
+            )
+            .bind(&content_key)
+            .bind(STACK_DEFINITION_VERSION)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or(MarketError::NotListable)?,
+            content_key,
+            definition_version: STACK_DEFINITION_VERSION,
+            label: None,
+        },
+    };
+    let max = goods
+        .appraisal
+        .saturating_mul(MARKET_MAX_PRICE_APPRAISAL_MULTIPLE);
+    if unit_price > max {
+        return Err(MarketError::PriceAboveCeiling { max });
+    }
     let cooldown: Option<i64> = sqlx::query_scalar(
         "SELECT CEIL(EXTRACT(EPOCH FROM (MAX(closed_at) + make_interval(secs => $3) - clock_timestamp())))::BIGINT \
-           FROM market_listings WHERE seller_id = $1 AND definition_key = $2 AND state = 'CANCELLED'",
+           FROM market_listings WHERE seller_id = $1 AND state = 'CANCELLED' \
+            AND CASE WHEN $4::UUID IS NULL THEN definition_key = $2 ELSE item_instance_id = $4 END",
     )
     .bind(player_id)
-    .bind(&content_key)
+    .bind(&goods.content_key)
     .bind(f64::from(RELIST_COOLDOWN_SECONDS))
+    .bind(item_id)
     .fetch_one(&mut *tx)
     .await?;
     if let Some(seconds) = cooldown.filter(|seconds| *seconds > 0) {
         return Err(MarketError::RelistCooldown { seconds });
     }
-    let listing_fee = fee(unit_appraisal, quantity, MARKET_LISTING_FEE_BP)?;
+    let listing_fee = fee(goods.appraisal, quantity, MARKET_LISTING_FEE_BP)?;
     charge(
         &mut tx,
         operation_id,
@@ -329,41 +372,48 @@ pub async fn commit_market_list_request_v1(
         "MARKET_LISTING_FEE",
     )
     .await?;
-    apply_stack_consumption_mutation(
-        &mut tx,
-        &StackConsumptionMutationRequest {
-            operation_id,
-            player_id,
-            mutation_key: "market:escrow".to_owned(),
-            definition_key: content_key.clone(),
-            definition_version: STACK_DEFINITION_VERSION,
-            quantity,
-            source: "MARKET_ESCROW".to_owned(),
-            provenance: json!({"unit_price": unit_price}),
-        },
-    )
-    .await?;
+    match item_id {
+        Some(id) => move_to_escrow(&mut tx, player_id, id, Escrow::Market).await?,
+        None => {
+            apply_stack_consumption_mutation(
+                &mut tx,
+                &StackConsumptionMutationRequest {
+                    operation_id,
+                    player_id,
+                    mutation_key: "market:escrow".to_owned(),
+                    definition_key: goods.content_key.clone(),
+                    definition_version: goods.definition_version,
+                    quantity,
+                    source: "MARKET_ESCROW".to_owned(),
+                    provenance: json!({"unit_price": unit_price}),
+                },
+            )
+            .await?;
+        }
+    }
     let number: i64 = sqlx::query_scalar(
         "INSERT INTO market_listings (id, seller_id, definition_key, definition_version, \
-         quantity_remaining, unit_price, unit_appraisal, expires_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp() + make_interval(hours => $8)) \
+         quantity_remaining, unit_price, unit_appraisal, expires_at, item_instance_id, label) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp() + make_interval(hours => $8), $9, $10) \
          RETURNING number",
     )
     .bind(OperationId::new().as_uuid())
     .bind(player_id)
-    .bind(&content_key)
-    .bind(STACK_DEFINITION_VERSION)
+    .bind(&goods.content_key)
+    .bind(goods.definition_version)
     .bind(quantity)
     .bind(unit_price)
-    .bind(unit_appraisal)
+    .bind(goods.appraisal)
     .bind(MARKET_LISTING_DURATION_HOURS)
+    .bind(item_id)
+    .bind(&goods.label)
     .fetch_one(&mut *tx)
     .await?;
     let receipt = MarketListReceiptV1 {
         operation_id,
         player_id,
         number,
-        content_key,
+        content_key: goods.content_key,
         quantity,
         unit_price,
         fee: listing_fee,
@@ -430,7 +480,7 @@ pub async fn commit_market_buy_request_v1(
         .map(|(_, _, wallet)| *wallet)
         .ok_or(MarketError::PlayerNotFound)?;
     let listing = sqlx::query(
-        "SELECT id, definition_key, definition_version, quantity_remaining, unit_price \
+        "SELECT id, definition_key, definition_version, quantity_remaining, unit_price, item_instance_id \
            FROM market_listings WHERE number = $1 AND state = 'ACTIVE' AND expires_at > clock_timestamp() \
           FOR UPDATE",
     )
@@ -493,20 +543,32 @@ pub async fn commit_market_buy_request_v1(
     .bind(quantity)
     .execute(&mut *tx)
     .await?;
-    apply_stack_delivery_mutation(
-        &mut tx,
-        &StackDeliveryMutationRequest {
+    if let Some(item_id) = listing.try_get::<Option<Uuid>, _>("item_instance_id")? {
+        deliver_from_escrow(
+            &mut tx,
             operation_id,
+            item_id,
+            Escrow::Market,
+            seller_id,
             player_id,
-            mutation_key: "market:delivery".to_owned(),
-            definition_key: content_key.clone(),
-            definition_version: listing.try_get("definition_version")?,
-            quantity,
-            source: "MARKET_BUY".to_owned(),
-            provenance: json!({"listing": number}),
-        },
-    )
-    .await?;
+        )
+        .await?;
+    } else {
+        apply_stack_delivery_mutation(
+            &mut tx,
+            &StackDeliveryMutationRequest {
+                operation_id,
+                player_id,
+                mutation_key: "market:delivery".to_owned(),
+                definition_key: content_key.clone(),
+                definition_version: listing.try_get("definition_version")?,
+                quantity,
+                source: "MARKET_BUY".to_owned(),
+                provenance: json!({"listing": number}),
+            },
+        )
+        .await?;
+    }
     let receipt = MarketBuyReceiptV1 {
         operation_id,
         player_id,
@@ -561,7 +623,7 @@ pub async fn commit_market_cancel_request_v1(
         return Err(MarketError::AccountNotActive);
     }
     let listing = sqlx::query(
-        "SELECT id, definition_key, definition_version, quantity_remaining, unit_appraisal, \
+        "SELECT id, definition_key, definition_version, quantity_remaining, unit_appraisal, item_instance_id, \
                 expires_at <= clock_timestamp() AS expired, \
                 FLOOR(EXTRACT(EPOCH FROM (clock_timestamp() - created_at)))::BIGINT AS age_seconds \
            FROM market_listings WHERE number = $1 AND seller_id = $2 AND state = 'ACTIVE' FOR UPDATE",
@@ -657,6 +719,10 @@ async fn return_listing(
     .bind(state)
     .execute(&mut **tx)
     .await?;
+    if let Some(item_id) = listing.try_get::<Option<Uuid>, _>("item_instance_id")? {
+        return_from_escrow(tx, item_id, Escrow::Market, seller_id).await?;
+        return Ok(());
+    }
     apply_stack_delivery_mutation(
         tx,
         &StackDeliveryMutationRequest {
@@ -705,7 +771,8 @@ async fn return_expired_listing(
     // Balance before listing, as every other Market request.
     lock_balances(&mut tx, &[seller_id]).await?;
     let listing = sqlx::query(
-        "SELECT id, definition_key, definition_version, quantity_remaining FROM market_listings \
+        "SELECT id, definition_key, definition_version, quantity_remaining, item_instance_id \
+           FROM market_listings \
           WHERE number = $1 AND state = 'ACTIVE' AND expires_at <= clock_timestamp() FOR UPDATE",
     )
     .bind(number)
@@ -731,6 +798,7 @@ async fn return_expired_listing(
 }
 
 /// Without an item: the caller's own open listings. With one: the cheapest buyable listings of it.
+/// Equipment matches when its description has every word, so "iron sword" and "sharpness" both work.
 pub async fn browse_market(
     pool: &PgPool,
     discord_user_id: u64,
@@ -744,14 +812,17 @@ pub async fn browse_market(
     .await?
     .ok_or(MarketError::PlayerNotFound)?;
     let rows = sqlx::query(
-        "SELECT l.number, l.definition_key, l.quantity_remaining, l.unit_price, \
+        "SELECT l.number, l.definition_key, l.label, l.quantity_remaining, l.unit_price, \
                 l.seller_id = $1 AS own, l.expires_at <= now() AS expired \
            FROM market_listings l JOIN players s ON s.id = l.seller_id \
           WHERE l.state = 'ACTIVE' AND CASE WHEN $2::TEXT IS NULL THEN l.seller_id = $1 \
-                ELSE s.status = 'ACTIVE' AND l.expires_at > now() AND l.definition_key IN ( \
-                    SELECT c.content_key FROM active_content_registry a \
-                      JOIN content_catalog_entries c ON c.policy_version = a.version \
-                     WHERE c.content_key = $2 OR lower(c.display_name) = $2) END \
+                ELSE s.status = 'ACTIVE' AND l.expires_at > now() AND CASE \
+                    WHEN l.item_instance_id IS NULL THEN l.definition_key IN ( \
+                        SELECT c.content_key FROM active_content_registry a \
+                          JOIN content_catalog_entries c ON c.policy_version = a.version \
+                         WHERE c.content_key = $2 OR lower(c.display_name) = $2) \
+                    ELSE NOT EXISTS (SELECT 1 FROM regexp_split_to_table($2, '\\s+') word \
+                                      WHERE strpos(lower(l.label), word) = 0) END END \
           ORDER BY l.unit_price, l.number LIMIT 20",
     )
     .bind(player_id)
@@ -763,6 +834,7 @@ pub async fn browse_market(
             Ok(MarketListingView {
                 number: row.try_get("number")?,
                 content_key: row.try_get("definition_key")?,
+                label: row.try_get("label")?,
                 quantity_remaining: row.try_get("quantity_remaining")?,
                 unit_price: row.try_get("unit_price")?,
                 own: row.try_get("own")?,

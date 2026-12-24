@@ -194,6 +194,17 @@ pub async fn enforcement_open_v1(
     scope: RiskDimension,
     reason: &str,
 ) -> Result<EnforcementCase, CaseError> {
+    open_case(pool, operator, target, scope, reason).await
+}
+
+/// [`enforcement_open_v1`] inside a caller's transaction.
+pub(crate) async fn open_case<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    operator: u64,
+    target: u64,
+    scope: RiskDimension,
+    reason: &str,
+) -> Result<EnforcementCase, CaseError> {
     let reason = reason.trim();
     if reason.is_empty() || reason.chars().count() > 500 {
         return Err(CaseError::BadReason);
@@ -209,7 +220,7 @@ pub async fn enforcement_open_v1(
     .bind(scope)
     .bind(reason)
     .bind(id(operator)?)
-    .fetch_one(pool)
+    .fetch_one(db)
     .await?;
     view(&row)
 }

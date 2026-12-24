@@ -1,6 +1,7 @@
 use graphite_services::{
-    MarketError, browse_market, commit_market_buy_request_v1, commit_market_cancel_request_v1,
-    commit_market_list_request_v1, commit_shop_buy_request_v1,
+    MarketError, UniqueTransferError, browse_market, commit_market_buy_request_v1,
+    commit_market_cancel_request_v1, commit_market_list_request_v1, commit_shop_buy_request_v1,
+    return_expired_listings_v1,
 };
 use graphite_store::{PgStore, TosDocument};
 use uuid::Uuid;
@@ -321,4 +322,189 @@ async fn test_store() -> Option<PgStore> {
     let store = PgStore::connect(&database_url).await.unwrap();
     store.migrate().await.unwrap();
     Some(store)
+}
+
+#[tokio::test]
+async fn equipment_is_sold_whole_with_everything_on_it() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (seller, seller_id) = register(&store).await;
+    let (buyer, buyer_id) = register(&store).await;
+    let (rival, rival_id) = register(&store).await;
+    for player in [seller_id, buyer_id, rival_id] {
+        set_wallet(&store, player, 10_000_000).await;
+    }
+    let item = sword(&store, seller_id).await;
+    let text = item.to_string();
+    let list = async |quantity| {
+        let tx = begin(&store).await;
+        commit_market_list_request_v1(tx, seller, &key(), &text, quantity, 50_000).await
+    };
+
+    assert!(matches!(list(2).await, Err(MarketError::OneAtATime)));
+    for (set, clear, expected) in [
+        (
+            "UPDATE item_instances SET is_favorite = TRUE WHERE id = $1",
+            "UPDATE item_instances SET is_favorite = FALSE WHERE id = $1",
+            "Marked",
+        ),
+        (
+            "INSERT INTO item_instance_soulbind_state (item_instance_id, is_soulbound) VALUES ($1, TRUE)",
+            "UPDATE item_instance_soulbind_state SET is_soulbound = FALSE, rebind_not_before = now() \
+              WHERE item_instance_id = $1",
+            "SoulBound",
+        ),
+        (
+            "UPDATE item_instances SET is_tradeable = FALSE WHERE id = $1",
+            "UPDATE item_instances SET is_tradeable = TRUE WHERE id = $1",
+            "NotTransferable",
+        ),
+    ] {
+        sqlx::query(set)
+            .bind(item)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let refused = list(1).await.unwrap_err();
+        assert!(format!("{refused:?}").contains(expected), "{refused:?}");
+        sqlx::query(clear)
+            .bind(item)
+            .execute(store.pool())
+            .await
+            .unwrap();
+    }
+
+    let listed = list(1).await.unwrap();
+    assert_eq!(
+        place(&store, item).await,
+        (seller_id, "MARKET_ESCROW".to_owned())
+    );
+    assert!(matches!(
+        list(1).await,
+        Err(MarketError::Unique(UniqueTransferError::NotInLocker))
+    ));
+    let seen = browse_market(store.pool(), buyer, Some("iron sword  sharpness"))
+        .await
+        .unwrap();
+    let label = seen
+        .iter()
+        .find(|listing| listing.number == listed.number)
+        .and_then(|listing| listing.label.clone())
+        .expect("the listing is found by its words");
+    assert_eq!(
+        label,
+        "equipment.sword.iron +3, roll 50.0%, SHARPNESS 5, 80/100"
+    );
+    assert!(
+        browse_market(store.pool(), buyer, Some("iron pickaxe"))
+            .await
+            .unwrap()
+            .iter()
+            .all(|listing| listing.number != listed.number)
+    );
+
+    // Two buyers at once: exactly one gets the sword and only that one pays.
+    let buy = async |who| {
+        let tx = begin(&store).await;
+        commit_market_buy_request_v1(tx, who, &key(), listed.number, 1).await
+    };
+    let (one, two) = tokio::join!(buy(buyer), buy(rival));
+    let (winner, loser) = if one.is_ok() {
+        (buyer_id, rival_id)
+    } else {
+        (rival_id, buyer_id)
+    };
+    assert_eq!(u8::from(one.is_ok()) + u8::from(two.is_ok()), 1);
+    assert_eq!(
+        place(&store, item).await,
+        (winner, "TOOL_LOCKER".to_owned())
+    );
+    assert_eq!(wallet(&store, winner).await, 10_000_000 - 50_000);
+    assert_eq!(wallet(&store, loser).await, 10_000_000);
+    assert_eq!(
+        wallet(&store, seller_id).await,
+        10_000_000 - listed.fee + 50_000
+    );
+}
+
+#[tokio::test]
+async fn cancelled_and_expired_equipment_goes_back_to_the_seller() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (seller, seller_id) = register(&store).await;
+    set_wallet(&store, seller_id, 10_000_000).await;
+    let item = sword(&store, seller_id).await;
+    let text = item.to_string();
+    let list = async || {
+        let tx = begin(&store).await;
+        commit_market_list_request_v1(tx, seller, &key(), &text, 1, 50_000).await
+    };
+    let listed = list().await.unwrap();
+    age_listing(&store, listed.number, 2).await;
+    let cancelled =
+        commit_market_cancel_request_v1(begin(&store).await, seller, &key(), listed.number)
+            .await
+            .unwrap();
+    assert!(cancelled.fee > 0 && !cancelled.expired);
+    assert_eq!(
+        place(&store, item).await,
+        (seller_id, "TOOL_LOCKER".to_owned())
+    );
+    // The cooldown belongs to this sword, not to every iron sword.
+    assert!(matches!(
+        list().await,
+        Err(MarketError::RelistCooldown { .. })
+    ));
+    let other = sword(&store, seller_id).await.to_string();
+    let listed =
+        commit_market_list_request_v1(begin(&store).await, seller, &key(), &other, 1, 50_000)
+            .await
+            .unwrap();
+    sqlx::query("UPDATE market_listings SET expires_at = now() WHERE number = $1")
+        .bind(listed.number)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    return_expired_listings_v1(store.pool()).await.unwrap();
+    assert_eq!(
+        place(&store, other.parse().unwrap()).await,
+        (seller_id, "TOOL_LOCKER".to_owned())
+    );
+}
+
+/// A +3 iron Sword with Sharpness V in the Tool Locker.
+async fn sword(store: &PgStore, player: Uuid) -> Uuid {
+    let id = Uuid::now_v7();
+    let mut tx = store.pool().begin().await.unwrap();
+    for statement in [
+        "INSERT INTO item_instances (id, definition_key, definition_version, owner_player_id, \
+         created_by_operation_id, location, current_durability, max_durability) \
+         SELECT $1, 'equipment.sword.iron', 1, $2, (SELECT id FROM operations WHERE player_id = $2 LIMIT 1), \
+                'TOOL_LOCKER', 80, 100",
+        "INSERT INTO item_instance_equipment_structural_state (item_instance_id, creation_roll_numerator, \
+         creation_roll_denominator, upgrade_level, normal_enchant_slot_capacity, special_enchant_slot_capacity) \
+         SELECT $1, 1, 2, 3, 4, 3 WHERE $2::UUID IS NOT NULL",
+        "INSERT INTO item_instance_embedded_enchants (item_instance_id, enchant_key, level) \
+         SELECT $1, 'SHARPNESS', 5 WHERE $2::UUID IS NOT NULL",
+    ] {
+        sqlx::query(statement)
+            .bind(id)
+            .bind(player)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+    id
+}
+
+/// Owner and location.
+async fn place(store: &PgStore, item: Uuid) -> (Uuid, String) {
+    sqlx::query_as("SELECT owner_player_id, location FROM item_instances WHERE id = $1")
+        .bind(item)
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
 }

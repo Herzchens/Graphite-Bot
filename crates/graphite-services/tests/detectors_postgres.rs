@@ -312,6 +312,57 @@ async fn detector_stages_gate_effects_and_verification_is_never_evidence() {
 }
 
 #[tokio::test]
+async fn circular_transfers_and_balance_drift_only_request_review() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let pool = store.pool();
+    let base = unique();
+    let (a, b) = (base + 10, base + 11);
+    let a_id = seed_player(&store, a, 60).await;
+    let b_id = seed_player(&store, b, 60).await;
+    for _ in 0..2 {
+        seed_pay(&store, a_id, b_id).await;
+        seed_pay(&store, b_id, a_id).await;
+    }
+    sqlx::query("UPDATE player_pay_transfers SET amount = 20000 WHERE sender_id IN ($1, $2)")
+        .bind(a_id)
+        .bind(b_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    // Money without a single posting.
+    sqlx::query(
+        "INSERT INTO player_balances (player_id, wallet) VALUES ($1, 5) \
+                 ON CONFLICT (player_id) DO UPDATE SET wallet = 5, updated_at = now()",
+    )
+    .bind(a_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    for code in ["CIRCULAR_TRANSFER", "LEDGER_ANOMALY"] {
+        detector_set_stage_v1(pool, code, DetectorStage::Shadow)
+            .await
+            .unwrap();
+    }
+    detectors_run_v1(pool).await.unwrap();
+    let signals: Vec<String> = detector_findings_v1(pool, a)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|finding| finding.0)
+        .collect();
+    assert!(signals.contains(&"CIRCULAR_TRANSFER".to_owned()));
+    assert!(signals.contains(&"BALANCE_DRIFT".to_owned()));
+    assert!(cases(&store, a).await.is_empty(), "SHADOW only records");
+    for code in ["CIRCULAR_TRANSFER", "LEDGER_ANOMALY"] {
+        detector_set_stage_v1(pool, code, DetectorStage::Draft)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
 async fn web_tier_tokens_are_bound_single_use_and_short_lived() {
     let Some(store) = test_store().await else {
         return;

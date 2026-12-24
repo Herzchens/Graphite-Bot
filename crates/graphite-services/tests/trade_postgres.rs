@@ -1,5 +1,5 @@
 use graphite_services::{
-    ManualMiningError, MiningDepth, TradeAction, TradeError, TradeReceiptV1,
+    ManualMiningError, MiningDepth, TradeAction, TradeError, TradeReceiptV1, UniqueTransferError,
     commit_manual_mining_request_v1, commit_shop_buy_request_v1, commit_trade_request_v1,
     expire_trades, load_trade,
 };
@@ -330,4 +330,109 @@ async fn test_store() -> Option<PgStore> {
     let store = PgStore::connect(&database_url).await.unwrap();
     store.migrate().await.unwrap();
     Some(store)
+}
+
+#[tokio::test]
+async fn equipment_changes_hands_only_as_described() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (alice, alice_id) = trader(&store).await;
+    let (bob, bob_id) = trader(&store).await;
+    let item = sword(&store, alice_id).await;
+    let open = TradeAction::Open {
+        partner_discord_user_id: bob,
+    };
+    let offer = || offer_item(&item.to_string(), 1);
+
+    act(&store, alice, open.clone()).await.unwrap();
+    assert!(matches!(
+        act(&store, alice, offer_item(&item.to_string(), 2)).await,
+        Err(TradeError::OneAtATime)
+    ));
+    assert!(matches!(
+        act(&store, bob, offer()).await,
+        Err(TradeError::Unique(UniqueTransferError::NotInLocker))
+    ));
+    act(&store, alice, offer()).await.unwrap();
+    // Stripping the sword after offering it must not slip past the partner.
+    sqlx::query("UPDATE item_instances SET current_durability = 1 WHERE id = $1")
+        .bind(item)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert!(matches!(
+        act(&store, alice, TradeAction::Lock).await,
+        Err(TradeError::OfferedItemChanged(_))
+    ));
+    act(&store, alice, offer()).await.unwrap();
+    act(&store, alice, TradeAction::Lock).await.unwrap();
+    assert_eq!(
+        place(&store, item).await,
+        (alice_id, "TRADE_ESCROW".to_owned())
+    );
+    act(&store, alice, TradeAction::Cancel).await.unwrap();
+    assert_eq!(
+        place(&store, item).await,
+        (alice_id, "TOOL_LOCKER".to_owned())
+    );
+
+    act(&store, alice, open).await.unwrap();
+    act(&store, alice, offer()).await.unwrap();
+    let edited = act(&store, bob, TradeAction::Money(1_000)).await.unwrap();
+    let view = load_trade(store.pool(), bob).await.unwrap().unwrap();
+    assert_eq!(
+        view.sides[0].items,
+        [(
+            "equipment.sword.iron +3, roll 50.0%, SHARPNESS 5, 1/100".to_owned(),
+            1
+        )]
+    );
+    act(&store, alice, TradeAction::Lock).await.unwrap();
+    act(&store, bob, TradeAction::Lock).await.unwrap();
+    let confirm = TradeAction::Confirm {
+        revision: edited.revision,
+    };
+    act(&store, alice, confirm.clone()).await.unwrap();
+    let settled = act(&store, bob, confirm).await.unwrap();
+    assert!(settled.committed);
+    assert_eq!(
+        place(&store, item).await,
+        (bob_id, "TOOL_LOCKER".to_owned())
+    );
+}
+
+/// A +3 iron Sword with Sharpness V in the Tool Locker.
+async fn sword(store: &PgStore, player: Uuid) -> Uuid {
+    let id = Uuid::now_v7();
+    let mut tx = store.pool().begin().await.unwrap();
+    for statement in [
+        "INSERT INTO item_instances (id, definition_key, definition_version, owner_player_id, \
+         created_by_operation_id, location, current_durability, max_durability) \
+         SELECT $1, 'equipment.sword.iron', 1, $2, (SELECT id FROM operations WHERE player_id = $2 LIMIT 1), \
+                'TOOL_LOCKER', 80, 100",
+        "INSERT INTO item_instance_equipment_structural_state (item_instance_id, creation_roll_numerator, \
+         creation_roll_denominator, upgrade_level, normal_enchant_slot_capacity, special_enchant_slot_capacity) \
+         SELECT $1, 1, 2, 3, 4, 3 WHERE $2::UUID IS NOT NULL",
+        "INSERT INTO item_instance_embedded_enchants (item_instance_id, enchant_key, level) \
+         SELECT $1, 'SHARPNESS', 5 WHERE $2::UUID IS NOT NULL",
+    ] {
+        sqlx::query(statement)
+            .bind(id)
+            .bind(player)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+    id
+}
+
+/// Owner and location.
+async fn place(store: &PgStore, item: Uuid) -> (Uuid, String) {
+    sqlx::query_as("SELECT owner_player_id, location FROM item_instances WHERE id = $1")
+        .bind(item)
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
 }

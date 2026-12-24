@@ -374,6 +374,18 @@ pub(crate) async fn claim_lease(
     {
         return Err(BombError::AlreadyPlaying);
     }
+    // Taking a seat ends this user's waiting everywhere, and their watching of this room.
+    sqlx::query("DELETE FROM minigame_match_queue WHERE discord_user_id = $1")
+        .bind(user)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query(
+        "DELETE FROM minigame_match_spectators WHERE match_id = $1 AND discord_user_id = $2",
+    )
+    .bind(id)
+    .bind(user)
+    .execute(&mut **tx)
+    .await?;
     sqlx::query("INSERT INTO minigame_player_leases (discord_user_id, match_id) VALUES ($1, $2)")
         .bind(user)
         .bind(id)

@@ -8,6 +8,7 @@ use blake3::Hasher;
 use graphite_core::OperationId;
 use graphite_economy::{
     WalletSpendError, WalletSpendRequest, apply_wallet_spend, lock_new_wallet_spend_context,
+    spendable_money,
 };
 use graphite_progression::{
     ActivityXpError, ActivityXpMutationKind, ActivityXpMutationRequest, account_level,
@@ -88,6 +89,10 @@ pub enum ClanError {
     Operation(#[from] RequestOperationError),
     #[error(transparent)]
     Wallet(#[from] WalletSpendError),
+    #[error(transparent)]
+    Crate(#[from] crate::MobChestError),
+    #[error(transparent)]
+    Goods(#[from] graphite_items::StackDeliveryMutationError),
     #[error(transparent)]
     ActivityXp(#[from] ActivityXpError),
     #[error(transparent)]
@@ -440,7 +445,7 @@ async fn rename(
         return Err(ClanError::RenameCooldown);
     }
     claim_names(tx, me.clan_id, tag, name).await?;
-    if wallet < CLAN_RENAME_MONEY {
+    if wallet < CLAN_RENAME_MONEY && spendable_money(tx, player_id).await? < CLAN_RENAME_MONEY {
         return Err(ClanError::Insufficient {
             resource: "Money",
             required: CLAN_RENAME_MONEY,
@@ -502,7 +507,7 @@ async fn create(
     {
         return Err(ClanError::LevelTooLow);
     }
-    if wallet < CLAN_CREATE_MONEY {
+    if wallet < CLAN_CREATE_MONEY && spendable_money(tx, player_id).await? < CLAN_CREATE_MONEY {
         return Err(ClanError::Insufficient {
             resource: "Money",
             required: CLAN_CREATE_MONEY,

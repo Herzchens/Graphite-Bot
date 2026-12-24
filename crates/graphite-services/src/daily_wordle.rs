@@ -6,7 +6,7 @@
 //! Daily pays Money only: the spec gives no Daily EXP, so none is granted. Daily does not take part
 //! in the one-live-Solo-game rule or the Solo start cooldowns.
 
-use graphite_content::words::{is_english_word, wordle_solutions};
+use graphite_content::words::is_english_word;
 use graphite_progression::lock_account_xp_settlement_context;
 use serde_json::json;
 use sqlx::{Postgres, Row, Transaction};
@@ -16,6 +16,7 @@ use crate::minigame_records::record_game;
 use crate::request_operation::{
     RequestResolution, finalize_request_operation, lock_request_operation, operation_seed,
 };
+use crate::wordle_solo::wordle_solutions_in_use;
 use crate::wordle_solo::{
     WordleError, WordleInput, WordleReceiptV1, WordleStatus, check_hard, marks,
 };
@@ -26,7 +27,7 @@ const MAX_GUESSES: usize = 6;
 /// The word of a new board. It is stored with the board, so a day's answer never changes, and it
 /// comes from the opening request's private random root, so nobody can work it out beforehand.
 fn daily_secret(seed: &[u8; 32]) -> Option<&'static str> {
-    let words = wordle_solutions();
+    let words = wordle_solutions_in_use();
     let hash = blake3::keyed_hash(seed, b"graphite.daily-wordle.v2");
     let bytes: [u8; 8] = hash.as_bytes()[..8].try_into().ok()?;
     let count = u64::try_from(words.len()).ok().filter(|count| *count > 0)?;

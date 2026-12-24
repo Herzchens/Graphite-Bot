@@ -1,5 +1,6 @@
 //! Personal gameplay settings: the timezone that Day/Night Walker reads (Spec §66) and what to do
-//! after a Totem save (Spec §36). A player without a row has the defaults.
+//! after a Totem save (Spec §36) and whether spending may pull from the Bank (Spec §5.1). A player
+//! without a row has the defaults.
 
 use sqlx::{PgPool, Postgres, Transaction};
 use thiserror::Error;
@@ -31,6 +32,7 @@ pub struct PlayerSettings {
     /// 06:00-17:59 in the player's timezone (PROPOSED).
     pub is_day: bool,
     pub totem_policy: TotemPolicy,
+    pub auto_pull: bool,
 }
 
 /// The sections of a profile that can be shown to other people (Spec §67).
@@ -80,11 +82,12 @@ pub(crate) async fn player_settings(
     tx: &mut Transaction<'_, Postgres>,
     player_id: Uuid,
 ) -> Result<PlayerSettings, sqlx::Error> {
-    let (timezone, is_day, policy): (String, bool, String) = sqlx::query_as(
+    let (timezone, is_day, policy, auto_pull): (String, bool, String, bool) = sqlx::query_as(
         "SELECT z.timezone, EXTRACT(HOUR FROM now() AT TIME ZONE z.timezone) BETWEEN 6 AND 17, \
-                z.totem_policy \
+                z.totem_policy, z.auto_pull \
            FROM (SELECT COALESCE(s.timezone, 'Asia/Bangkok') AS timezone, \
-                        COALESCE(s.totem_policy, 'ESCAPE') AS totem_policy \
+                        COALESCE(s.totem_policy, 'ESCAPE') AS totem_policy, \
+                        COALESCE(s.auto_pull, FALSE) AS auto_pull \
                    FROM players p LEFT JOIN player_settings s ON s.player_id = p.id \
                   WHERE p.id = $1) z",
     )
@@ -99,6 +102,7 @@ pub(crate) async fn player_settings(
         } else {
             TotemPolicy::Escape
         },
+        auto_pull,
     })
 }
 
@@ -139,6 +143,25 @@ pub async fn set_totem_policy_v1(
     )
     .bind(player_id)
     .bind(policy.key())
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn set_auto_pull_v1(
+    pool: &PgPool,
+    discord_user_id: u64,
+    enabled: bool,
+) -> Result<(), PlayerSettingsError> {
+    let mut tx = pool.begin().await?;
+    let player_id = player(&mut tx, discord_user_id).await?;
+    sqlx::query(
+        "INSERT INTO player_settings (player_id, auto_pull) VALUES ($1, $2) \
+         ON CONFLICT (player_id) DO UPDATE SET auto_pull = EXCLUDED.auto_pull",
+    )
+    .bind(player_id)
+    .bind(enabled)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;

@@ -4,16 +4,19 @@
 use crate::i18n::Lang;
 use graphite_core::{GameCommand, IdentityFingerprint};
 use graphite_services::{
-    CoopAction, CoopError, GuildSettings, GuildSettingsChange, GuildSettingsError, Notification,
-    NotificationError, NotificationMode, PROFILE_FIELDS, PlayerSettingsError, PrivacyChange,
+    AchievementBoard, AchievementError, CoopAction, CoopError, GuildSettings, GuildSettingsChange,
+    GuildSettingsError, Notification, NotificationError, NotificationMode, PROFILE_FIELDS,
+    PlayerSettingsError, PrivacyChange, WorldFirst,
 };
 use tracing::error;
 
 use crate::{
     App, CommandPayload, NO_ACCOUNT, Reply, internal_error, parse_user_id, quest_objective,
-    render_achievements, render_case, render_stats,
+    render_case, render_stats,
 };
 
+const ACHIEVEMENTS_USAGE: &str =
+    "Usage: `g ach` or `g ach select <up to 3 names, separated by commas | none>`.";
 const NOTIFICATIONS_USAGE: &str = "Usage: `/notifications` or `/notifications category:<name> delivery:<off|inbox|dm|channel|both>`.";
 pub(crate) const CONFIG_USAGE: &str = "Usage: `/config`, `/config prefix:<text or none>`, `/config level_messages:<on|off>`, `/config language:<vi|en>` or `/config games:<allow here|remove here|everywhere>`.";
 
@@ -51,6 +54,17 @@ impl App {
             Err(error) => return internal_error("load that profile", error),
         };
         let mut lines = vec![format!("**<@{target}>'s Graphite profile**")];
+        let showcase = if shows("ACHIEVEMENTS") {
+            match graphite_services::profile_showcase_v1(pool, target).await {
+                Ok(showcase) => showcase,
+                Err(error) => return internal_error("load that profile", error),
+            }
+        } else {
+            graphite_services::Showcase::default()
+        };
+        if let Some(title) = &showcase.title {
+            lines.push(format!("Title: {title}"));
+        }
         if shows("LEVEL") {
             lines.push(format!(
                 "Rebirth {} | Level {}",
@@ -130,13 +144,11 @@ impl App {
                 Err(error) => return internal_error("load that profile", error),
             }
         }
-        if shows("ACHIEVEMENTS") {
-            // Three at most; the newest tiers are not recorded, so the first three stand for all.
-            let earned = stats.achievements();
-            if !earned.is_empty() {
-                let shown = earned.len().min(3);
-                lines.push(format!("Achievements: {}", earned[..shown].join(", ")));
-            }
+        if !showcase.achievements.is_empty() {
+            lines.push(format!(
+                "Achievements: {}",
+                showcase.achievements.join(", ")
+            ));
         }
         if lines.len() == 1 {
             lines.push("This profile is private.".to_owned());
@@ -177,19 +189,62 @@ impl App {
         }
     }
 
-    pub(crate) async fn achievements_reply(&self, user: u64) -> Reply {
-        match graphite_services::load_player_stats(self.store.pool(), user).await {
-            Ok(stats) => {
-                let text = render_achievements(&stats);
-                Reply::private(if text.is_empty() {
-                    "No achievements yet. Mine, fish, fight and claim quests to earn some."
-                        .to_owned()
+    /// `/achievements [select:<names|none>]`.
+    pub(crate) async fn achievements_reply(&self, user: u64, payload: CommandPayload) -> Reply {
+        let pool = self.store.pool();
+        let result = match words(&payload).as_slice() {
+            [] => graphite_services::achievement_board_v1(pool, user)
+                .await
+                .map(|board| render_achievement_board(&board)),
+            ["select", picks @ ..] if !picks.is_empty() => {
+                let picks = picks.join(" ");
+                let picks = if picks.eq_ignore_ascii_case("none") {
+                    ""
                 } else {
-                    text.trim().to_owned()
-                })
+                    &picks
+                };
+                graphite_services::select_achievements_v1(pool, user, picks)
+                    .await
+                    .map(|names| {
+                        if names.is_empty() {
+                            "Your profile shows your highest achievements.".to_owned()
+                        } else {
+                            format!("Your profile now shows: {}.", names.join(", "))
+                        }
+                    })
             }
-            Err(error) => internal_error("load your achievements", error),
-        }
+            _ => return Reply::private(ACHIEVEMENTS_USAGE),
+        };
+        achievement_result(result)
+    }
+
+    /// `/title [name|none]`.
+    pub(crate) async fn title_reply(&self, user: u64, payload: CommandPayload) -> Reply {
+        let pool = self.store.pool();
+        let wanted = words(&payload).join(" ");
+        let result = if wanted.is_empty() {
+            graphite_services::title_list_v1(pool, user)
+                .await
+                .map(|titles| {
+                    if titles.owned.is_empty() {
+                        return "No titles yet. High achievement tiers unlock them.".to_owned();
+                    }
+                    format!(
+                        "Your titles: {}.\nEquipped: {}. Change it with `g title <name>` or `g title none`.",
+                        titles.owned.join(", "),
+                        titles.equipped.as_deref().unwrap_or("none")
+                    )
+                })
+        } else {
+            let wanted = (!wanted.eq_ignore_ascii_case("none")).then_some(wanted.as_str());
+            graphite_services::equip_title_v1(pool, user, wanted)
+                .await
+                .map(|title| match title {
+                    Some(title) => format!("Title equipped: {title}."),
+                    None => "Title removed.".to_owned(),
+                })
+        };
+        achievement_result(result)
     }
 
     pub(crate) async fn events_reply(&self, guild: Option<u64>) -> Reply {
@@ -531,6 +586,56 @@ impl App {
 
 pub(crate) const NPC_TEXT: &str = "**NPC services**\n`/shop` and `/buy`: goods and Enchant Books\n`/sell`: materials, or `catch` for your fish\n`/forge`, `/smelt`, `/repair`: gear and materials\n`/upgrade`, `/enchant`, `/combine`, `/slot`, `/soulbind`: improve gear\n`/storage`: more room\n`/lottery`: the lottery";
 
+fn achievement_result(result: Result<String, AchievementError>) -> Reply {
+    match result {
+        Ok(text) => Reply::private(text),
+        Err(AchievementError::Database(error)) => internal_error("read your achievements", error),
+        Err(error) => Reply::private(format!("Achievements: {error}.")),
+    }
+}
+
+fn render_achievement_board(board: &AchievementBoard) -> String {
+    let mut lines = vec!["**Achievements**".to_owned()];
+    for entry in &board.categories {
+        let numeral = |tier: u8| match tier {
+            1 => "I",
+            2 => "II",
+            _ => "III",
+        };
+        let mut line = format!("{} {}", entry.name, numeral(entry.tier));
+        match entry.next_goal {
+            Some(goal) => line.push_str(&format!(
+                " | next {}: {}/{goal}",
+                numeral(entry.tier + 1),
+                entry.value
+            )),
+            None => line.push_str(" | complete"),
+        }
+        match entry.world_first {
+            Some(WorldFirst::Player(user)) => {
+                line.push_str(&format!(" | world first: <@{user}>"));
+            }
+            Some(WorldFirst::Anonymous) => line.push_str(" | world first: an anonymous player"),
+            None => {}
+        }
+        lines.push(line);
+    }
+    if board.categories.is_empty() {
+        lines.push(
+            "No achievements yet. Mine, fish, fight and claim quests to earn some.".to_owned(),
+        );
+    }
+    let found = board.secrets_found.len();
+    lines.push(format!(
+        "Secret achievements: {found}/{}",
+        board.secrets_total
+    ));
+    if found > 0 {
+        lines.push(format!("Secrets found: {}", board.secrets_found.join(", ")));
+    }
+    lines.join("\n")
+}
+
 /// Rounded down to two significant digits.
 fn two_digits(value: i64) -> i64 {
     let mut unit = 1;
@@ -553,6 +658,22 @@ pub(crate) fn render_notification(row: &Notification) -> String {
             .replace('_', " ")
     };
     match row.kind.as_str() {
+        "ACHIEVEMENT_EARNED" => format!(
+            "Achievement earned: {} (+{} Activity EXP).",
+            text("name").unwrap_or_default(),
+            row.amount
+        ),
+        "COOP_COMPLETE" => {
+            "Your co-op contract is complete. Claim it with `g quest coop claim`.".to_owned()
+        }
+        "GUILD_QUEST_COMPLETE" => {
+            "A server weekly quest is finished. Claim it there with `g quest server claim`."
+                .to_owned()
+        }
+        "EVENT_STARTED" => format!(
+            "An event started: {}. See `/events`.",
+            text("name").unwrap_or_default()
+        ),
         "ITEMS_SOLD" if row.events > 1 => format!(
             "{} Market sales worth {} Money before fees.",
             row.events, row.amount
@@ -569,14 +690,43 @@ pub(crate) fn render_notification(row: &Notification) -> String {
         ),
         "TRADE_OPENED" => format!("{} opened a trade with you. See `/trade`.", user()),
         "MONEY_RECEIVED" => format!("{} sent you {} Money.", user(), row.amount),
+        "BANK_AUTO_PULL" => format!(
+            "Auto-pull took {} Money from your Bank to pay a cost. Withdrawal fee: {} Money.",
+            row.amount,
+            number("fee").unwrap_or_default()
+        ),
+        "LIABILITY_REPAID" => format!(
+            "{} Money from your Wallet went to your liability. See `/balance`.",
+            row.amount
+        ),
+        "ROLLBACK" => format!(
+            "An operator rolled back a transaction. Money taken: {}, refunded: {}, still owed: {}.",
+            number("taken").unwrap_or_default(),
+            number("refunded").unwrap_or_default(),
+            number("owed").unwrap_or_default()
+        ),
         "LOTTERY_WON" => format!(
             "You won Lottery round #{}!",
             number("round").unwrap_or_default()
         ),
-        "CLAN_WEEK_REWARD" => format!(
-            "Weekly Clan reward: {} Money and {} Activity EXP.",
-            row.amount,
-            number("activity_xp").unwrap_or_default()
+        "CLAN_WEEK_REWARD" => {
+            let mut line = format!(
+                "Weekly Clan reward: {} Money and {} Activity EXP.",
+                row.amount,
+                number("activity_xp").unwrap_or_default()
+            );
+            if let Some(crates) = number("crates").filter(|crates| *crates > 0) {
+                line.push_str(&format!(" {crates} Clan Crate(s) are included."));
+            }
+            line
+        }
+        "REWARD_RELEASED" => format!(
+            "A held Minigame reward was paid to you ({} Money).",
+            row.amount
+        ),
+        "REWARD_VOIDED" => format!(
+            "A held Minigame reward was cancelled after a review ({} Money).",
+            row.amount
         ),
         "JOB_READY_REPAIR" => "A repair is finished. Collect it with `/repair`.".to_owned(),
         "JOB_READY_SMELT" => "Smelting is finished. Collect it with `/smelt`.".to_owned(),
@@ -611,6 +761,17 @@ pub(crate) fn render_notification(row: &Notification) -> String {
 }
 
 /// The `/minigame` input that means the same as a game's own command.
+/// Whether `/trivia` words choose a new run rather than answer one.
+fn quiz_words(args: &str) -> bool {
+    let topics = graphite_services::trivia_topics();
+    args.split_whitespace().all(|word| {
+        let word = word.to_ascii_lowercase();
+        ["en", "vi", "easy", "normal", "hard", "expert"].contains(&word.as_str())
+            || topics.contains(&word)
+            || word.parse::<u8>().is_ok()
+    })
+}
+
 pub(crate) fn game_input(game: GameCommand, args: &str) -> String {
     let args = args.trim();
     let (first, rest) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
@@ -624,7 +785,7 @@ pub(crate) fn game_input(game: GameCommand, args: &str) -> String {
     let text = match (game, first.as_str()) {
         (GameCommand::Trivia, "room") => format!("troom {rest}"),
         (GameCommand::Trivia, "ambient") => format!("ambient {rest}"),
-        (GameCommand::Trivia, _) if options(&["en", "vi", "easy", "normal", "hard", "expert"]) => {
+        (GameCommand::Trivia, _) if quiz_words(args) => {
             format!("trivia {args}")
         }
         (GameCommand::Trivia, _) => format!("answer {args}"),

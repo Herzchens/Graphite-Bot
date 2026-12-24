@@ -67,6 +67,9 @@ pub async fn estimated_net_worth_v1(
         "SELECT (COALESCE((SELECT SUM(s.quantity * e.canonical_appraisal) \
                    FROM (SELECT definition_key, quantity FROM item_stacks WHERE player_id = $1 \
                          UNION ALL \
+                         SELECT definition_key, quantity FROM catch_lots \
+                          WHERE player_id = $1 AND location = 'CATCH_BAG' \
+                         UNION ALL \
                          SELECT definition_key, quantity_remaining FROM market_listings \
                           WHERE seller_id = $1 AND state = 'ACTIVE' \
                          UNION ALL \

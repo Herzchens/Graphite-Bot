@@ -1,7 +1,8 @@
 //! Operator-managed events (Spec §64, §65): DRAFT, SCHEDULED, ACTIVE, PAUSED, ENDED, CANCELLED.
 //!
-//! PROPOSED: only Activity EXP and action-speed events exist (Money-reward events need a
-//! whitelisted reward tag that no hook provides yet, so they are refused). Concurrent Global,
+//! PROPOSED: only Activity EXP, action-speed and job-speed (processing) events exist
+//! (Money-reward events need a whitelisted reward tag that no hook provides yet, so they are
+//! refused). Smelting, Forge and Repair jobs keep the modifiers in force when they are confirmed. Concurrent Global,
 //! Partner-guild and System events combine through the shared registry kernel: one counted entry
 //! per stack group (default `<scope>:<family>`), additive across groups, clamped to the canonical
 //! family cap. Instant operations evaluate events at commit time inside their own transaction;
@@ -88,6 +89,7 @@ const fn family_code(family: ModifierFamily) -> Option<&'static str> {
     match family {
         ModifierFamily::ActivityExp => Some("ACTIVITY_EXP"),
         ModifierFamily::ActionSpeed => Some("ACTION_SPEED"),
+        ModifierFamily::ProcessingSpeed => Some("PROCESSING_SPEED"),
         _ => None,
     }
 }
@@ -96,6 +98,7 @@ fn family_of(code: &str) -> Option<ModifierFamily> {
     match code {
         "ACTIVITY_EXP" => Some(ModifierFamily::ActivityExp),
         "ACTION_SPEED" => Some(ModifierFamily::ActionSpeed),
+        "PROCESSING_SPEED" => Some(ModifierFamily::ProcessingSpeed),
         _ => None,
     }
 }
@@ -365,8 +368,32 @@ pub async fn events_tick_v1(pool: &PgPool) -> Result<EventTick, EventError> {
     )
     .fetch_all(&mut *tx)
     .await?;
+    announce_started(&mut tx).await?;
     tx.commit().await?;
     Ok(tick)
+}
+
+/// Tells players seen in the last 14 days about each event once, when it is ACTIVE.
+async fn announce_started(tx: &mut Transaction<'_, Postgres>) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "WITH due AS (UPDATE events SET announced_at = clock_timestamp() \
+              WHERE state = 'ACTIVE' AND announced_at IS NULL RETURNING id, name, guild_id), \
+         recent AS (SELECT DISTINCT player_id FROM operations \
+              WHERE state = 'COMMITTED' AND committed_at > now() - INTERVAL '14 days' \
+                AND kind NOT IN ('ACHIEVEMENT_REWARD', 'CLAN_WEEKLY_REWARD', 'LOTTERY_PRIZE') \
+                AND EXISTS (SELECT 1 FROM due)) \
+         INSERT INTO notifications (player_id, category, kind, event_key, params) \
+         SELECT p.id, 'EVENT', 'EVENT_STARTED', 'event:' || d.id, jsonb_build_object('name', d.name) \
+           FROM due d CROSS JOIN recent r JOIN players p ON p.id = r.player_id AND p.status = 'ACTIVE' \
+          WHERE (d.guild_id IS NULL OR EXISTS (SELECT 1 FROM guild_players g \
+                    WHERE g.guild_id = d.guild_id AND g.player_id = p.id)) \
+            AND NOT EXISTS (SELECT 1 FROM notification_preferences f \
+                    WHERE f.player_id = p.id AND f.category = 'EVENT' AND f.mode = 'OFF') \
+         ON CONFLICT (player_id, event_key) DO NOTHING",
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// Binds the Partner guild context to the transaction (`graphite.guild_id`).
@@ -388,6 +415,22 @@ pub async fn event_bonus_v1(
     automation: bool,
 ) -> Result<EventBonus, EventError> {
     bonus_with(tx, family, automation, None).await
+}
+
+/// How long a job confirmed now takes: `base` (any time unit) divided by one plus the job-speed
+/// bonus, rounded half up.
+pub(crate) async fn job_duration(
+    tx: &mut Transaction<'_, Postgres>,
+    base: i64,
+) -> Result<i64, EventError> {
+    let bonus = event_bonus_v1(tx, ModifierFamily::ProcessingSpeed, false).await?;
+    Ok(sped_up(base, bonus.applied_bp))
+}
+
+fn sped_up(base: i64, bonus_bp: i64) -> i64 {
+    let divisor = i128::from(10_000 + bonus_bp.max(0));
+    let scaled = (i128::from(base) * 20_000 + divisor) / (divisor * 2);
+    i64::try_from(scaled).unwrap_or(base).max(1)
 }
 
 /// The bonus on Activity EXP a player earns by hand: active events and their Rebirth bonus
@@ -441,7 +484,9 @@ async fn bonus_with(
         };
         let kind = match (scope, family) {
             (ModifierScope::PartnerGuild, _) => ModifierKind::Partner,
-            (_, ModifierFamily::ActionSpeed) => ModifierKind::Speed,
+            (_, ModifierFamily::ActionSpeed | ModifierFamily::ProcessingSpeed) => {
+                ModifierKind::Speed
+            }
             _ => ModifierKind::ExpEvent,
         };
         let applies = modifier_applies(
@@ -482,4 +527,18 @@ async fn bonus_with(
 #[must_use]
 pub fn event_family(event: &Event) -> Option<ModifierFamily> {
     family_of(&event.family)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sped_up;
+
+    #[test]
+    fn job_speed_shortens_and_never_lengthens_or_reaches_zero() {
+        assert_eq!(sped_up(20_000, 0), 20_000);
+        assert_eq!(sped_up(20_000, 3_333), 15_000);
+        assert_eq!(sped_up(900, 2_500), 720);
+        assert_eq!(sped_up(1, 3_333), 1);
+        assert_eq!(sped_up(100, -500), 100);
+    }
 }

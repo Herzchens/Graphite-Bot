@@ -5,8 +5,17 @@ use sqlx::{Postgres, Row, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::bank::{BankError, WithdrawalSource};
+
 const WALLET_SPEND_POLICY_VERSION: i32 = 1;
 const WALLET_SPEND_LEDGER_KIND: &str = "WALLET_SPEND";
+
+/// The Bank withdrawal made inside a Wallet spend by the player's `auto_pull` setting.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct BankPull {
+    pub gross_amount: i64,
+    pub fee_amount: i64,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LockedWalletSpendContext {
@@ -33,6 +42,8 @@ pub struct WalletSpendReceipt {
     pub source: String,
     pub wallet_before: i64,
     pub wallet_after: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bank_pull: Option<BankPull>,
 }
 
 #[derive(Debug, Error)]
@@ -63,6 +74,14 @@ pub enum WalletSpendError {
     InvalidStoredSpend(String),
     #[error("Wallet arithmetic exceeded the supported persistence range")]
     ArithmeticOverflow,
+    #[error(transparent)]
+    Bank(Box<BankError>),
+}
+
+impl From<BankError> for WalletSpendError {
+    fn from(value: BankError) -> Self {
+        Self::Bank(Box::new(value))
+    }
 }
 
 impl From<sqlx::Error> for WalletSpendError {
@@ -105,12 +124,26 @@ pub async fn lock_new_wallet_spend_context(
         return Err(WalletSpendError::MutationConflict);
     }
 
-    let wallet = lock_active_wallet_balance(tx, player_id).await?;
+    let wallet = lock_active_balance(tx, player_id).await?.wallet;
     Ok(LockedWalletSpendContext {
         operation_id,
         player_id,
         wallet,
     })
+}
+
+/// The most [`apply_wallet_spend`] can take now: the Wallet, plus what an auto-pull could add. Takes
+/// the same player and balance locks, so callers that price a cost first check against this.
+pub async fn spendable_money(
+    tx: &mut Transaction<'_, Postgres>,
+    player_id: Uuid,
+) -> Result<i64, WalletSpendError> {
+    let balance = lock_active_balance(tx, player_id).await?;
+    if !balance.auto_pull {
+        return Ok(balance.wallet);
+    }
+    let source = WithdrawalSource::lock(tx, player_id, balance.bank).await?;
+    Ok(balance.wallet.saturating_add(source.max_net()?))
 }
 
 /// Atomically settles one already-resolved Wallet-only Money sink inside an owning
@@ -123,11 +156,11 @@ pub async fn lock_new_wallet_spend_context(
 /// locks. The operation remains `PENDING` and outbox settlement remains the responsibility of the
 /// owning lifecycle.
 ///
-/// This primitive deliberately never auto-pulls from Bank. Graphite only permits a
-/// Bank pull when the owning action explicitly authorizes it, and that pull must use
-/// the canonical fee-aware withdrawal path. A Wallet-only service cost therefore
-/// fails closed with [`WalletSpendError::InsufficientWallet`] instead of silently
-/// inventing Bank-spend semantics.
+/// When the Wallet is short and the player turned `auto_pull` on (Spec §5.1), the missing net
+/// amount is withdrawn from the Bank through the same fee-aware path as `/bank withdraw`, in the
+/// same ledger transaction, and the player is notified. PROPOSED: the minimum withdrawal still
+/// applies (the surplus stays in the Wallet), and no pull happens while a liability is owed.
+/// Otherwise this fails closed with [`WalletSpendError::InsufficientWallet`].
 ///
 /// The current ledger schema permits exactly one `ledger_transactions` row per
 /// operation. This function therefore owns that operation's monetary ledger row and
@@ -153,21 +186,27 @@ pub async fn apply_wallet_spend(
         return Err(WalletSpendError::OperationTerminal(operation_state));
     }
 
-    let wallet_before = lock_active_wallet_balance(tx, request.player_id).await?;
-    if wallet_before < request.amount {
-        return Err(WalletSpendError::InsufficientWallet {
-            available: wallet_before,
-            requested: request.amount,
-        });
-    }
+    let balance = lock_active_balance(tx, request.player_id).await?;
+    let wallet_before = balance.wallet;
+    let bank_pull = if wallet_before < request.amount {
+        Some(pull_from_bank(tx, request, &balance).await?)
+    } else {
+        None
+    };
+    let (pulled_gross, pulled_net) = match bank_pull {
+        Some(pull) => (pull.gross_amount, pull.net_amount()?),
+        None => (0, 0),
+    };
     let wallet_after = wallet_before
-        .checked_sub(request.amount)
+        .checked_add(pulled_net)
+        .and_then(|wallet| wallet.checked_sub(request.amount))
         .ok_or(WalletSpendError::ArithmeticOverflow)?;
 
     let balance_update = sqlx::query(
-        "UPDATE player_balances SET wallet = $1, updated_at = now() WHERE player_id = $2",
+        "UPDATE player_balances SET wallet = $1, bank = $2, updated_at = now() WHERE player_id = $3",
     )
     .bind(wallet_after)
+    .bind(balance.bank - pulled_gross)
     .bind(request.player_id)
     .execute(&mut **tx)
     .await?;
@@ -183,6 +222,7 @@ pub async fn apply_wallet_spend(
         source: request.source.clone(),
         wallet_before,
         wallet_after,
+        bank_pull,
     };
     let ledger_provenance = WalletSpendLedgerProvenance {
         wallet_spend_policy_version: WALLET_SPEND_POLICY_VERSION,
@@ -204,26 +244,84 @@ pub async fn apply_wallet_spend(
     .execute(&mut **tx)
     .await?;
 
-    insert_posting(
-        tx,
-        receipt.ledger_transaction_id,
-        0,
-        Some(request.player_id),
-        "WALLET",
-        -request.amount,
-    )
-    .await?;
-    insert_posting(
-        tx,
-        receipt.ledger_transaction_id,
-        1,
-        None,
-        "SYSTEM",
-        request.amount,
-    )
-    .await?;
+    for (sequence, (player_id, account, amount)) in (0_i16..).zip(expected_postings(&receipt)?) {
+        insert_posting(
+            tx,
+            receipt.ledger_transaction_id,
+            sequence,
+            player_id,
+            account,
+            amount,
+        )
+        .await?;
+    }
 
     Ok(receipt)
+}
+
+impl BankPull {
+    fn net_amount(self) -> Result<i64, WalletSpendError> {
+        self.gross_amount
+            .checked_sub(self.fee_amount)
+            .filter(|net| *net > 0 && self.fee_amount >= 0)
+            .ok_or(WalletSpendError::ArithmeticOverflow)
+    }
+}
+
+/// Withdraws what the spend is short of and queues the notice. The caller updates the balances and
+/// writes the postings.
+async fn pull_from_bank(
+    tx: &mut Transaction<'_, Postgres>,
+    request: &WalletSpendRequest,
+    balance: &LockedBalance,
+) -> Result<BankPull, WalletSpendError> {
+    let insufficient = WalletSpendError::InsufficientWallet {
+        available: balance.wallet,
+        requested: request.amount,
+    };
+    if !balance.auto_pull {
+        return Err(insufficient);
+    }
+    let source = WithdrawalSource::lock(tx, request.player_id, balance.bank).await?;
+    let Some(gross_amount) = source.gross_for_net(request.amount - balance.wallet)? else {
+        return Err(insufficient);
+    };
+    let fee_amount = source
+        .withdraw(tx, request.operation_id, gross_amount)
+        .await?;
+    sqlx::query(
+        "SELECT graphite_notify($1, 'ECONOMY', 'BANK_AUTO_PULL', $2, \
+         jsonb_build_object('fee', $3::BIGINT), $4)",
+    )
+    .bind(request.player_id)
+    .bind(format!("auto-pull:{}", request.operation_id))
+    .bind(fee_amount)
+    .bind(gross_amount)
+    .execute(&mut **tx)
+    .await?;
+    Ok(BankPull {
+        gross_amount,
+        fee_amount,
+    })
+}
+
+type Posting = (Option<Uuid>, &'static str, i64);
+
+/// The spend itself, then the Bank pull's legs if there was one.
+fn expected_postings(receipt: &WalletSpendReceipt) -> Result<Vec<Posting>, WalletSpendError> {
+    let player = Some(receipt.player_id);
+    let mut postings = vec![
+        (player, "WALLET", -receipt.amount),
+        (None, "SYSTEM", receipt.amount),
+    ];
+    if let Some(pull) = receipt.bank_pull {
+        postings.push((player, "BANK", -pull.gross_amount));
+        postings.push((player, "WALLET", pull.net_amount()?));
+        if pull.fee_amount > 0 {
+            postings.push((None, "SYSTEM", pull.fee_amount));
+        }
+    }
+    Ok(postings)
 }
 
 fn validate_request(request: &WalletSpendRequest) -> Result<(), WalletSpendError> {
@@ -281,13 +379,23 @@ async fn lock_existing_ledger(
     .await?)
 }
 
-async fn lock_active_wallet_balance(
+struct LockedBalance {
+    wallet: i64,
+    bank: i64,
+    /// The setting is on and nothing is owed.
+    auto_pull: bool,
+}
+
+async fn lock_active_balance(
     tx: &mut Transaction<'_, Postgres>,
     player_id: Uuid,
-) -> Result<i64, WalletSpendError> {
+) -> Result<LockedBalance, WalletSpendError> {
     let player = sqlx::query(
         r#"
-        SELECT p.status, b.wallet
+        SELECT p.status, b.wallet, b.bank,
+               b.liability = 0 AND COALESCE(
+                   (SELECT s.auto_pull FROM player_settings s WHERE s.player_id = p.id),
+                   FALSE) AS auto_pull
           FROM players p
           JOIN player_balances b ON b.player_id = p.id
          WHERE p.id = $1
@@ -303,7 +411,11 @@ async fn lock_active_wallet_balance(
     if status != "ACTIVE" {
         return Err(WalletSpendError::AccountFrozen(status));
     }
-    Ok(player.try_get("wallet")?)
+    Ok(LockedBalance {
+        wallet: player.try_get("wallet")?,
+        bank: player.try_get("bank")?,
+        auto_pull: player.try_get("auto_pull")?,
+    })
 }
 
 async fn replay_wallet_spend(
@@ -333,13 +445,21 @@ async fn replay_wallet_spend(
     {
         return Err(WalletSpendError::MutationConflict);
     }
-    if stored.receipt.wallet_before < stored.receipt.amount
-        || stored.receipt.wallet_after
-            != stored
-                .receipt
-                .wallet_before
-                .checked_sub(stored.receipt.amount)
-                .ok_or(WalletSpendError::ArithmeticOverflow)?
+    let pulled = match stored.receipt.bank_pull {
+        Some(pull) => pull.net_amount()?,
+        None => 0,
+    };
+    let after = stored
+        .receipt
+        .wallet_before
+        .checked_add(pulled)
+        .and_then(|wallet| wallet.checked_sub(stored.receipt.amount))
+        .ok_or(WalletSpendError::ArithmeticOverflow)?;
+    // A pull only happens when the Wallet was short, and no other spend may overdraw it.
+    if stored.receipt.wallet_after != after
+        || after < 0
+        || (stored.receipt.wallet_before < stored.receipt.amount)
+            != stored.receipt.bank_pull.is_some()
     {
         return Err(WalletSpendError::InvalidStoredSpend(
             "receipt Wallet arithmetic does not reconcile".to_owned(),
@@ -365,38 +485,22 @@ async fn validate_postings(
     .bind(receipt.ledger_transaction_id)
     .fetch_all(&mut **tx)
     .await?;
-    if rows.len() != 2 {
+    let expected = expected_postings(receipt)?;
+    if rows.len() != expected.len() {
         return Err(WalletSpendError::InvalidStoredSpend(
-            "expected exactly two ledger postings".to_owned(),
+            "unexpected number of ledger postings".to_owned(),
         ));
     }
-
-    let debit_sequence: i16 = rows[0].try_get("sequence")?;
-    let debit_player: Option<Uuid> = rows[0].try_get("player_id")?;
-    let debit_account: String = rows[0].try_get("account_kind")?;
-    let debit_amount: i64 = rows[0].try_get("amount")?;
-    if debit_sequence != 0
-        || debit_player != Some(receipt.player_id)
-        || debit_account != "WALLET"
-        || debit_amount != -receipt.amount
-    {
-        return Err(WalletSpendError::InvalidStoredSpend(
-            "Wallet debit posting does not match the stored receipt".to_owned(),
-        ));
-    }
-
-    let sink_sequence: i16 = rows[1].try_get("sequence")?;
-    let sink_player: Option<Uuid> = rows[1].try_get("player_id")?;
-    let sink_account: String = rows[1].try_get("account_kind")?;
-    let sink_amount: i64 = rows[1].try_get("amount")?;
-    if sink_sequence != 1
-        || sink_player.is_some()
-        || sink_account != "SYSTEM"
-        || sink_amount != receipt.amount
-    {
-        return Err(WalletSpendError::InvalidStoredSpend(
-            "system sink posting does not match the stored receipt".to_owned(),
-        ));
+    for ((sequence, row), (player, account, amount)) in (0_i16..).zip(&rows).zip(expected) {
+        if row.try_get::<i16, _>("sequence")? != sequence
+            || row.try_get::<Option<Uuid>, _>("player_id")? != player
+            || row.try_get::<String, _>("account_kind")? != account
+            || row.try_get::<i64, _>("amount")? != amount
+        {
+            return Err(WalletSpendError::InvalidStoredSpend(
+                "a ledger posting does not match the stored receipt".to_owned(),
+            ));
+        }
     }
 
     Ok(())

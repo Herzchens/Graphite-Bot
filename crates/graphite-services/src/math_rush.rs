@@ -2,7 +2,9 @@
 //!
 //! PROPOSED: the performance index is `correct - mistakes / 2` times the weight of the profile, with
 //! Bronze/Silver/Gold/Elite at 5/10/15/20; a finished run is settled by the player's next Minigame
-//! input. Verification bursts and reward holds are not implemented.
+//! input. Eight right answers in a row, each within 1.5 s of its problem appearing, ask for one
+//! `g verify` question before the next rewarded run; it is no evidence, holds no reward and opens
+//! no case. Reward holds are in `reward_hold`.
 
 use graphite_core::RootSeed;
 use graphite_progression::lock_account_xp_settlement_context;
@@ -24,6 +26,8 @@ use crate::request_operation::{
 const RUN_SECONDS: i32 = 60;
 const ANSWER_FLOOR_MILLIS: i32 = 400;
 const SKIP_DELAY_MILLIS: i32 = 2_000;
+const FAST_ANSWER_MILLIS: i64 = 1_500;
+const FAST_STREAK: i32 = 8;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MathRushInput {
@@ -39,6 +43,8 @@ pub struct MathRushResultV1 {
     pub money: i64,
     pub activity_xp: i64,
     pub account_xp: i64,
+    #[serde(default)]
+    pub held: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -63,6 +69,8 @@ pub enum MathRushError {
     RunLive,
     #[error("the next rewarded run opens in {0} seconds")]
     Cooldown(i64),
+    #[error("quick streak: answer one short question with `g verify` before the next run")]
+    VerifyFirst,
     #[error("too fast; wait a moment")]
     TooFast,
     #[error("invalid stored Math Rush state")]
@@ -137,7 +145,8 @@ pub async fn commit_math_rush_request_v1(
     let run = sqlx::query(
         "SELECT seed, profile, problem, correct, mistakes, \
                 CEIL(EXTRACT(EPOCH FROM (deadline - clock_timestamp())))::BIGINT AS seconds_left, \
-                next_input_at > clock_timestamp() AS early \
+                next_input_at > clock_timestamp() AS early, fast_streak, \
+                FLOOR(EXTRACT(EPOCH FROM (clock_timestamp() - shown_at)) * 1000)::BIGINT AS shown_ms \
            FROM minigame_math_runs WHERE player_id = $1 FOR UPDATE",
     )
     .bind(player_id)
@@ -180,11 +189,17 @@ pub async fn commit_math_rush_request_v1(
                 return Err(MathRushError::OtherGameLive);
             }
             let wait = solo_start_wait(&mut tx, player_id, SoloGame::Math).await?;
-            // A just-settled result must not be rolled back by a cooldown refusal.
-            if wait > 0 && receipt.finished.is_none() {
-                return Err(MathRushError::Cooldown(wait));
+            let unverified = verification_due(&mut tx, player_id, actor).await?;
+            // A just-settled result must not be rolled back by a refusal.
+            if receipt.finished.is_none() {
+                if unverified {
+                    return Err(MathRushError::VerifyFirst);
+                }
+                if wait > 0 {
+                    return Err(MathRushError::Cooldown(wait));
+                }
             }
-            if wait == 0 {
+            if wait == 0 && !unverified {
                 let seed: Vec<u8> =
                     sqlx::query_scalar("SELECT rng_root FROM operations WHERE id = $1")
                         .bind(operation_id)
@@ -226,6 +241,8 @@ pub async fn commit_math_rush_request_v1(
             let profile = stored_profile(&row)?;
             let index: i32 = row.try_get("problem")?;
             let (mut next, mut correct, mut mistakes) = (index, 0, 0);
+            let mut streak: i32 = row.try_get("fast_streak")?;
+            let shown_ms: i64 = row.try_get("shown_ms")?;
             let delay = if let MathRushInput::Answer(answer) = input {
                 let right = problem(profile, seed, player_id, index)?.1 == answer;
                 receipt.accepted = Some(right);
@@ -235,6 +252,11 @@ pub async fn commit_math_rush_request_v1(
                 } else {
                     mistakes = 1;
                 }
+                streak = if right && shown_ms < FAST_ANSWER_MILLIS {
+                    streak.saturating_add(1)
+                } else {
+                    0
+                };
                 ANSWER_FLOOR_MILLIS
             } else {
                 next += 1;
@@ -243,7 +265,9 @@ pub async fn commit_math_rush_request_v1(
             sqlx::query(
                 "UPDATE minigame_math_runs SET problem = $2, correct = correct + $3, \
                         mistakes = mistakes + $4, \
-                        next_input_at = clock_timestamp() + make_interval(secs => $5) \
+                        next_input_at = clock_timestamp() + make_interval(secs => $5), \
+                        shown_at = CASE WHEN $2 = problem THEN shown_at ELSE clock_timestamp() END, \
+                        fast_streak = $6 \
                   WHERE player_id = $1",
             )
             .bind(player_id)
@@ -251,8 +275,18 @@ pub async fn commit_math_rush_request_v1(
             .bind(correct)
             .bind(mistakes)
             .bind(f64::from(delay) / 1_000.0)
+            .bind(streak)
             .execute(&mut *tx)
             .await?;
+            if streak >= FAST_STREAK {
+                sqlx::query(
+                    "UPDATE minigame_budgets SET math_check_since = \
+                            COALESCE(math_check_since, clock_timestamp()) WHERE player_id = $1",
+                )
+                .bind(player_id)
+                .execute(&mut *tx)
+                .await?;
+            }
             receipt.problem = Some(problem(profile, seed, player_id, next)?.0);
             receipt.seconds_left = row.try_get("seconds_left")?;
         }
@@ -267,6 +301,29 @@ pub async fn commit_math_rush_request_v1(
     .await?;
     tx.commit().await?;
     Ok(receipt)
+}
+
+/// Whether a quick streak still waits for a passed verification question; clears it once passed.
+async fn verification_due(
+    tx: &mut Transaction<'_, Postgres>,
+    player_id: Uuid,
+    discord_user_id: i64,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query(
+        "UPDATE minigame_budgets b SET math_check_since = NULL WHERE player_id = $1 \
+            AND EXISTS (SELECT 1 FROM verification_challenges c WHERE c.discord_user_id = $2 \
+                  AND c.state = 'PASSED' AND c.created_at > b.math_check_since)",
+    )
+    .bind(player_id)
+    .bind(discord_user_id)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query_scalar(
+        "SELECT math_check_since IS NOT NULL FROM minigame_budgets WHERE player_id = $1",
+    )
+    .bind(player_id)
+    .fetch_one(&mut **tx)
+    .await
 }
 
 fn stored_profile(row: &sqlx::postgres::PgRow) -> Result<MathProfile, MathRushError> {
@@ -305,6 +362,7 @@ async fn settle(
         money: reward.money,
         activity_xp: reward.activity_xp,
         account_xp: reward.account_xp,
+        held: reward.held,
     })
 }
 

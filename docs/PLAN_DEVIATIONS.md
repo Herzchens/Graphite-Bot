@@ -4224,3 +4224,49 @@ Migration 0098, `minigame_room.rs`. Every multiplayer game except Voice Werewolf
 - **Owner**: lock, invite, kick, ban, unban, transfer and close, in the lobby only. A room ends with its match, so the after-match forms of the specification have nothing to act on. Persistent rooms, invite codes, a public queue and spectators are not implemented; the specification makes them optional per game.
 - **Trivia** Room and Team threads have a slowmode of five seconds.
 - **Fixed**: when someone in the middle of a lobby left and another person joined, two people had the same seat, and Typing Relay could not start. Seats are numbered again at the start.
+
+## Trading equipment, Mob Chest goods, Threat Signature, catch lots and Clan crates
+
+Migrations 0099 and 0100. Values below are PROPOSED unless the specification fixes them.
+
+- **Equipment on the Market and in trades** is listed one piece at a time by its item number and held in escrow. Its tier, level, roll, enchants and durability are shown, and a trade fails if they changed after the offer. Starter, account-bound, SoulBound, Favorite and Protected gear cannot move. Fish are non-transferable by the specification; Enchant Books stay untradeable.
+- **Mob Chests** now pay goods for every family. A budget is an expected value: cheap goods fill it with a quantity, and dear goods are won with the matching chance, otherwise half the budget is paid in Money. Goods come from the depth's own ores and monsters. Books follow the acquisition classes (up to level II, III or V by grade, never Mending, Master or combine-only enchants), gear follows the depth and stops at Obsidian. Looting raises only the better goods, by at most 20%.
+- **Threat Signature** uses the frozen formula. The specification leaves its two inputs open. Combat power is armor Integrity times Sword damage, compared with killing three ordinary monsters while taking a hit per blow; mining speed is blocks per minute, compared with the ordinary Pickaxe of that depth. The receipt shows it.
+- **Catch lots**: junk and treasure from manual casts are lots in the Catch Bag. They count toward its weight at 250 g a unit, are lost whole with a 50% chance on true death, and leave only for the Item Bag (`/catchbag extract`). A lot that does not fit goes straight to the Item Bag. Auto Fisher loot still goes to the Item Bag when it is collected.
+- **Auto Fisher Radar** also moves up to 15% of the fish into the heavier half of the size distribution.
+- **Clan crates** open at settlement: a Common one is worth 20,000 Money on average, a Rare one 60,000. Each of the top 30% of contributors who reached M1 gets an extra Common crate; with ten active members the first three get a Rare one instead.
+
+## Auto-pull, liabilities and rollback
+
+Migration 0101. Values below are PROPOSED unless the specification fixes them.
+
+- **Auto-pull** (`/settings auto_pull`, off by default) withdraws what a Wallet cost lacks, with the normal fee, in the same ledger transaction. The 500 Money minimum still applies and the surplus stays in the Wallet. It does not run while a liability is owed, and does not cover `/pay`, trades, Market purchases or the mining operating cost.
+- **Liabilities** are repaid from the whole Wallet before and after each command and by a worker, also for frozen accounts. Bank Money is taken only once it reaches the Wallet. Deleting an account gives up everything it holds and clears the debt.
+- **Rollback** (`g op rollback <operation id>`, then `confirm <reason>`) previews first and runs once. It undoes each player's net Money change: a refund goes to the Wallet; a clawback takes the Wallet, then Bank lots without a fee, then records a liability. It takes back Activity EXP and assets that are still where the operation put them. Assets that moved on open an enforcement case. Bank moves, Catch Bag extraction, Market, Trade, Lottery, account deletion and running jobs are refused.
+- **Outbox**: rows are written but no consumer exists. Statistics, quests, achievements and notifications read committed operations, which are the same facts without a second delivery path.
+
+## Achievements, titles and notification sources
+
+Migration 0102. The specification names no catalogue, so all of it is PROPOSED.
+
+- There are 19 visible categories with up to three tiers and three secrets: a Lottery win, a true death and unlocking the Nether. A tier pays 50, 200 or 1,000 Activity EXP once, a secret 200, without Rebirth or event bonuses. Titles are cosmetic.
+- A world first exists for the top tier of each visible category. It goes to whoever is evaluated first and is shown anonymously if that player is deleted or hides achievements.
+- Players are evaluated every five minutes after they commit something, and when they open `/achievements`.
+- An event is announced once to players active in the last 14 days, partner events only in that server.
+
+## More detectors, reward holds and job speed
+
+Migration 0103. Thresholds are PROPOSED and documented in `detectors.rs`. Every rule starts at DRAFT.
+
+- **Reward hold**: Minigame rewards earned while an Automation, Account, Economy or Exploit case is open are stored. They are paid once when the case is released, expires or ends as not guilty, and voided on a guilty verdict. The daily budget stays spent.
+- **Job speed** events shorten Smelting, Forge and Repair by up to 33.33%. Smelting Activity EXP now also gets the event and Rebirth bonus in force when the job started.
+- **Partner chat XP** is 50% to 150% of the roll, at least 1 XP.
+
+## Minigame room tools
+
+Migration 0104. PROPOSED values:
+
+- A room has a six-character invite code (it passes a locked room but not a ban), up to 20 spectators and 16 queued people. "Play again" belongs to the owner and works until the thread closes, five minutes after the match.
+- A pause freezes every running deadline. A restart that took over 5 seconds gives the lost time back.
+- Retired content is never served again; running rounds keep it. Generated content cannot be retired.
+- Eight correct Math Rush answers in a row under 1.5 seconds require `g verify` before the next rewarded run. This opens no case and holds no reward.

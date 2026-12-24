@@ -5,6 +5,9 @@
 //! what the bot sends; it does not check permissions, rate limits or message limits other than
 //! the 2000-character one, so a green run is not a real Discord smoke test.
 
+// Each test binary uses its own part of this module.
+#![allow(dead_code)]
+
 use std::collections::HashMap;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -414,7 +417,8 @@ fn route(shared: &Shared, method: &str, target: &str, body: &Value) -> (u16, Val
 
 impl Shared {
     fn emit(&self, kind: &str, data: Value) {
-        self.events.send((kind.to_owned(), data)).unwrap();
+        // Nobody listens while the bot restarts; what is sent then is lost, as on Discord.
+        let _ = self.events.send((kind.to_owned(), data));
     }
 
     fn set_mute(&self, user: u64, mute: bool) -> bool {
@@ -505,6 +509,8 @@ pub struct World {
     shared: Arc<Shared>,
     pub pool: PgPool,
     bot: Mutex<Child>,
+    base: String,
+    url: String,
 }
 
 impl Drop for World {
@@ -520,6 +526,35 @@ impl Drop for World {
 fn with_database(url: &str, name: &str) -> String {
     let (server, _) = url.rsplit_once('/').expect("DATABASE_URL names a database");
     format!("{server}/{name}")
+}
+
+/// The real bot binary, pointed at the stand-in.
+fn spawn_bot(base: &str, url: &str) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_graphite-bot"))
+        // Away from the repository, so that no developer .env is read.
+        .current_dir(std::env::temp_dir())
+        .envs(HashMap::from([
+            ("DISCORD_TOKEN", "e2e".to_owned()),
+            ("DATABASE_URL", url.to_owned()),
+            ("GRAPHITE_E2E_DISCORD", base.to_owned()),
+            ("GRAPHITE_IDENTITY_HMAC_KEY_HEX", "ab".repeat(32)),
+            ("GRAPHITE_TOS_VERSION", "1".to_owned()),
+            ("GRAPHITE_TOS_URL", "https://example.invalid/tos".to_owned()),
+            ("GRAPHITE_TOS_SHA256_HEX", "cd".repeat(32)),
+            ("GRAPHITE_OPERATOR_IDS", OPERATOR.to_string()),
+            (
+                "GRAPHITE_TTS_CACHE",
+                std::env::temp_dir()
+                    .join("graphite-e2e-tts")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            ("RUST_LOG", "warn".to_owned()),
+        ]))
+        .env_remove("GRAPHITE_DEV_GUILD_ID")
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap()
 }
 
 impl World {
@@ -557,7 +592,7 @@ impl World {
             commands: Mutex::default(),
             reactions: Mutex::default(),
             arrived: Notify::new(),
-            events: broadcast::channel(1024).0,
+            events: broadcast::channel(65_536).0,
             sequence: AtomicU64::new(0),
             gateway: format!("ws://{}", gateway.local_addr().unwrap()),
         });
@@ -575,36 +610,31 @@ impl World {
             }
         });
 
-        let bot = Command::new(env!("CARGO_BIN_EXE_graphite-bot"))
-            // Away from the repository, so that no developer .env is read.
-            .current_dir(std::env::temp_dir())
-            .envs(HashMap::from([
-                ("DISCORD_TOKEN", "e2e".to_owned()),
-                ("DATABASE_URL", url.clone()),
-                ("GRAPHITE_E2E_DISCORD", base),
-                ("GRAPHITE_IDENTITY_HMAC_KEY_HEX", "ab".repeat(32)),
-                ("GRAPHITE_TOS_VERSION", "1".to_owned()),
-                ("GRAPHITE_TOS_URL", "https://example.invalid/tos".to_owned()),
-                ("GRAPHITE_TOS_SHA256_HEX", "cd".repeat(32)),
-                ("GRAPHITE_OPERATOR_IDS", OPERATOR.to_string()),
-                (
-                    "GRAPHITE_TTS_CACHE",
-                    std::env::temp_dir()
-                        .join("graphite-e2e-tts")
-                        .to_string_lossy()
-                        .into_owned(),
-                ),
-                ("RUST_LOG", "warn".to_owned()),
-            ]))
-            .env_remove("GRAPHITE_DEV_GUILD_ID")
-            .stdin(Stdio::null())
-            .spawn()
-            .unwrap();
         let world = Self {
             shared,
             pool: PgPool::connect_lazy(&url).unwrap(),
-            bot: Mutex::new(bot),
+            bot: Mutex::new(spawn_bot(&base, &url)),
+            base,
+            url,
         };
+        world.ready().await;
+        Some(world)
+    }
+
+    /// Kills the bot without warning and starts it again on the same database.
+    pub async fn restart(&self) {
+        {
+            let mut bot = self.bot.lock().unwrap();
+            bot.kill().unwrap();
+            bot.wait().unwrap();
+            self.shared.commands.lock().unwrap().clear();
+            *bot = spawn_bot(&self.base, &self.url);
+        }
+        self.ready().await;
+    }
+
+    async fn ready(&self) {
+        let world = self;
         // Commands are registered last, once every worker runs.
         tokio::time::timeout(Duration::from_secs(120), async {
             loop {
@@ -619,7 +649,6 @@ impl World {
         })
         .await
         .expect("the bot registers its commands");
-        Some(world)
     }
 
     /// The commands the bot registered.
@@ -687,6 +716,13 @@ impl World {
     /// Presses a button, or picks `values` in a menu, and returns the bot's answer.
     pub async fn click(&self, from: u64, channel: u64, custom_id: &str, values: &[&str]) -> Post {
         let mark = self.mark();
+        let id = self.tap(from, channel, custom_id, values);
+        self.wait_for(mark, custom_id, |post| post.interaction == Some(id))
+            .await
+    }
+
+    /// Presses a button without waiting; returns the interaction id.
+    pub fn tap(&self, from: u64, channel: u64, custom_id: &str, values: &[&str]) -> u64 {
         let id = self.shared.snowflake();
         let mut who = member();
         who["user"] = user(from);
@@ -705,8 +741,7 @@ impl World {
                 "attachment_size_limit": 26_214_400,
             }),
         );
-        self.wait_for(mark, custom_id, |post| post.interaction == Some(id))
-            .await
+        id
     }
 
     /// Uses the button with this label under an answer.
@@ -751,11 +786,35 @@ impl World {
     /// Types `text` in a server channel without waiting; returns the message id.
     pub fn type_in(&self, channel: u64, from: u64, text: &str) -> u64 {
         let id = self.shared.snowflake();
+        self.deliver(id, channel, from, text);
+        id
+    }
+
+    /// Delivers one message event; Discord may deliver the same id again.
+    pub fn deliver(&self, id: u64, channel: u64, from: u64, text: &str) {
         let mut data = message(id, channel, from, text);
         data["guild_id"] = json!(GUILD.to_string());
         data["member"] = member();
         self.emit("MESSAGE_CREATE", data);
-        id
+    }
+
+    /// The bot's answer to a message, or `None` when none comes in time.
+    pub async fn answer(&self, mark: usize, id: u64) -> Option<Post> {
+        tokio::time::timeout(PATIENCE, async {
+            loop {
+                let arrived = self.shared.arrived.notified();
+                let found = self.shared.posts.lock().unwrap()[mark..]
+                    .iter()
+                    .find(|post| post.reply_to == Some(id))
+                    .cloned();
+                if let Some(post) = found {
+                    return post;
+                }
+                let _ = tokio::time::timeout(Duration::from_millis(200), arrived).await;
+            }
+        })
+        .await
+        .ok()
     }
 
     /// Types `text` in a server channel and returns the bot's reply to it.

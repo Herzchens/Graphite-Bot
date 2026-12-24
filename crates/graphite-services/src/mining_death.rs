@@ -102,6 +102,22 @@ pub async fn settle_true_death_inventory(
             loss.destroyed_catch_lots += 1;
         }
     }
+    let lots: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM catch_lots WHERE player_id = $1 AND location = 'CATCH_BAG' \
+          ORDER BY id FOR UPDATE",
+    )
+    .bind(player_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    for id in lots {
+        if lot_rng.sample_uniform_below(2)? == 0 {
+            sqlx::query("UPDATE catch_lots SET location = 'DESTROYED' WHERE id = $1")
+                .bind(id)
+                .execute(&mut **tx)
+                .await?;
+            loss.destroyed_catch_lots += 1;
+        }
+    }
 
     // §77.15: equipped ordinary tools are destroyed; ordinary armor and SoulBound gear survive
     // Broken in the Tool Locker.
