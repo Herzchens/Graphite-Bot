@@ -9,6 +9,8 @@
 
 mod support;
 
+#[path = "ecosystem/havoc.rs"]
+mod havoc;
 #[path = "ecosystem/raid.rs"]
 mod raid;
 
@@ -117,10 +119,28 @@ struct Journal {
     /// One conversation with the operator at a time, so answers are not mixed up.
     operator: tokio::sync::Mutex<()>,
     score: Mutex<raid::Score>,
+    /// Database connections are being cut and the bot killed on purpose.
+    faults: std::sync::atomic::AtomicBool,
+    lost: AtomicU64,
 }
 
 impl Journal {
     fn problem(&self, text: String) {
+        // While faults are injected, one lost answer is expected; damaged data never is.
+        let lost = [
+            "no answer",
+            "nternal error",
+            "right now.",
+            "could not open a case",
+            "confirm simulated exploit -> Rollback: ",
+            "silenced the bot",
+            "somebody else waited",
+            "the founder is GONE",
+        ];
+        if self.faults.load(Ordering::Relaxed) && lost.iter().any(|sign| text.contains(sign)) {
+            self.lost.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         self.problems.lock().unwrap().push(text);
     }
 }
@@ -486,6 +506,22 @@ async fn check(world: &World, markers: i64, problems: &mut Vec<String>) {
             "SELECT count(*) FROM operations WHERE state = 'PENDING'",
         ),
         (
+            // Everybody starts with 40 markers and 60 of five materials; true deaths are journalled.
+            "stacks that differ from the journal of asset events",
+            "SELECT count(*) FROM (SELECT player_id, definition_key AS key, SUM(quantity) AS n \
+                 FROM item_stacks GROUP BY 1, 2) s FULL JOIN (SELECT player_id, \
+                 payload->'receipt'->>'definition_key' AS key, \
+                 SUM(CASE event_kind WHEN 'STACK_SUBCONSUMPTION_CONSUMED' THEN -1 ELSE 1 END \
+                     * (payload->'receipt'->>'quantity')::BIGINT) AS n FROM asset_events \
+                  WHERE event_kind IN ('STACK_SUBCONSUMPTION_CONSUMED', 'STACK_SUBDELIVERY_DELIVERED') \
+                  GROUP BY 1, 2) e USING (player_id, key) JOIN players p ON p.id = player_id \
+              WHERE p.status <> 'DELETED' AND p.discord_user_id < 100000000000005750 \
+                AND COALESCE(s.n, 0) <> COALESCE(e.n, 0) + CASE \
+                    WHEN key = 'resource.netherite_scrap' THEN 40 \
+                    WHEN key IN ('resource.coal', 'resource.ore.copper', 'resource.ingot.copper', \
+                                 'resource.ingot.iron', 'resource.wood.log') THEN 60 ELSE 0 END",
+        ),
+        (
             "transfers that created Money",
             "SELECT count(*) FROM ledger_transactions t JOIN ledger_postings p \
                  ON p.transaction_id = t.id WHERE p.account_kind = 'SYSTEM' AND p.amount < 0 \
@@ -540,9 +576,15 @@ async fn check(world: &World, markers: i64, problems: &mut Vec<String>) {
               + COALESCE((SELECT SUM(quantity) FROM pending_asset_deliveries \
                   WHERE definition_key = 'resource.netherite_scrap' AND state = 'PENDING'), 0) \
               + COALESCE((SELECT SUM((payload->'receipt'->>'quantity')::BIGINT) FROM asset_events \
-                  WHERE payload->>'source' = 'NPC_SALE' \
-                    AND payload->'receipt'->>'definition_key' = 'resource.netherite_scrap'), \
-                 0))::BIGINT",
+                  WHERE payload->>'source' IN ('NPC_SALE', 'MANUAL_MINING_TRUE_DEATH') \
+                    AND payload->'receipt'->>'definition_key' = 'resource.netherite_scrap'), 0) \
+              + COALESCE((SELECT SUM(40 + COALESCE((SELECT SUM(CASE e.event_kind \
+                      WHEN 'STACK_SUBCONSUMPTION_CONSUMED' THEN -1 ELSE 1 END \
+                      * (e.payload->'receipt'->>'quantity')::BIGINT) FROM asset_events e \
+                     WHERE e.player_id = p.id AND e.payload->'receipt'->>'definition_key' \
+                           = 'resource.netherite_scrap'), 0)) FROM players p \
+                  JOIN operations o ON o.player_id = p.id AND o.kind = 'SIM_GIFT' \
+                 WHERE p.status = 'DELETED'), 0))::BIGINT",
     )
     .await;
     if total != markers {
@@ -590,11 +632,13 @@ async fn undo(
         let text = format!("g op rollback {payment} confirm simulated exploit");
         let answer = {
             let _alone = journal.operator.lock().await;
-            world.dm(OPERATOR, &text).await
+            world.try_dm(OPERATOR, &text).await
         };
         let first = answer.lines().next().unwrap_or("");
         let line: String = first.chars().filter(|c| !c.is_ascii_hexdigit()).collect();
-        if answer.contains("nternal error") || answer.contains("atabase") {
+        if answer.is_empty() {
+            journal.problem(format!("{text} -> no answer"));
+        } else if answer.contains("nternal error") || answer.contains("atabase") {
             journal.problem(format!("{text} -> {answer}"));
         }
         *journal
@@ -821,6 +865,33 @@ async fn directed_races(world: &World, journal: &Journal) {
     );
 }
 
+/// Cuts random database connections in the middle of whatever they do, and kills the bot now and
+/// then without waiting for anybody.
+async fn faults(world: Arc<World>, seed: u64, until: Instant) -> (u64, u64) {
+    let mut dice = Dice(seed ^ 0xdead);
+    let mut turn = 0_u32;
+    let (mut cut, mut kills) = (0, 0);
+    while Instant::now() < until {
+        tokio::time::sleep(Duration::from_millis(400 + dice.below(1_600))).await;
+        turn += 1;
+        if turn.is_multiple_of(40) {
+            world.restart().await;
+            kills += 1;
+            continue;
+        }
+        cut += sqlx::query(
+            "SELECT pg_terminate_backend(pid) FROM (SELECT pid FROM pg_stat_activity \
+              WHERE datname = current_database() AND pid <> pg_backend_pid() \
+                AND application_name <> 'graphite-test' AND xact_start IS NOT NULL \
+              ORDER BY random() LIMIT 2) victims",
+        )
+        .execute(&world.pool)
+        .await
+        .map_or(0, |done| done.rows_affected());
+    }
+    (cut, kills)
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "heavy: a crowd of players for minutes; run it by name"]
 async fn a_busy_server_stays_consistent() {
@@ -835,6 +906,7 @@ async fn a_busy_server_stays_consistent() {
     let mut users: Vec<u64> = (0..crowd).map(player).collect();
     users.extend((0..40).map(|n| player(RACERS + n)));
     users.extend(raid::accounts());
+    users.extend(havoc::accounts());
     settle_in(&world, &users).await;
     let markers = i64::try_from(users.len()).unwrap() * MARKERS_EACH;
     let journal = Arc::new(Journal::default());
@@ -849,6 +921,8 @@ async fn a_busy_server_stays_consistent() {
     let vaults = raid::vaults(&world).await;
     assert!(!vaults.is_empty());
     let gate = Arc::new(tokio::sync::RwLock::new(()));
+    let inject = setting("GRAPHITE_SIM_FAULTS", 0) == 1;
+    journal.faults.store(inject, Ordering::Relaxed);
     let until = Instant::now() + Duration::from_secs(seconds);
     let people: Vec<_> = (0..crowd)
         .map(|number| {
@@ -871,7 +945,15 @@ async fn a_busy_server_stays_consistent() {
         seed,
         until,
     ));
+    let vandals = tokio::spawn(havoc::riot(
+        world.clone(),
+        journal.clone(),
+        gate.clone(),
+        seed,
+        until,
+    ));
     directed_races(&world, &journal).await;
+    let faults = inject.then(|| tokio::spawn(faults(world.clone(), seed, until)));
 
     // Half way, the bot dies in the middle of payments and comes back.
     tokio::time::sleep(Duration::from_secs(seconds / 4)).await;
@@ -905,10 +987,15 @@ async fn a_busy_server_stays_consistent() {
         }
     }
 
-    for person in people.into_iter().chain([operator, raiders]) {
+    for person in people.into_iter().chain([operator, raiders, vandals]) {
         if let Err(error) = person.await {
             journal.problem(format!("a player crashed: {error}"));
         }
+    }
+    if let Some(faults) = faults {
+        let (cut, kills) = faults.await.unwrap();
+        println!("injected faults: {cut} connections cut, {kills} kills of the bot");
+        assert!(cut > 0 && kills > 0, "no faults were injected");
     }
     tokio::time::sleep(Duration::from_secs(3)).await;
     check(&world, markers, &mut problems).await;
@@ -926,8 +1013,9 @@ async fn a_busy_server_stays_consistent() {
         println!("{count:>6}  {kind}");
     }
     println!(
-        "seed {seed}: {} answers, slowest {} ms",
+        "seed {seed}: {} answers, {} lost to injected faults, slowest {} ms",
         journal.answered.load(Ordering::Relaxed),
+        journal.lost.load(Ordering::Relaxed),
         journal.slowest_ms.load(Ordering::Relaxed)
     );
     assert!(
