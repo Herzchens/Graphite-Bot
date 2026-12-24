@@ -497,10 +497,15 @@ pub async fn trivia_room_start_v1(
             .await?;
     let players = usize::try_from(players).map_err(|_| BombError::InvalidStoredState)?;
     let current = room(&mut tx, open.id).await?;
-    if players < MIN_PLAYERS || (current.mode == TriviaRoomMode::Team && players < 4) {
+    if players < MIN_PLAYERS {
         return Err(BombError::TooFewPlayers);
     }
     if current.mode == TriviaRoomMode::Team {
+        if players < 4 {
+            return Err(BombError::BadStatement(
+                "two teams need at least four players",
+            ));
+        }
         if players % 2 != 0 {
             return Err(BombError::BadStatement(
                 "teams must be equal: an even number of players is needed",

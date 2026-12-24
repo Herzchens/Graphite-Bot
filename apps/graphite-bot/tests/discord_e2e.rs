@@ -1089,3 +1089,80 @@ async fn unbinding_something_unbound_says_so() {
         assert_eq!(answer, "That item is not currently SoulBound.");
     }
 }
+
+/// The prompt of a rewarded run is a picture; text is there for whoever asks or cannot get files.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_typing_prompt_is_a_picture_and_text_only_when_needed() {
+    let Some(world) = World::start("typing").await else {
+        return;
+    };
+    let prompt = |who: u64| {
+        let pool = world.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT canonical FROM minigame_typing_runs r JOIN players p ON p.id = r.player_id \
+                  WHERE p.discord_user_id = $1",
+            )
+            .bind(i64::try_from(who).unwrap())
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let people = [player(1), player(2), player(3), player(4)];
+    for user in people {
+        world.dm(user, "g register accept 1").await;
+    }
+    let plain = |post: &support::Post| post.content.replace('\u{200B}', "");
+
+    let post = world.say_post(people[0], "g mg typing vi sprint").await;
+    let text = prompt(people[0]).await;
+    assert_eq!(post.pictures, 1, "{post:?}");
+    assert!(
+        !plain(&post).contains(&text),
+        "the words are in the picture only"
+    );
+    let solved = world.say(people[0], &format!("g mg type {text}")).await;
+    assert!(solved.starts_with("Perfect!"), "{solved}");
+
+    let game = json!([{"name": "game", "type": 3, "value": "typing"}]);
+    let post = world.slash(people[1], "minigame", game).await;
+    assert_eq!(post.pictures, 1, "{post:?}");
+    assert!(!plain(&post).contains(&prompt(people[1]).await));
+
+    let post = world.say_post(people[2], "g mg typing text").await;
+    assert_eq!(post.pictures, 0);
+    assert!(plain(&post).contains(&prompt(people[2]).await));
+    assert!(post.content.contains('\u{200B}'), "copies are spoiled");
+
+    world.refuse_files(true);
+    let post = world.say_post(people[3], "g mg typing").await;
+    assert_eq!(post.pictures, 0);
+    assert!(plain(&post).contains(&prompt(people[3]).await), "{post:?}");
+}
+
+/// Reading the word lists takes seconds in a slow build. The first round after a start must not do
+/// that inside its transaction, where it keeps rows locked and a connection busy.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_round_after_a_start_does_not_keep_its_transaction_waiting() {
+    let Some(world) = World::start("cold").await else {
+        return;
+    };
+    let (owner, friend) = (player(1), player(2));
+    register(&world, &[owner, friend]).await;
+    sqlx::raw_sql(
+        "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET \
+         idle_in_transaction_session_timeout = %L', current_database(), '1500ms'); END $$",
+    )
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    world.restart().await;
+    world.say(owner, "g mg bomb create here").await;
+    let joined = world.say(friend, "g mg bomb join").await;
+    assert!(joined.contains("Joined"), "{joined}");
+    world.say(friend, "g mg room ready").await;
+    world.say(owner, "g mg room ready").await;
+    let started = world.say(owner, "g mg bomb start").await;
+    assert!(started.contains("Bomb Party starts"), "{started}");
+}

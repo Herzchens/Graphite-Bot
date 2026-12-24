@@ -31,6 +31,8 @@ pub enum BombError {
     ChannelBusy,
     #[error("you are already in a multiplayer match")]
     AlreadyPlaying,
+    #[error("finish your solo game first")]
+    SoloGameLive,
     #[error("there is no such room in this channel")]
     NoLobby,
     #[error("you are not in this room")]
@@ -210,6 +212,17 @@ static EN_LEXICON: LazyLock<Lexicon> = LazyLock::new(|| build_lexicon(english_wo
 static VI_LEXICON: LazyLock<Lexicon> =
     LazyLock::new(|| build_lexicon(vietnamese_words(), 15, true));
 
+/// Reads every word list and content pack that the games otherwise read at first use, which is
+/// inside the transaction of whoever plays first. Slow; call it once, before serving anybody.
+pub fn prepare_game_content() {
+    graphite_content::words::prepare();
+    let _ = graphite_content::hangman::hangman_secrets();
+    let _ = graphite_content::packs::trivia_items();
+    let _ = graphite_content::packs::guessr_items();
+    LazyLock::force(&EN_LEXICON);
+    LazyLock::force(&VI_LEXICON);
+}
+
 fn lexicon(language: ChainLanguage) -> &'static Lexicon {
     match language {
         ChainLanguage::English => &EN_LEXICON,
@@ -372,7 +385,7 @@ pub(crate) async fn claim_lease(
     if let Some(player) = player
         && crate::minigame_envelope::solo_run_live(tx, player).await?
     {
-        return Err(BombError::AlreadyPlaying);
+        return Err(BombError::SoloGameLive);
     }
     // Taking a seat ends this user's waiting everywhere, and their watching of this room.
     sqlx::query("DELETE FROM minigame_match_queue WHERE discord_user_id = $1")

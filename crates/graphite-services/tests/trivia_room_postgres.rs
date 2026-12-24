@@ -232,10 +232,13 @@ async fn team_v_team_needs_equal_teams_limits_submissions_and_scores_for_the_tea
     let pool = store.pool();
     let (channel, users) = lobby(&store, TriviaRoomMode::Team, &[0, 0, 0]).await;
     // Three players cannot make two equal teams.
-    assert!(matches!(
-        trivia_room_start_v1(pool, channel, users[0]).await,
-        Err(BombError::TooFewPlayers)
-    ));
+    assert_eq!(
+        trivia_room_start_v1(pool, channel, users[0])
+            .await
+            .unwrap_err()
+            .to_string(),
+        "two teams need at least four players"
+    );
     let base = users[0] + 20;
     let fourth = base;
     trivia_room_join_v1(pool, channel, fourth).await.unwrap();
