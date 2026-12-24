@@ -109,6 +109,7 @@ mod fishing_weight_bridge;
 mod forge;
 mod forge_jobs;
 mod grinding;
+mod guild_settings;
 mod hangman_room;
 mod hangman_solo;
 mod integrity_policy;
@@ -136,7 +137,9 @@ mod mining_pressure_state;
 mod mining_special_proc;
 mod modifier_registry;
 mod mosaic;
+mod net_worth;
 mod nether_portal;
+mod notifications;
 mod npc_sale;
 mod ordinary_forge;
 mod pay;
@@ -654,6 +657,10 @@ pub use guessr_streak::{
     StreakReceiptV1 as GuessrStreakReceiptV1, StreakStatus as GuessrStreakStatus,
     commit_guessr_streak_request_v1,
 };
+pub use guild_settings::{
+    GuildSettings, GuildSettingsChange, GuildSettingsError, change_guild_settings_v1,
+    guild_settings_v1, record_guild_player_v1,
+};
 pub use hangman_room::{
     HangmanRaceGuess, HangmanRoomEvent, HangmanRoomMode, hangman_coop_channel_active,
     hangman_coop_guess_v1, hangman_race_guess_v1, hangman_room_create_v1, hangman_room_join_v1,
@@ -779,9 +786,15 @@ pub use mosaic::{
     MOSAIC_DRAW_SCALE_PPM, MOSAIC_MAX_LEVEL, MOSAIC_MAX_REFUND_PPM, MOSAIC_REFUND_PPM_PER_LEVEL,
     MosaicPolicyError, MosaicRefundPolicy, mosaic_refund_policy, resolve_mosaic_refund_units,
 };
+pub use net_worth::{NetWorth, NetWorthError, estimated_net_worth_v1};
 pub use nether_portal::{
     NETHER_PORTAL_OBSIDIAN, NetherPortalError, NetherPortalReceiptV1,
     commit_nether_portal_request_v1,
+};
+pub use notifications::{
+    NOTIFICATION_CATEGORIES, Notification, NotificationDelivery, NotificationError,
+    NotificationMode, collect_ready_notifications_v1, purge_notifications_v1,
+    read_notifications_v1, set_notification_mode_v1, take_notification_deliveries_v1,
 };
 pub use npc_sale::{
     NPC_SALE_OPERATION_KIND, NPC_SALE_OPERATION_POLICY_VERSION, NpcSaleError, NpcSaleReceiptV1,
@@ -799,8 +812,9 @@ pub use pay::{
 };
 pub use pending_claim::{PendingClaimError, claim_pending_deliveries_v1};
 pub use player_settings::{
-    PlayerSettings, PlayerSettingsError, TIMEZONE_COOLDOWN_DAYS, TotemPolicy, player_settings_v1,
-    set_timezone_v1, set_totem_policy_v1,
+    PROFILE_FIELDS, PlayerSettings, PlayerSettingsError, PrivacyChange, TIMEZONE_COOLDOWN_DAYS,
+    TotemPolicy, change_privacy_v1, player_settings_v1, public_profile_fields_v1, set_timezone_v1,
+    set_totem_policy_v1,
 };
 pub use player_stats::{
     LEADERBOARD_SIZE, Leaderboard, LeaderboardEntry, PlayerStats, PlayerStatsError,

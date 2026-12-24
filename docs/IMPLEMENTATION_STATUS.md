@@ -30,7 +30,9 @@ Status sync baseline: phase rows 10-13 and the command list reflect `main` at `a
 
 The executable registers the commands listed in `README.md`.
 
-Text commands use the existing `g`, `graphite`, or bot-mention prefixes. SoulBind removal also accepts the canonical text token `unbind` and alias `ub`.
+Text commands use the `g`, `graphite`, server-chosen, or bot-mention prefixes. SoulBind removal also accepts the canonical text token `unbind` and alias `ub`.
+
+Server settings, profile privacy, Net Worth, the server leaderboard and the notification inbox with DM or channel delivery are live (migration 0091). Quest, event and achievement notifications have no source yet.
 
 A feature/policy helper existing in a crate does **not** make its gameplay command live. Registered commands cover only the scope described in the phase table above, and none has been smoke-tested on real Discord.
 

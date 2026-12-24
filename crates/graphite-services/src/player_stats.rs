@@ -1,4 +1,4 @@
-//! Profile statistics and the global Account level leaderboard (Spec §55).
+//! Profile statistics and the global and per-server Account level leaderboards (Spec §55).
 //!
 //! Statistics are derived from committed operations, so they need no counters that could drift.
 //! The order is Rebirth, then Account XP (which fixes the Level). Ties share a rank. Players who opt out are not listed but still occupy their rank. There is deliberately no
@@ -119,21 +119,26 @@ pub async fn set_leaderboard_hidden(
     Ok(())
 }
 
-/// Global top players among ACTIVE accounts.
+/// Top players among ACTIVE accounts: everyone, or only those seen in one server.
 pub async fn load_account_leaderboard(
     pool: &PgPool,
     discord_user_id: u64,
+    guild_id: Option<u64>,
 ) -> Result<Leaderboard, PlayerStatsError> {
     let viewer = snowflake(discord_user_id)?;
+    let guild = guild_id.map(snowflake).transpose()?;
     let own = sqlx::query(
         "SELECT p.leaderboard_hidden, 1 + (SELECT COUNT(*) FROM player_progression o \
              JOIN players op ON op.id = o.player_id \
             WHERE op.status = 'ACTIVE' \
+              AND ($2::BIGINT IS NULL OR EXISTS (SELECT 1 FROM guild_players m \
+                    WHERE m.guild_id = $2 AND m.player_id = op.id)) \
               AND (op.rebirth_count, o.account_xp) > (p.rebirth_count, g.account_xp)) AS rank \
            FROM players p JOIN player_progression g ON g.player_id = p.id \
           WHERE p.discord_user_id = $1 AND p.status <> 'DELETED'",
     )
     .bind(viewer)
+    .bind(guild)
     .fetch_optional(pool)
     .await?
     .ok_or(PlayerStatsError::PlayerNotFound)?;
@@ -142,10 +147,13 @@ pub async fn load_account_leaderboard(
              SELECT p.discord_user_id, p.leaderboard_hidden, p.rebirth_count, g.account_xp, p.id, \
                     RANK() OVER (ORDER BY p.rebirth_count DESC, g.account_xp DESC) AS rank \
                FROM players p JOIN player_progression g ON g.player_id = p.id \
-              WHERE p.status = 'ACTIVE') ranked \
+              WHERE p.status = 'ACTIVE' \
+                AND ($2::BIGINT IS NULL OR EXISTS (SELECT 1 FROM guild_players m \
+                      WHERE m.guild_id = $2 AND m.player_id = p.id))) ranked \
           WHERE NOT leaderboard_hidden ORDER BY rank, id LIMIT $1",
     )
     .bind(LEADERBOARD_SIZE)
+    .bind(guild)
     .fetch_all(pool)
     .await?;
     let entries = rows

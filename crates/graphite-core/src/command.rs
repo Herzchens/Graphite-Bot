@@ -47,132 +47,127 @@ pub enum CommandId {
     Upgrade,
     Bind,
     Rebirth,
+    Stats,
+    Activity,
+    Level,
+    Achievements,
+    Notifications,
+    Shop,
+    Npc,
+    Events,
+    Case,
+    Appeal,
+    Config,
 }
 
 impl CommandId {
+    /// The command of a canonical name or stable alias, in any case.
     #[must_use]
     pub fn from_token(token: &str) -> Option<Self> {
-        if token.eq_ignore_ascii_case("bind") {
-            Some(Self::Bind)
-        } else if token.eq_ignore_ascii_case("rebirth") {
-            Some(Self::Rebirth)
-        } else if token.eq_ignore_ascii_case("upgrade") || token.eq_ignore_ascii_case("up") {
-            Some(Self::Upgrade)
-        } else if token.eq_ignore_ascii_case("smelt") {
-            Some(Self::Smelt)
-        } else if token.eq_ignore_ascii_case("slot") {
-            Some(Self::Slot)
-        } else if token.eq_ignore_ascii_case("master") {
-            Some(Self::Master)
-        } else if token.eq_ignore_ascii_case("reroll") || token.eq_ignore_ascii_case("rr") {
-            Some(Self::Reroll)
-        } else if token.eq_ignore_ascii_case("combine") {
-            Some(Self::Combine)
-        } else if token.eq_ignore_ascii_case("enchant") {
-            Some(Self::Enchant)
-        } else if token.eq_ignore_ascii_case("repair") {
-            Some(Self::Repair)
-        } else if token.eq_ignore_ascii_case("forge") {
-            Some(Self::Forge)
-        } else if token.eq_ignore_ascii_case("help") || token.eq_ignore_ascii_case("h") {
-            Some(Self::Help)
-        } else if token.eq_ignore_ascii_case("register") || token.eq_ignore_ascii_case("reg") {
-            Some(Self::Register)
-        } else if token.eq_ignore_ascii_case("tos") {
-            Some(Self::Tos)
-        } else if token.eq_ignore_ascii_case("profile") || token.eq_ignore_ascii_case("p") {
-            Some(Self::Profile)
-        } else if token.eq_ignore_ascii_case("balance")
-            || token.eq_ignore_ascii_case("bal")
-            || token.eq_ignore_ascii_case("wallet")
-        {
-            Some(Self::Balance)
-        } else if token.eq_ignore_ascii_case("bank") || token.eq_ignore_ascii_case("bk") {
-            Some(Self::Bank)
-        } else if token.eq_ignore_ascii_case("transactions") || token.eq_ignore_ascii_case("tx") {
-            Some(Self::Transactions)
-        } else if token.eq_ignore_ascii_case("itembag")
-            || token.eq_ignore_ascii_case("ib")
-            || token.eq_ignore_ascii_case("bag")
-        {
-            Some(Self::ItemBag)
-        } else if token.eq_ignore_ascii_case("catchbag")
-            || token.eq_ignore_ascii_case("cb")
-            || token.eq_ignore_ascii_case("fb")
-        {
-            Some(Self::CatchBag)
-        } else if token.eq_ignore_ascii_case("locker")
-            || token.eq_ignore_ascii_case("lk")
-            || token.eq_ignore_ascii_case("tools")
-        {
-            Some(Self::Locker)
-        } else if token.eq_ignore_ascii_case("equipment")
-            || token.eq_ignore_ascii_case("eq")
-            || token.eq_ignore_ascii_case("gear")
-        {
-            Some(Self::Equipment)
-        } else if token.eq_ignore_ascii_case("equip") {
-            Some(Self::Equip)
-        } else if token.eq_ignore_ascii_case("unequip") {
-            Some(Self::Unequip)
-        } else if token.eq_ignore_ascii_case("item") {
-            Some(Self::Item)
-        } else if token.eq_ignore_ascii_case("unbind") || token.eq_ignore_ascii_case("ub") {
-            Some(Self::Unbind)
-        } else if token.eq_ignore_ascii_case("fish") || token.eq_ignore_ascii_case("f") {
-            Some(Self::Fish)
-        } else if token.eq_ignore_ascii_case("chatxp") {
-            Some(Self::ChatXp)
-        } else if token.eq_ignore_ascii_case("storage") {
-            Some(Self::Storage)
-        } else if token.eq_ignore_ascii_case("discard") {
-            Some(Self::Discard)
-        } else if token.eq_ignore_ascii_case("trash") {
-            Some(Self::Trash)
-        } else if token.eq_ignore_ascii_case("open") {
-            Some(Self::Open)
-        } else if token.eq_ignore_ascii_case("lottery") || token.eq_ignore_ascii_case("lot") {
-            Some(Self::Lottery)
-        } else if token.eq_ignore_ascii_case("settings") || token.eq_ignore_ascii_case("set") {
-            Some(Self::Settings)
-        } else if token.eq_ignore_ascii_case("bait") {
-            Some(Self::Bait)
-        } else if token.eq_ignore_ascii_case("mine") || token.eq_ignore_ascii_case("m") {
-            Some(Self::Mine)
-        } else if token.eq_ignore_ascii_case("pay") {
-            Some(Self::Pay)
-        } else if token.eq_ignore_ascii_case("sell") {
-            Some(Self::Sell)
-        } else if token.eq_ignore_ascii_case("buy") {
-            Some(Self::Buy)
-        } else if token.eq_ignore_ascii_case("quests")
-            || token.eq_ignore_ascii_case("quest")
-            || token.eq_ignore_ascii_case("q")
-        {
-            Some(Self::Quests)
-        } else if token.eq_ignore_ascii_case("leaderboard") || token.eq_ignore_ascii_case("lb") {
-            Some(Self::Leaderboard)
-        } else if token.eq_ignore_ascii_case("market") || token.eq_ignore_ascii_case("mk") {
-            Some(Self::Market)
-        } else if token.eq_ignore_ascii_case("trade") || token.eq_ignore_ascii_case("tr") {
-            Some(Self::Trade)
-        } else if token.eq_ignore_ascii_case("autominer") || token.eq_ignore_ascii_case("am") {
-            Some(Self::AutoMiner)
-        } else if token.eq_ignore_ascii_case("autofisher") || token.eq_ignore_ascii_case("af") {
-            Some(Self::AutoFisher)
-        } else if token.eq_ignore_ascii_case("clan") || token.eq_ignore_ascii_case("cl") {
-            Some(Self::Clan)
-        } else if token.eq_ignore_ascii_case("minigame") || token.eq_ignore_ascii_case("mg") {
-            Some(Self::Minigame)
-        } else {
-            None
-        }
+        Some(match token.to_ascii_lowercase().as_str() {
+            "help" | "h" => Self::Help,
+            "register" | "reg" => Self::Register,
+            "tos" => Self::Tos,
+            "profile" | "p" => Self::Profile,
+            "stats" | "st" => Self::Stats,
+            "balance" | "bal" | "wallet" => Self::Balance,
+            "bank" | "bk" => Self::Bank,
+            "transactions" | "tx" => Self::Transactions,
+            "settings" | "set" => Self::Settings,
+            "notifications" | "nt" => Self::Notifications,
+            "activity" | "act" => Self::Activity,
+            "level" | "lvl" => Self::Level,
+            "rebirth" | "rb" => Self::Rebirth,
+            "itembag" | "ib" | "bag" => Self::ItemBag,
+            "catchbag" | "cb" | "fb" => Self::CatchBag,
+            "locker" | "lk" | "tools" => Self::Locker,
+            "equipment" | "eq" | "gear" => Self::Equipment,
+            "equip" => Self::Equip,
+            "unequip" => Self::Unequip,
+            "item" => Self::Item,
+            "discard" | "disc" => Self::Discard,
+            "trash" => Self::Trash,
+            "storage" => Self::Storage,
+            "open" => Self::Open,
+            "mine" | "m" => Self::Mine,
+            "fish" | "f" => Self::Fish,
+            "bait" => Self::Bait,
+            "quest" | "quests" | "q" => Self::Quests,
+            "achievements" | "ach" => Self::Achievements,
+            "leaderboard" | "lb" | "top" => Self::Leaderboard,
+            "npc" => Self::Npc,
+            "shop" | "sh" => Self::Shop,
+            "buy" => Self::Buy,
+            "sell" => Self::Sell,
+            "repair" | "rep" => Self::Repair,
+            "forge" | "fg" => Self::Forge,
+            "smelt" | "sm" => Self::Smelt,
+            "upgrade" | "up" => Self::Upgrade,
+            "enchant" | "ench" => Self::Enchant,
+            "combine" => Self::Combine,
+            "slot" => Self::Slot,
+            "master" => Self::Master,
+            "reroll" | "rr" => Self::Reroll,
+            "soulbind" | "sb" | "bind" => Self::Bind,
+            "unbind" | "ub" => Self::Unbind,
+            "pay" | "send" => Self::Pay,
+            "market" | "mk" => Self::Market,
+            "trade" | "tr" => Self::Trade,
+            "lottery" | "lot" => Self::Lottery,
+            "clan" | "cl" => Self::Clan,
+            "autominer" | "am" => Self::AutoMiner,
+            "autofisher" | "af" => Self::AutoFisher,
+            "events" | "ev" => Self::Events,
+            "minigame" | "mg" => Self::Minigame,
+            "case" => Self::Case,
+            "appeal" => Self::Appeal,
+            "config" | "cfg" => Self::Config,
+            "chatxp" => Self::ChatXp,
+            _ => return None,
+        })
+    }
+}
+
+/// A Minigame with a command of its own.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GameCommand {
+    Trivia,
+    WordChain,
+    Wordle,
+    Hangman,
+    Typing,
+    Guessr,
+    MathRush,
+    BombParty,
+    TwoTruths,
+    Werewolf,
+}
+
+impl GameCommand {
+    /// The game of a canonical name or stable alias, in any case.
+    #[must_use]
+    pub fn from_token(token: &str) -> Option<Self> {
+        Some(match token.to_ascii_lowercase().as_str() {
+            "trivia" | "trv" => Self::Trivia,
+            "wordchain" | "wc" => Self::WordChain,
+            "wordle" | "wd" => Self::Wordle,
+            "hangman" | "hm" => Self::Hangman,
+            "typing" | "type" => Self::Typing,
+            "guessr" | "gr" => Self::Guessr,
+            "mathrush" | "mr" => Self::MathRush,
+            "bombparty" | "bp" => Self::BombParty,
+            "twotruths" | "ttl" => Self::TwoTruths,
+            "werewolf" | "ww" => Self::Werewolf,
+            _ => return None,
+        })
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ParsedTextCommand<'a> {
     pub id: CommandId,
+    /// Set when a game was called by its own name; `id` is then [`CommandId::Minigame`].
+    pub game: Option<GameCommand>,
     pub args: &'a str,
 }
 
@@ -193,10 +188,13 @@ pub fn parse_text_command<'a>(
         .into_iter()
         .flatten()
     {
-        if prefix.is_empty() || input.len() < prefix.len() {
+        // `None` also when the length falls inside a character, as it often does in Vietnamese chat.
+        let Some((head, rest)) = input.split_at_checked(prefix.len()) else {
+            continue;
+        };
+        if prefix.is_empty() {
             continue;
         }
-        let (head, rest) = input.split_at(prefix.len());
         if head.eq_ignore_ascii_case(prefix) && best.is_none_or(|(length, _)| prefix.len() > length)
         {
             best = Some((prefix.len(), rest));
@@ -215,8 +213,12 @@ fn parse_tail(rest: &str) -> Option<ParsedTextCommand<'_>> {
     let token_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
     let token = &rest[..token_end];
     let args = rest[token_end..].trim_start();
-    let id = CommandId::from_token(token)?;
-    Some(ParsedTextCommand { id, args })
+    let game = GameCommand::from_token(token);
+    let id = match game {
+        Some(_) => CommandId::Minigame,
+        None => CommandId::from_token(token)?,
+    };
+    Some(ParsedTextCommand { id, game, args })
 }
 
 fn strip_mention_prefix(input: &str, bot_user_id: u64) -> Option<&str> {
@@ -262,6 +264,37 @@ mod tests {
         for (input, expected) in cases {
             assert_eq!(parse_text_command(input, 42, None).unwrap().id, expected);
         }
+    }
+
+    #[test]
+    fn ordinary_chat_in_any_alphabet_is_not_a_command() {
+        for text in [
+            "đi chơi không",
+            "chào bạn nhé",
+            "ừ",
+            "👋 hello there",
+            "graphit\u{e9}",
+        ] {
+            assert!(parse_text_command(text, 42, Some("đđ")).is_none(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_game_can_be_called_by_its_own_name() {
+        let parsed = parse_text_command("g wd crane", 42, None).unwrap();
+        assert_eq!(parsed.id, CommandId::Minigame);
+        assert_eq!(parsed.game, Some(GameCommand::Wordle));
+        assert_eq!(parsed.args, "crane");
+    }
+
+    #[test]
+    fn a_server_prefix_works_beside_the_global_ones() {
+        for text in ["!mine", "! m", "g mine", "đ!mine"] {
+            let prefix = if text.starts_with('đ') { "đ!" } else { "!" };
+            let parsed = parse_text_command(text, 42, Some(prefix)).unwrap();
+            assert_eq!(parsed.id, CommandId::Mine, "{text}");
+        }
+        assert!(parse_text_command("!mine", 42, None).is_none());
     }
 
     #[test]

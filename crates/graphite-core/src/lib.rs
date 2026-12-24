@@ -5,7 +5,7 @@ pub mod money;
 pub mod operation;
 pub mod rng;
 
-pub use command::{CommandId, ParsedTextCommand, parse_text_command};
+pub use command::{CommandId, GameCommand, ParsedTextCommand, parse_text_command};
 pub use enchant::{
     CANONICAL_ENCHANT_COUNT, CanonicalEnchant, EnchantConflictScope,
     canonical_enchant_conflict_scope,

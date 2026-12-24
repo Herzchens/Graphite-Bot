@@ -6,13 +6,15 @@ It follows the Graphite master specification. What is live, partial or still mis
 
 ## Commands
 
-Slash and text commands share the same handlers. Text commands use the `g` or `graphite` prefix, or a mention of the bot.
+Slash and text commands share the same handlers. Text commands use the `g` or `graphite` prefix, the one a server chose with `/config`, or a mention of the bot.
 
-- Account: `/help`, `/tos`, `/register`, `/profile`, `/leaderboard`, `/rebirth`, `/settings`, `/chatxp`
-- Money: `/balance`, `/bank`, `/transactions`, `/pay`, `/buy`, `/sell`, `/market`, `/trade`, `/lottery`
+- Account: `/help`, `/tos`, `/register`, `/profile`, `/stats`, `/level`, `/activity`, `/achievements`, `/leaderboard`, `/rebirth`, `/settings`, `/notifications`, `/case`, `/appeal`
+- Server: `/config`, `/chatxp`, `/events`
+- Money: `/balance`, `/bank`, `/transactions`, `/pay`, `/npc`, `/shop`, `/buy`, `/sell`, `/market`, `/trade`, `/lottery`
 - Storage: `/itembag`, `/catchbag`, `/locker`, `/storage`, `/item`, `/open`, `/discard`, `/trash`
-- Equipment: `/equipment`, `/equip`, `/unequip`, `/forge`, `/smelt`, `/repair`, `/upgrade`, `/enchant`, `/combine`, `/master`, `/reroll`, `/slot`, `/bind`, `/unbind`
-- Gameplay: `/fish`, `/bait`, `/mine`, `/quests`, `/autominer`, `/autofisher`, `/clan`, `/minigame`
+- Equipment: `/equipment`, `/equip`, `/unequip`, `/forge`, `/smelt`, `/repair`, `/upgrade`, `/enchant`, `/combine`, `/master`, `/reroll`, `/slot`, `/soulbind`, `/unbind`
+- Gameplay: `/fish`, `/bait`, `/mine`, `/quest`, `/autominer`, `/autofisher`, `/clan`
+- Minigames: `/trivia`, `/wordchain`, `/wordle`, `/hangman`, `/typing`, `/guessr`, `/mathrush`, `/bombparty`, `/twotruths`, `/werewolf`, or `/minigame` for all of them
 
 ## Layout
 

@@ -415,3 +415,27 @@ async fn the_shop_lists_and_sells_books_that_can_be_applied_and_removed() {
     let open = world.dm(user, "g open sunken cache").await;
     assert!(open.starts_with("That did not work"), "{open}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn vietnamese_chat_does_not_stop_the_bot_and_a_server_can_set_a_prefix() {
+    let Some(world) = World::start("guildconfig").await else {
+        return;
+    };
+    let user = player(1);
+    register(&world, &[user]).await;
+    // Byte 1 of this message is inside its first letter; it used to crash the handler.
+    world.type_in(CHANNEL, user, "đi chơi không");
+    let set = json!([{"name": "prefix", "type": 3, "value": "đ!"}]);
+    let reply = world.slash(user, "config", set).await;
+    assert!(reply.content.contains("đ!"), "{}", reply.content);
+    let level = world.say(user, "đ!level").await;
+    assert!(level.contains("Level 1"), "{level}");
+
+    let elsewhere = CHANNEL + 1;
+    let games = json!([{"name": "games", "type": 3, "value": "allow"}]);
+    world.slash(user, "config", games).await;
+    let refused = world.say_in(elsewhere, user, "g wordle").await;
+    assert!(refused.contains("plays Minigames in"), "{refused}");
+    let started = world.say(user, "g wordle").await;
+    assert!(!started.contains("plays Minigames in"), "{started}");
+}

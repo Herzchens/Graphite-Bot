@@ -33,8 +33,36 @@ pub struct PlayerSettings {
     pub totem_policy: TotemPolicy,
 }
 
+/// The sections of a profile that can be shown to other people (Spec §67).
+pub const PROFILE_FIELDS: [&str; 8] = [
+    "LEVEL",
+    "STATS",
+    "ACHIEVEMENTS",
+    "EQUIPMENT",
+    "NET_WORTH",
+    "CLAN",
+    "BALANCE",
+    "ACTIVITY",
+];
+
+/// A named set of public sections, or one section switched on or off.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PrivacyChange {
+    /// Everything except exact Money and Activity EXP: the default.
+    Public,
+    /// Level, achievements and Clan (PROPOSED).
+    Limited,
+    Private,
+    Field {
+        field: String,
+        shown: bool,
+    },
+}
+
 #[derive(Debug, Error)]
 pub enum PlayerSettingsError {
+    #[error("there is no such profile section")]
+    UnknownField,
     #[error("your account does not exist")]
     PlayerNotFound,
     #[error("unknown timezone; use a name such as Asia/Bangkok or Europe/Paris")]
@@ -115,6 +143,66 @@ pub async fn set_totem_policy_v1(
     .await?;
     tx.commit().await?;
     Ok(())
+}
+
+/// The public profile sections of a player, or `None` without an account.
+pub async fn public_profile_fields_v1<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    discord_user_id: u64,
+) -> Result<Option<Vec<String>>, PlayerSettingsError> {
+    let actor =
+        i64::try_from(discord_user_id).map_err(|_| PlayerSettingsError::SnowflakeOutOfRange)?;
+    Ok(sqlx::query_scalar(
+        "SELECT COALESCE(s.public_fields, \
+                '{LEVEL,STATS,ACHIEVEMENTS,EQUIPMENT,NET_WORTH,CLAN}'::TEXT[]) \
+           FROM players p LEFT JOIN player_settings s ON s.player_id = p.id \
+          WHERE p.discord_user_id = $1 AND p.status <> 'DELETED'",
+    )
+    .bind(actor)
+    .fetch_optional(db)
+    .await?)
+}
+
+/// Returns the public sections after the change.
+pub async fn change_privacy_v1(
+    pool: &PgPool,
+    discord_user_id: u64,
+    change: &PrivacyChange,
+) -> Result<Vec<String>, PlayerSettingsError> {
+    let mut tx = pool.begin().await?;
+    let player_id = player(&mut tx, discord_user_id).await?;
+    let current = public_profile_fields_v1(&mut *tx, discord_user_id)
+        .await?
+        .ok_or(PlayerSettingsError::PlayerNotFound)?;
+    let keep = |wanted: &str| match change {
+        PrivacyChange::Public => !matches!(wanted, "BALANCE" | "ACTIVITY"),
+        PrivacyChange::Limited => matches!(wanted, "LEVEL" | "ACHIEVEMENTS" | "CLAN"),
+        PrivacyChange::Private => false,
+        PrivacyChange::Field { field, shown } if field.eq_ignore_ascii_case(wanted) => *shown,
+        PrivacyChange::Field { .. } => current.iter().any(|field| field == wanted),
+    };
+    if let PrivacyChange::Field { field, .. } = change
+        && !PROFILE_FIELDS
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(field))
+    {
+        return Err(PlayerSettingsError::UnknownField);
+    }
+    let fields: Vec<String> = PROFILE_FIELDS
+        .into_iter()
+        .filter(|field| keep(field))
+        .map(str::to_owned)
+        .collect();
+    sqlx::query(
+        "INSERT INTO player_settings (player_id, public_fields) VALUES ($1, $2) \
+         ON CONFLICT (player_id) DO UPDATE SET public_fields = EXCLUDED.public_fields",
+    )
+    .bind(player_id)
+    .bind(&fields)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(fields)
 }
 
 /// Sets the gameplay timezone and returns its canonical name. Setting the current one again is not
