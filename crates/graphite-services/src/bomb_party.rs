@@ -27,18 +27,26 @@ const MAX_PROMPT_AGE: i32 = 3;
 
 #[derive(Debug, Error)]
 pub enum BombError {
-    #[error("this channel already has an open Bomb Party")]
+    #[error("this channel already has an open game")]
     ChannelBusy,
     #[error("you are already in a multiplayer match")]
     AlreadyPlaying,
-    #[error("there is no Bomb Party lobby in this channel")]
+    #[error("there is no such room in this channel")]
     NoLobby,
-    #[error("you are not in this Bomb Party")]
+    #[error("you are not in this room")]
     NotInMatch,
-    #[error("only the lobby owner can start it")]
+    #[error("only the room owner can do that")]
     NotOwner,
     #[error("at least two players are needed")]
     TooFewPlayers,
+    #[error("the owner locked this room; ask for an invitation")]
+    RoomLocked,
+    #[error("the owner banned you from this room")]
+    RoomBanned,
+    #[error("the match is running; the room closes when it ends")]
+    RoomRunning,
+    #[error("waiting for {0} to be ready")]
+    NotReady(String),
     #[error("the lobby is full")]
     LobbyFull,
     #[error("invalid stored Bomb Party state")]
@@ -354,6 +362,7 @@ pub(crate) async fn claim_lease(
     user: i64,
     id: Uuid,
 ) -> Result<(), BombError> {
+    crate::minigame_room::check_entry(tx, user, id).await?;
     crate::minigame_envelope::lock_minigame_seat(tx, user).await?;
     let player: Option<Uuid> =
         sqlx::query_scalar("SELECT id FROM players WHERE discord_user_id = $1")
@@ -473,6 +482,7 @@ pub async fn bomb_party_start_v1(
     if open.owner != user {
         return Err(BombError::NotOwner);
     }
+    crate::minigame_room::require_ready(&mut tx, open.id).await?;
     let mut players: Vec<i64> = sqlx::query_scalar(
         "SELECT discord_user_id FROM minigame_match_players WHERE match_id = $1 \
           ORDER BY discord_user_id",

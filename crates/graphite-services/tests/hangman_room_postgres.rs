@@ -44,6 +44,7 @@ async fn hangman_coop_shares_mistakes_and_race_keeps_boards_private() {
         Err(BombError::TooFewPlayers)
     ));
     hangman_room_join_v1(pool, channel, b).await.unwrap();
+    ready(pool, channel, b).await;
     hangman_room_start_v1(pool, channel, a).await.unwrap();
     let word = secret(&store, channel).await;
     let miss = absent_letter(&word).to_string();
@@ -86,7 +87,9 @@ async fn hangman_coop_shares_mistakes_and_race_keeps_boards_private() {
         .await
         .unwrap();
     hangman_room_join_v1(pool, channel, b).await.unwrap();
+    ready(pool, channel, b).await;
     hangman_room_join_v1(pool, channel, c).await.unwrap();
+    ready(pool, channel, c).await;
     hangman_room_start_v1(pool, channel, a).await.unwrap();
     let word = secret(&store, channel).await;
     let miss = absent_letter(&word).to_string();
@@ -126,6 +129,7 @@ async fn hangman_coop_shares_mistakes_and_race_keeps_boards_private() {
         .await
         .unwrap();
     hangman_room_join_v1(pool, channel, b).await.unwrap();
+    ready(pool, channel, b).await;
     hangman_room_start_v1(pool, channel, a).await.unwrap();
     sqlx::query(
         "UPDATE minigame_hangman_room SET deadline = clock_timestamp() - interval '1 second' \
@@ -160,4 +164,11 @@ async fn test_store() -> Option<PgStore> {
         .unwrap();
     store.migrate().await.unwrap();
     Some(store)
+}
+
+async fn ready(pool: &sqlx::PgPool, channel: u64, user: u64) {
+    let action = graphite_services::RoomAction::Ready(true);
+    graphite_services::room_action_v1(pool, channel, user, action)
+        .await
+        .unwrap();
 }

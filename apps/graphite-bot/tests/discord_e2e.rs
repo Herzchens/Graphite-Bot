@@ -605,6 +605,79 @@ async fn minigame_modes_can_be_chosen_and_leave_a_record() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_room_lives_in_its_own_thread_until_the_match_is_over() {
+    let Some(world) = World::start("rooms").await else {
+        return;
+    };
+    let (owner, friend) = (player(0), player(1));
+    let mark = world.mark();
+    let input = json!([{"name": "input", "type": 3, "value": "bomb create"}]);
+    let opened = world.slash(owner, "minigame", input).await;
+    assert!(
+        opened.content.contains("opened a Bomb Party room"),
+        "{opened:#?}"
+    );
+    let lobby = world
+        .wait_for(mark, "the lobby", |post| {
+            post.content.contains("lobby open")
+        })
+        .await;
+    let thread = lobby.channel;
+    assert_ne!(thread, CHANNEL);
+    let made = world
+        .calls()
+        .into_iter()
+        .find(|call| call.path.ends_with("/threads"))
+        .unwrap();
+    // A private thread that members cannot open to others.
+    assert_eq!(made.body["type"], 12);
+    assert_eq!(made.body["invitable"], false);
+
+    let joined = world.press(friend, &opened, "Join").await;
+    assert!(joined.ephemeral && joined.content.contains(&thread.to_string()));
+    world
+        .wait_for(mark, "the news in the thread", |post| {
+            post.channel == thread && post.content.contains("Joined (2 players)")
+        })
+        .await;
+    let member = format!("/thread-members/{friend}");
+    assert!(
+        world
+            .calls()
+            .iter()
+            .any(|call| call.path.ends_with(&member))
+    );
+
+    let early = world.press(owner, &lobby, "Start").await;
+    assert!(early.content.contains("waiting for"), "{early:#?}");
+    let ready = world.press(friend, &lobby, "Ready").await;
+    assert!(ready.content.contains("(2/2)"), "{ready:#?}");
+    let started = world.press(owner, &lobby, "Start").await;
+    assert!(
+        started.content.contains("Bomb Party starts"),
+        "{started:#?}"
+    );
+    // Typed in the channel, the command still finds the room.
+    let left = world.say(friend, "g mg bomb leave").await;
+    assert!(left.contains(&thread.to_string()), "{left}");
+    sqlx::query("UPDATE minigame_matches SET ended_at = ended_at - interval '2 minutes'")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let closed = format!("/channels/{thread}");
+    world
+        .until("the thread closes", || {
+            world.calls().iter().any(|call| {
+                call.method == "PATCH"
+                    && call.path.ends_with(&closed)
+                    && call.body["archived"] == true
+                    && call.body["locked"] == true
+            })
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_answer_to_a_typed_command_never_pings_anyone() {
     let Some(world) = World::start("pings").await else {
         return;

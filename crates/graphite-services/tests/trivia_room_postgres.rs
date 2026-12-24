@@ -55,6 +55,7 @@ async fn lobby(store: &PgStore, mode: TriviaRoomMode, players: &[u64]) -> (u64, 
     .unwrap();
     for user in &users[1..] {
         trivia_room_join_v1(pool, channel, *user).await.unwrap();
+        ready(pool, channel, *user).await;
     }
     (channel, users)
 }
@@ -237,8 +238,10 @@ async fn team_v_team_needs_equal_teams_limits_submissions_and_scores_for_the_tea
     let base = users[0] + 20;
     let fourth = base;
     trivia_room_join_v1(pool, channel, fourth).await.unwrap();
+    ready(pool, channel, fourth).await;
     let fifth = base + 1;
     trivia_room_join_v1(pool, channel, fifth).await.unwrap();
+    ready(pool, channel, fifth).await;
     assert!(
         matches!(
             trivia_room_start_v1(pool, channel, users[0]).await,
@@ -329,4 +332,11 @@ async fn test_store() -> Option<PgStore> {
         .unwrap();
     store.migrate().await.unwrap();
     Some(store)
+}
+
+async fn ready(pool: &sqlx::PgPool, channel: u64, user: u64) {
+    let action = graphite_services::RoomAction::Ready(true);
+    graphite_services::room_action_v1(pool, channel, user, action)
+        .await
+        .unwrap();
 }

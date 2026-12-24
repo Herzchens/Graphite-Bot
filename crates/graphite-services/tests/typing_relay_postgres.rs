@@ -47,7 +47,9 @@ async fn typing_relay_needs_every_segment_and_fails_on_leave_or_deadline() {
         Err(BombError::TooFewPlayers)
     ));
     relay_join_v1(pool, channel, b).await.unwrap();
+    ready(pool, channel, b).await;
     relay_join_v1(pool, channel, c).await.unwrap();
+    ready(pool, channel, c).await;
     let started = relay_start_v1(pool, channel, a).await.unwrap();
     assert!(matches!(
         started.as_slice(),
@@ -98,6 +100,7 @@ async fn typing_relay_needs_every_segment_and_fails_on_leave_or_deadline() {
     .await
     .unwrap();
     relay_join_v1(pool, channel, b).await.unwrap();
+    ready(pool, channel, b).await;
     relay_start_v1(pool, channel, a).await.unwrap();
     let events = relay_leave_v1(pool, channel, b).await.unwrap();
     assert!(matches!(
@@ -117,6 +120,7 @@ async fn typing_relay_needs_every_segment_and_fails_on_leave_or_deadline() {
     .await
     .unwrap();
     relay_join_v1(pool, channel, b).await.unwrap();
+    ready(pool, channel, b).await;
     relay_start_v1(pool, channel, a).await.unwrap();
     sqlx::query(
         "UPDATE minigame_relay_state SET deadline = clock_timestamp() - interval '1 second' \
@@ -143,4 +147,40 @@ async fn test_store() -> Option<PgStore> {
         .unwrap();
     store.migrate().await.unwrap();
     Some(store)
+}
+
+#[tokio::test]
+async fn a_relay_starts_after_someone_left_and_someone_else_joined() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let pool = store.pool();
+    let base = unique();
+    let (channel, a, b, c, d) = (base + 502, base + 511, base + 512, base + 513, base + 514);
+    relay_create_v1(
+        pool,
+        base + 501,
+        channel,
+        a,
+        ChainLanguage::English,
+        TypingClass::Sprint,
+    )
+    .await
+    .unwrap();
+    for user in [b, c] {
+        relay_join_v1(pool, channel, user).await.unwrap();
+    }
+    relay_leave_v1(pool, channel, b).await.unwrap();
+    relay_join_v1(pool, channel, d).await.unwrap();
+    for user in [c, d] {
+        ready(pool, channel, user).await;
+    }
+    relay_start_v1(pool, channel, a).await.unwrap();
+}
+
+async fn ready(pool: &sqlx::PgPool, channel: u64, user: u64) {
+    let action = graphite_services::RoomAction::Ready(true);
+    graphite_services::room_action_v1(pool, channel, user, action)
+        .await
+        .unwrap();
 }

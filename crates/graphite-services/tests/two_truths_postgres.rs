@@ -48,11 +48,13 @@ async fn two_truths_scores_a_round_and_skips_silent_authors() {
         .await
         .unwrap();
     truths_join_v1(pool, channel, b).await.unwrap();
+    ready(pool, channel, b).await;
     assert!(matches!(
         truths_start_v1(pool, channel, a).await,
         Err(BombError::TooFewPlayers)
     ));
     truths_join_v1(pool, channel, c).await.unwrap();
+    ready(pool, channel, c).await;
     let started = truths_start_v1(pool, channel, a).await.unwrap();
     let [TruthsEvent::Started { order, author }] = started.events.as_slice() else {
         panic!("expected a start event");
@@ -170,4 +172,11 @@ async fn test_store() -> Option<PgStore> {
         .unwrap();
     store.migrate().await.unwrap();
     Some(store)
+}
+
+async fn ready(pool: &sqlx::PgPool, channel: u64, user: u64) {
+    let action = graphite_services::RoomAction::Ready(true);
+    graphite_services::room_action_v1(pool, channel, user, action)
+        .await
+        .unwrap();
 }

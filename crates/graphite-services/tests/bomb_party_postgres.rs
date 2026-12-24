@@ -51,7 +51,9 @@ async fn bomb_party_runs_a_match_from_lobby_to_winner() {
         Err(BombError::AlreadyPlaying)
     ));
     bomb_party_join_v1(pool, channel, b).await.unwrap();
+    ready(pool, channel, b).await;
     bomb_party_join_v1(pool, channel, c).await.unwrap();
+    ready(pool, channel, c).await;
     assert!(matches!(
         bomb_party_start_v1(pool, channel, b).await,
         Err(BombError::NotOwner)
@@ -123,6 +125,7 @@ async fn bomb_party_runs_a_match_from_lobby_to_winner() {
         .unwrap();
     let joiner = [a, b, c].into_iter().find(|id| *id != winner).unwrap();
     bomb_party_join_v1(pool, channel, joiner).await.unwrap();
+    ready(pool, channel, joiner).await;
     bomb_party_start_v1(pool, channel, winner).await.unwrap();
     // Leaving an active two-player match forfeits it and the other player wins.
     let events = bomb_party_leave_v1(pool, channel, joiner).await.unwrap();
@@ -142,4 +145,11 @@ async fn test_store() -> Option<PgStore> {
         .unwrap();
     store.migrate().await.unwrap();
     Some(store)
+}
+
+async fn ready(pool: &sqlx::PgPool, channel: u64, user: u64) {
+    let action = graphite_services::RoomAction::Ready(true);
+    graphite_services::room_action_v1(pool, channel, user, action)
+        .await
+        .unwrap();
 }
