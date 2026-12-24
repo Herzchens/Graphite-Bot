@@ -10,6 +10,8 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
+use crate::names::readable;
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum Lang {
     #[default]
@@ -195,15 +197,16 @@ fn line(text: &str) -> Option<String> {
     found.then_some(out)
 }
 
+/// The text a player reads: in their language, with names in place of item keys.
 pub(crate) fn translate(lang: Lang, text: &str) -> Cow<'_, str> {
     if lang == Lang::En {
-        return Cow::Borrowed(text);
+        return readable(text);
     }
     let lines: Vec<Cow<'_, str>> = text
         .split('\n')
         .map(|text| line(text).map_or(Cow::Borrowed(text), Cow::Owned))
         .collect();
-    Cow::Owned(lines.join("\n"))
+    Cow::Owned(readable(&lines.join("\n")).into_owned())
 }
 
 /// Languages in use, so that a post to a channel needs no database.

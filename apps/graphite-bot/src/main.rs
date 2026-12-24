@@ -9,6 +9,7 @@ use std::{
 
 mod account_commands;
 mod i18n;
+mod names;
 mod overload;
 mod picture;
 mod slash_options;
@@ -11862,7 +11863,7 @@ mod fish_tests {
         };
         let text = super::render_mine_receipt(&receipt);
         assert!(text.contains("3 block(s)"));
-        assert!(text.contains("resource.stone x3"));
+        assert!(crate::names::readable(&text).contains("Stone x3"));
         assert!(text.contains("+2 XP, +3 Mining EXP"));
         assert!(text.contains("10.0s"));
     }

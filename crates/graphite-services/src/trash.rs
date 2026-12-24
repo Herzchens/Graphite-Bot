@@ -255,6 +255,7 @@ async fn find_stack(
             normalized(key) == wanted
                 || key.rsplit('.').next().map(normalized).as_ref() == Some(&wanted)
                 || display.as_deref().map(normalized).as_ref() == Some(&wanted)
+                || crate::item_name(key).as_deref().map(normalized).as_ref() == Some(&wanted)
         })
         .collect();
     match found.len() {

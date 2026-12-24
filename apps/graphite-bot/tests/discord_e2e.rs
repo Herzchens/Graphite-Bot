@@ -123,7 +123,7 @@ async fn waiting_deliveries_reach_the_bag_and_books_show_their_id() {
     let bag = world.slash(user, "itembag", json!([])).await;
     assert!(bag.ephemeral, "storage is private");
     let bag = bag.content;
-    assert!(bag.contains("resource.coal") && bag.contains("70"), "{bag}");
+    assert!(bag.contains("Coal") && bag.contains("70"), "{bag}");
     assert!(
         bag.contains("00000000-0000-4000-8000-000000000001") && bag.contains("efficiency 3"),
         "{bag}"
@@ -366,11 +366,11 @@ async fn storage_is_bought_and_a_discarded_item_comes_back() {
     assert!(bought.contains("Wallet: 1000 Money"), "{bought}");
     world.say(user, "g buy coal 3").await;
     let gone = world.dm(user, "g discard coal 2").await;
-    assert!(gone.contains("resource.coal ×2"), "{gone}");
+    assert!(gone.contains("Coal ×2"), "{gone}");
     let number = gone.split("restore:").nth(1).unwrap();
     let number = number.split('`').next().unwrap();
     let back = world.dm(user, &format!("g trash {number}")).await;
-    assert!(back.starts_with("Restored resource.coal ×2"), "{back}");
+    assert!(back.starts_with("Restored Coal ×2"), "{back}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
