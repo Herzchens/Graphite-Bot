@@ -23,6 +23,7 @@ use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::fishing_book_delivery::deliver_direct_book;
+use crate::fishing_fish_candidate::fish_candidate;
 use crate::request_operation::{
     RequestResolution, child_operation, close_child_operation, finalize_request_operation,
     lock_request_operation,
@@ -36,7 +37,7 @@ use crate::{
     fishing_payload_policy, fishing_species_policy, manual_fishing_base_fish_cast_aexp,
     manual_fishing_base_outcome_aexp, manual_fishing_base_treasure_cast_aexp,
     manual_fishing_leveled_branch_weights_v2, preview_manual_composed_fish_capability_v1,
-    preview_manual_fishing_fish_candidate_v2, resolve_manual_fishing_direct_book_candidate_v1,
+    resolve_manual_fishing_direct_book_candidate_v1,
     resolve_manual_fishing_multi_treasure_count_v1, resolve_manual_fishing_multicatch_count_v1,
     resolve_manual_fishing_non_fish_outcome_v1, resolve_manual_fishing_school_bait_quantity_v1,
 };
@@ -308,8 +309,12 @@ pub(crate) async fn start_fisher(
         }
         let mut caught = Vec::with_capacity(usize::from(count));
         for slot in 0..count {
+            // Radar moves up to 15% of the catch into the heavier half of its size distribution.
+            let domain = format!("automation.fisher.v1.{}.size.{slot}", casts - 1);
+            let large = DomainRng::derive(root, operation, &domain).sample_uniform_below(10_000)?
+                < (1_500.0 * radar).round() as u64;
             caught.push(
-                preview_manual_fishing_fish_candidate_v2(
+                fish_candidate(
                     rng,
                     area,
                     slot,
@@ -318,6 +323,7 @@ pub(crate) async fn start_fisher(
                     quality,
                     luck,
                     false,
+                    large,
                 )
                 .map_err(|_| AutomationError::InvalidStoredState)?,
             );

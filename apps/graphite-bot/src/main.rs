@@ -1061,7 +1061,14 @@ impl App {
             }
             CommandId::Transactions => self.transactions_reply(request.discord_user_id).await,
             CommandId::ItemBag => self.item_bag_reply(request.discord_user_id).await,
-            CommandId::CatchBag => self.catch_bag_reply(request.discord_user_id).await,
+            CommandId::CatchBag => {
+                self.catch_bag_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
+                    request.payload,
+                )
+                .await
+            }
             CommandId::Aquarium => {
                 self.aquarium_reply(
                     request.discord_user_id,
@@ -1584,7 +1591,19 @@ impl App {
         }
     }
 
-    async fn catch_bag_reply(&self, discord_user_id: u64) -> Reply {
+    async fn catch_bag_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        payload: CommandPayload,
+    ) -> Reply {
+        if let CommandPayload::Words(args) = payload
+            && !args.trim().is_empty()
+        {
+            return self
+                .catch_extract_reply(discord_user_id, &external_request_key, args.trim())
+                .await;
+        }
         match self.items.catch_bag(discord_user_id).await {
             Ok(snapshot) => {
                 let mut content = format!(
@@ -1614,8 +1633,25 @@ impl App {
                     )
                     .expect("writing to a String cannot fail");
                 }
-                if snapshot.catches.is_empty() {
+                for lot in snapshot.lots.iter().take(DISPLAY_ITEM_LIMIT) {
+                    use std::fmt::Write as _;
+                    write!(
+                        content,
+                        "\n{} ×{} — {:.3} kg — `{}`",
+                        lot.definition_key,
+                        lot.quantity,
+                        lot.weight_grams as f64 / 1000.0,
+                        lot.id
+                    )
+                    .expect("writing to a String cannot fail");
+                }
+                if snapshot.catches.is_empty() && snapshot.lots.is_empty() {
                     content.push_str("\nNo catches stored.");
+                }
+                if !snapshot.lots.is_empty() {
+                    content.push_str(
+                        "\nMove junk and treasure to your Item Bag with `/catchbag extract:all`.",
+                    );
                 }
                 Reply::private(content)
             }
@@ -2031,6 +2067,58 @@ impl App {
                 ))
             }
             Err(error) => trash_error("discard that", error),
+        }
+    }
+
+    async fn catch_extract_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: &str,
+        args: &str,
+    ) -> Reply {
+        let target = args.strip_prefix("extract").unwrap_or(args).trim();
+        let lot = if target.eq_ignore_ascii_case("all") {
+            None
+        } else if let Ok(lot) = target.trim_matches('`').parse::<Uuid>() {
+            Some(lot)
+        } else {
+            return Reply::private("Usage: `/catchbag`, or `/catchbag extract:<all or a number>`.");
+        };
+        let tx = match self.store.pool().begin().await {
+            Ok(tx) => tx,
+            Err(error) => return internal_error("extract that", error),
+        };
+        match graphite_services::commit_catch_extraction_v1(
+            tx,
+            discord_user_id,
+            external_request_key,
+            lot,
+        )
+        .await
+        {
+            Ok(receipt) => {
+                let moved: Vec<String> = receipt
+                    .moved
+                    .iter()
+                    .map(|(key, quantity)| format!("{key} ×{quantity}"))
+                    .collect();
+                Reply::private(format!(
+                    "Moved to your Item Bag: {}.{}",
+                    moved.join(", "),
+                    if receipt.pending {
+                        " Your Item Bag is full, so it arrives once there is room."
+                    } else {
+                        ""
+                    }
+                ))
+            }
+            Err(graphite_services::CatchExtractionError::Database(error)) => {
+                internal_error("extract that", error)
+            }
+            Err(error) => {
+                warn!(%error, "catch extraction rejected");
+                Reply::private(format!("Unable to extract that: {error}."))
+            }
         }
     }
 
@@ -9355,6 +9443,7 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
         CommandId::Aquarium => CommandPayload::Words(option_words(options, &["move", "fish"])),
         CommandId::Discard => CommandPayload::Words(option_words(options, &["item", "quantity"])),
         CommandId::Trash => CommandPayload::Words(option_words(options, &["restore"])),
+        CommandId::CatchBag => CommandPayload::Words(option_words(options, &["extract"])),
         CommandId::Master => {
             CommandPayload::Words(option_words(options, &["action", "gear", "top_up"]))
         }
@@ -9673,6 +9762,7 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
         | CommandId::Aquarium
         | CommandId::Storage
         | CommandId::Discard
+        | CommandId::CatchBag
         | CommandId::Trash
         | CommandId::Open
         | CommandId::Lottery
@@ -9936,7 +10026,13 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
             ),
         CreateCommand::new("transactions").description("Show recent immutable Money ledger lines"),
         CreateCommand::new("itembag").description("Show Item Bag capacity and stored stacks"),
-        CreateCommand::new("catchbag").description("Show CatchBag weight and catches"),
+        CreateCommand::new("catchbag")
+            .description("Show CatchBag weight and catches, or move junk and treasure out")
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::String,
+                "extract",
+                "all, or the number of one junk or treasure entry",
+            )),
         CreateCommand::new("aquarium")
             .description("Show your Aquarium, or move a fish in or out")
             .add_option(

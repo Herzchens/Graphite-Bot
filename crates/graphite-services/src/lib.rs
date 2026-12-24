@@ -4,6 +4,7 @@ mod advanced_forge_jobs;
 mod aquarium;
 mod automation;
 mod automation_fisher;
+mod catch_lots;
 mod chat_xp;
 mod coop_quests;
 mod enchant_remove;
@@ -232,6 +233,7 @@ pub use bomb_party::{
     bomb_party_leave_v1, bomb_party_load_active_v1, bomb_party_start_v1, bomb_party_submit_v1,
     bomb_party_sweep_v1,
 };
+pub use catch_lots::{CatchExtractionError, CatchExtractionReceiptV1, commit_catch_extraction_v1};
 pub use catch_sale::{
     CATCH_SALE_OPERATION_KIND, CATCH_SALE_OPERATION_POLICY_VERSION, CatchSaleError,
     CatchSaleReceiptV1, catch_sale_request_hash_v1, commit_catch_sale_request_v1,

@@ -573,11 +573,17 @@ pub(crate) fn render_notification(row: &Notification) -> String {
             "You won Lottery round #{}!",
             number("round").unwrap_or_default()
         ),
-        "CLAN_WEEK_REWARD" => format!(
-            "Weekly Clan reward: {} Money and {} Activity EXP.",
-            row.amount,
-            number("activity_xp").unwrap_or_default()
-        ),
+        "CLAN_WEEK_REWARD" => {
+            let mut line = format!(
+                "Weekly Clan reward: {} Money and {} Activity EXP.",
+                row.amount,
+                number("activity_xp").unwrap_or_default()
+            );
+            if let Some(crates) = number("crates").filter(|crates| *crates > 0) {
+                line.push_str(&format!(" {crates} Clan Crate(s) are included."));
+            }
+            line
+        }
         "JOB_READY_REPAIR" => "A repair is finished. Collect it with `/repair`.".to_owned(),
         "JOB_READY_SMELT" => "Smelting is finished. Collect it with `/smelt`.".to_owned(),
         kind if kind.starts_with("JOB_READY_") => {

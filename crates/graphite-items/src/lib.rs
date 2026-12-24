@@ -128,6 +128,16 @@ pub struct CatchBagSnapshot {
     pub used_grams: i64,
     pub pending_deliveries: u64,
     pub catches: Vec<CatchView>,
+    /// Junk and treasure.
+    pub lots: Vec<CatchLotView>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CatchLotView {
+    pub id: Uuid,
+    pub definition_key: String,
+    pub quantity: i64,
+    pub weight_grams: i64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -457,6 +467,29 @@ impl ItemService {
             }
         }
 
+        let lots: Vec<CatchLotView> = sqlx::query_as::<_, (Uuid, String, i64, i64)>(
+            "SELECT id, definition_key, quantity, weight_grams FROM catch_lots \
+              WHERE player_id = $1 AND location = 'CATCH_BAG' ORDER BY created_at, id",
+        )
+        .bind(player_id)
+        .fetch_all(self.store.pool())
+        .await?
+        .into_iter()
+        .map(
+            |(id, definition_key, quantity, weight_grams)| CatchLotView {
+                id,
+                definition_key,
+                quantity,
+                weight_grams,
+            },
+        )
+        .collect();
+        for lot in &lots {
+            used = used
+                .checked_add(i128::from(lot.weight_grams))
+                .ok_or(ItemError::ArithmeticOverflow)?;
+        }
+
         let pending: i64 = sqlx::query(
             "SELECT COUNT(*) AS count FROM pending_asset_deliveries WHERE player_id = $1 AND state = 'PENDING' AND desired_location = 'CATCH_BAG'",
         )
@@ -473,6 +506,7 @@ impl ItemService {
             pending_deliveries: u64::try_from(pending)
                 .map_err(|_| ItemError::ArithmeticOverflow)?,
             catches,
+            lots,
         })
     }
 
@@ -1345,6 +1379,17 @@ pub async fn catch_bag_used_grams(
             .checked_add(i128::from(weight))
             .ok_or(ItemError::ArithmeticOverflow)?;
     }
+
+    let lots: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(weight_grams), 0)::BIGINT FROM catch_lots \
+          WHERE player_id = $1 AND location = 'CATCH_BAG'",
+    )
+    .bind(player_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    used = used
+        .checked_add(i128::from(lots))
+        .ok_or(ItemError::ArithmeticOverflow)?;
 
     i64::try_from(used).map_err(|_| ItemError::ArithmeticOverflow)
 }

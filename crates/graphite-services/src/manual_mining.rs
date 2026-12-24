@@ -727,7 +727,9 @@ pub async fn commit_manual_mining_request_v1(
 }
 
 /// Canonical appraisals of the active registry.
-async fn chest_prices(tx: &mut Transaction<'_, Postgres>) -> Result<ChestPrices, sqlx::Error> {
+pub(crate) async fn chest_prices(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<ChestPrices, sqlx::Error> {
     let rows: Vec<(String, i64)> = sqlx::query_as(
         "SELECT p.content_key, p.canonical_appraisal FROM active_content_registry a \
            JOIN npc_price_entries p ON p.policy_version = a.version \

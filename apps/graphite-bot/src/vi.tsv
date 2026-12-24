@@ -375,8 +375,10 @@ Mosaic level must be between I and X; got {}	cấp Mosaic phải từ I đến X
 Mosaic refund draw must be within 0..1,000,000 PPM; got {}	số bốc hoàn trả Mosaic phải nằm trong 0..1,000,000 PPM; nhận được {}
 Mosaic refunded-unit count exceeded supported integer bounds	số đơn vị Mosaic hoàn trả vượt quá giới hạn số nguyên được hỗ trợ
 Move an equipped item instance to Tool Locker	Chuyển item đang trang bị vào Tool Locker
+Move junk and treasure to your Item Bag with `/catchbag extract:all`.	Chuyển rác và kho báu sang Item Bag bằng `/catchbag extract:all`.
 Move this much Money from Bank to Wallet before fees	Chuyển số Money này từ Bank sang Wallet, chưa trừ phí
 Move this much Money from Wallet to Bank	Chuyển số Money này từ Wallet sang Bank
+Moved to your Item Bag: {}.	Đã chuyển sang Item Bag: {}.
 Multiplayer games are played inside a server channel.	Trò chơi nhiều người được chơi trong một kênh của máy chủ.
 NUKE_BURNOUT blocks Master restoration until the owning expedition is terminal	NUKE_BURNOUT chặn việc khôi phục Master cho đến khi chuyến thám hiểm liên quan kết thúc
 NUKE_BURNOUT blocks Mending restoration for the Pickaxe until the expedition is terminal	NUKE_BURNOUT chặn Mending khôi phục Pickaxe cho đến khi chuyến thám hiểm kết thúc
@@ -522,7 +524,7 @@ Setting up Ambient Trivia needs the Manage Channels permission.	Thiết lập Am
 Setting up WordChain needs the Manage Channels permission.	Thiết lập WordChain cần quyền Manage Channels.
 Settings: {}.	Cài đặt: {}.
 Shadow Walker mutation level must be between I and X; got {}	cấp đột biến Shadow Walker phải từ I đến X; nhận được {}
-Show CatchBag weight and catches	Xem trọng lượng CatchBag và cá đã bắt
+Show CatchBag weight and catches, or move junk and treasure out	Xem cân nặng và đồ câu trong CatchBag, hoặc chuyển rác và kho báu ra
 Show Item Bag capacity and stored stacks	Xem sức chứa Item Bag và các chồng đồ đang có
 Show a Graphite profile	Xem hồ sơ Graphite
 Show currently active Graphite commands	Xem các lệnh Graphite đang hoạt động
@@ -694,6 +696,7 @@ Unable to change your bait right now.	Hiện không thể đổi mồi của b�
 Unable to complete that Bank request right now.	Hiện không thể hoàn tất yêu cầu Bank đó.
 Unable to complete that SoulBind unbind request right now.	Hiện không thể hoàn tất yêu cầu gỡ SoulBind đó.
 Unable to complete that item/storage request right now.	Hiện không thể hoàn tất yêu cầu item/kho chứa đó.
+Unable to extract that: {}.	Không thể chuyển ra: {}.
 Unable to fish right now.	Hiện không thể câu cá.
 Unable to mine right now.	Hiện không thể đào.
 Unable to open quests right now.	Hiện không thể mở nhiệm vụ.
@@ -719,6 +722,7 @@ Upgraded. {}. Wallet: {} Money.	Đã nâng cấp. {}. Wallet: {} Money.
 Upgrading is unavailable right now.	Hiện chưa thể nâng cấp.
 Usage: /pay <user> <amount> (amount is a positive whole number).	Cách dùng: /pay <user> <amount> (amount là số nguyên dương).
 Usage: `/aquarium`, or `/aquarium move:<store|take> fish:<fish ID>`.	Cách dùng: `/aquarium`, hoặc `/aquarium move:<store|take> fish:<fish ID>`.
+Usage: `/catchbag`, or `/catchbag extract:<all or a number>`.	Cách dùng: `/catchbag`, hoặc `/catchbag extract:<all hoặc một mã>`.
 Usage: `/chatxp state:on` or `/chatxp state:off`.	Cách dùng: `/chatxp state:on` hoặc `/chatxp state:off`.
 Usage: `/config`, `/config prefix:<text or none>`, `/config level_messages:<on|off>` or `/config games:<allow here|remove here|everywhere>`.	Cách dùng: `/config`, `/config prefix:<text or none>`, `/config level_messages:<on|off>` hoặc `/config games:<allow here|remove here|everywhere>`.
 Usage: `/config`, `/config prefix:<text or none>`, `/config level_messages:<on|off>`, `/config language:<vi|en>` or `/config games:<allow here|remove here|everywhere>`.	Cách dùng: `/config`, `/config prefix:<text or none>`, `/config level_messages:<on|off>`, `/config language:<vi|en>` hoặc `/config games:<allow here|remove here|everywhere>`.
@@ -904,6 +908,7 @@ action speed	tốc độ hành động
 action-speed bonus denominator must be positive	mẫu số của bonus tốc độ hành động phải là số dương
 action-speed policy failed	chính sách tốc độ hành động thất bại
 action-speed rational composition overflow	phép ghép phân số tốc độ hành động bị tràn số
+all, or the number of one junk or treasure entry	all, hoặc mã của một món rác hay kho báu
 already in a clan	đã ở trong một clan
 amount must be positive	số tiền phải là số dương
 amounts must not be negative	số lượng không được âm
@@ -1279,6 +1284,7 @@ the value must be between 1 and the family cap in basis points	giá trị phải
 there is no open reroll vote	không có cuộc bỏ phiếu đổi quest nào đang mở
 there is no pending application from that player	người chơi đó không có đơn nào đang chờ
 there is no such category	không có danh mục nào như vậy
+there is no such junk or treasure in your Catch Bag; fish cannot be extracted	không có món rác hay kho báu nào như vậy trong Catch Bag; cá thì không chuyển ra được
 there is no such profile section	không có mục hồ sơ nào như vậy
 there is no such recipe; choose Bronze, Brass, Invar, Electrum, or the Catalyst, Normal or Special Orb	không có công thức nào như vậy; hãy chọn Bronze, Brass, Invar, Electrum, hoặc Catalyst, Normal hay Special Orb
 there is no such room in this channel	kênh này không có phòng như vậy
@@ -1375,6 +1381,7 @@ your role does not allow that	vai trò của bạn không được phép làm vi
 your side is already locked	bên của bạn đã khóa rồi
 your timezone can change again <t:{}:R>	bạn có thể đổi múi giờ lại <t:{}:R>
 {} ({} defeated)	{} ({} bị hạ)
+{} Clan Crate(s) are included.	Đã gồm {} Rương Clan.
 {} Lv {}: {} → {} for {} Money	{} Lv {}: {} → {} với giá {} Money
 {} Market sales worth {} Money before fees.	{} lượt bán trên Market trị giá {} Money chưa trừ phí.
 {} [{}] — {} caught, best {} kg	{} [{}] — đã bắt {}, lớn nhất {} kg

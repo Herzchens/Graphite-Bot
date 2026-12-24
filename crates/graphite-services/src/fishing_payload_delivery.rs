@@ -8,6 +8,7 @@ use sqlx::{Postgres, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::catch_lots::store_catch_lot;
 use crate::{
     FishingPayload, FishingPayloadPolicyError, FishingTreasureResult, MULTI_TREASURE_MAX_ITEMS,
     fishing_junk_payloads, fishing_non_book_treasure_payloads, fishing_payload_policy,
@@ -31,7 +32,11 @@ pub enum FishingResolvedNonFishPayloadV1 {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct FishingNonFishPayloadDeliveryReceiptV1 {
     pub outcome: FishingResolvedNonFishPayloadV1,
+    /// For a lot in the Catch Bag, `event_id` is the lot's id.
     pub delivery: StackDeliveryMutationReceipt,
+    /// False when the Catch Bag was full and the goods went to the Item Bag.
+    #[serde(default)]
+    pub in_catch_bag: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -101,7 +106,8 @@ fn validate_payload(
 /// select the outcome or authorize a Discord command. The category/slot/payload relationship is
 /// checked against the canonical v1 tables before mutation. Stable per-slot mutation keys make
 /// retries and conflicting same-slot resolutions rely on the existing generic stack-delivery
-/// idempotency invariant. Item Bag overflow is preserved as pending rather than dropped.
+/// idempotency invariant. The goods become a Catch Bag lot; without room there they go to the Item
+/// Bag, whose overflow is preserved as pending rather than dropped.
 ///
 /// This function never commits the transaction, awards XP, consumes bait, mutates a rod, or
 /// transitions the operation. The complete cast owner must commit all effects atomically.
@@ -113,15 +119,56 @@ pub async fn deliver_fishing_non_fish_payload_v1(
 ) -> Result<FishingNonFishPayloadDeliveryReceiptV1, FishingNonFishPayloadDeliveryError> {
     let (mutation_key, payload) = validate_payload(outcome)?;
     let policy = fishing_payload_policy(payload);
+    let definition = (
+        policy.item_definition_key,
+        FISHING_PAYLOAD_ITEM_DEFINITION_VERSION_V1,
+    );
+    let quantity = i64::from(policy.quantity);
+    // A retry must find goods that an earlier attempt already put in the Item Bag.
+    let in_item_bag: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM asset_events WHERE operation_id = $1 AND mutation_key = $2)",
+    )
+    .bind(operation_id)
+    .bind(&mutation_key)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(StackDeliveryMutationError::from)?;
+    if !in_item_bag
+        && let Some(lot) = store_catch_lot(
+            tx,
+            operation_id,
+            player_id,
+            &mutation_key,
+            definition,
+            quantity,
+        )
+        .await?
+    {
+        return Ok(FishingNonFishPayloadDeliveryReceiptV1 {
+            outcome,
+            delivery: StackDeliveryMutationReceipt {
+                event_id: lot,
+                operation_id,
+                player_id,
+                mutation_key,
+                definition_key: definition.0.to_owned(),
+                definition_version: definition.1,
+                quantity,
+                pending_delivery_id: None,
+                pending: false,
+            },
+            in_catch_bag: true,
+        });
+    }
     let delivery = apply_stack_delivery_mutation(
         tx,
         &StackDeliveryMutationRequest {
             operation_id,
             player_id,
             mutation_key,
-            definition_key: policy.item_definition_key.to_owned(),
-            definition_version: FISHING_PAYLOAD_ITEM_DEFINITION_VERSION_V1,
-            quantity: i64::from(policy.quantity),
+            definition_key: definition.0.to_owned(),
+            definition_version: definition.1,
+            quantity,
             source: "MANUAL_FISHING".to_owned(),
             provenance: json!({
                 "activity": "FISHING",
@@ -132,7 +179,11 @@ pub async fn deliver_fishing_non_fish_payload_v1(
     )
     .await?;
 
-    Ok(FishingNonFishPayloadDeliveryReceiptV1 { outcome, delivery })
+    Ok(FishingNonFishPayloadDeliveryReceiptV1 {
+        outcome,
+        delivery,
+        in_catch_bag: false,
+    })
 }
 
 fn plan_non_fish_outcome(

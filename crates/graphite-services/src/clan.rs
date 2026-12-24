@@ -89,6 +89,10 @@ pub enum ClanError {
     #[error(transparent)]
     Wallet(#[from] WalletSpendError),
     #[error(transparent)]
+    Crate(#[from] crate::MobChestError),
+    #[error(transparent)]
+    Goods(#[from] graphite_items::StackDeliveryMutationError),
+    #[error(transparent)]
     ActivityXp(#[from] ActivityXpError),
     #[error(transparent)]
     Policy(#[from] ClanPolicyError),
