@@ -1,7 +1,7 @@
 use graphite_services::{
     MarketError, UniqueTransferError, browse_market, commit_market_buy_request_v1,
     commit_market_cancel_request_v1, commit_market_list_request_v1, commit_shop_buy_request_v1,
-    return_expired_listings_v1,
+    market_history_v1, return_expired_listings_v1,
 };
 use graphite_store::{PgStore, TosDocument};
 use uuid::Uuid;
@@ -89,6 +89,17 @@ async fn listing_partial_fills_pay_the_seller_and_cancel_returns_the_rest_for_a_
         bought
     );
     assert_eq!(held(&store, buyer_id, &item).await, 4);
+    // Both sides see the one sale, each from their own end; a replay adds nothing.
+    for (who, bought_it) in [(buyer, true), (seller, false)] {
+        let history = market_history_v1(store.pool(), who).await.unwrap();
+        assert_eq!(history.len(), 1);
+        let deal = &history[0];
+        assert_eq!(
+            (deal.number, deal.quantity, deal.total, deal.bought),
+            (listed.number, 4, bought.total, bought_it)
+        );
+        assert_eq!(deal.content_key, item);
+    }
 
     assert!(matches!(
         commit_market_cancel_request_v1(begin(&store).await, seller, &key(), listed.number).await,

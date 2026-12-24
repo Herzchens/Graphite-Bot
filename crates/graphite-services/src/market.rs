@@ -844,6 +844,59 @@ pub async fn browse_market(
         .collect()
 }
 
+/// One committed sale, seen from one of its two sides.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MarketDealView {
+    pub number: i64,
+    pub content_key: String,
+    pub label: Option<String>,
+    pub quantity: i64,
+    pub total: i64,
+    pub bought: bool,
+    /// Unix seconds.
+    pub at: i64,
+}
+
+/// The caller's latest purchases and sales. It never names the other side, and prices in it are
+/// never used for appraisal.
+pub async fn market_history_v1(
+    pool: &PgPool,
+    discord_user_id: u64,
+) -> Result<Vec<MarketDealView>, MarketError> {
+    let player_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM players WHERE discord_user_id = $1 AND status <> 'DELETED'",
+    )
+    .bind(actor_of(discord_user_id)?)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(MarketError::PlayerNotFound)?;
+    let rows = sqlx::query(
+        "SELECT l.number, l.definition_key, l.label, (t.provenance->>'quantity')::BIGINT AS quantity, \
+                abs(p.amount) AS total, p.amount < 0 AS bought, \
+                FLOOR(EXTRACT(EPOCH FROM t.created_at))::BIGINT AS at \
+           FROM ledger_postings p JOIN ledger_transactions t ON t.id = p.transaction_id \
+           JOIN market_listings l ON l.number = (t.provenance->>'listing')::BIGINT \
+          WHERE p.player_id = $1 AND t.kind = 'MARKET_SALE' \
+          ORDER BY t.created_at DESC, l.number DESC LIMIT 15",
+    )
+    .bind(player_id)
+    .fetch_all(pool)
+    .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(MarketDealView {
+                number: row.try_get("number")?,
+                content_key: row.try_get("definition_key")?,
+                label: row.try_get("label")?,
+                quantity: row.try_get("quantity")?,
+                total: row.try_get("total")?,
+                bought: row.try_get("bought")?,
+                at: row.try_get("at")?,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
