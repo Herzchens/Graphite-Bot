@@ -87,6 +87,7 @@ const fn is_overview(id: CommandId) -> bool {
         CommandId::Profile
             | CommandId::Stats
             | CommandId::Achievements
+            | CommandId::Title
             | CommandId::Leaderboard
             | CommandId::ItemBag
             | CommandId::CatchBag

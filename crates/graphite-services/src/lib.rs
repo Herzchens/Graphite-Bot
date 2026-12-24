@@ -1,4 +1,5 @@
 mod account_deletion;
+mod achievements;
 mod action_speed;
 mod advanced_forge_jobs;
 mod aquarium;
@@ -203,6 +204,12 @@ pub use account_deletion::{
     AccountDeletionError, AccountDeletionReceiptV1, commit_account_deletion_v1,
     expire_deletion_cooldowns_v1,
 };
+pub use achievements::{
+    ACHIEVEMENT_PICKS, ACHIEVEMENTS, AchievementBoard, AchievementCategory, AchievementError,
+    AchievementProgress, Showcase, TitleList, WorldFirst, achievement_board_v1,
+    achievement_sweep_v1, equip_title_v1, profile_showcase_v1, select_achievements_v1,
+    title_list_v1,
+};
 pub use action_speed::{
     ActionSpeedBonus, ActionSpeedPolicyError, BASE_REPEATABLE_MANUAL_REWARD_ACTION_COOLDOWN_MILLIS,
     MAX_SHARED_ACTION_SPEED_BONUS_DENOMINATOR, MAX_SHARED_ACTION_SPEED_BONUS_NUMERATOR,
@@ -285,6 +292,7 @@ pub use content_report::{
     ContentReport, ReportCategory, ReportError, ReportOutcome, report_close_v1, report_get_v1,
     report_hold_v1, report_truths_v1, reports_open_v1, reports_purge_v1,
 };
+pub use coop_quests::quest_ready_sweep_v1;
 pub use coop_quests::{
     CoopAction, CoopError, CoopMember, CoopOffer, CoopParty, CoopReceiptV1, CoopView,
     GUILD_QUEST_GOAL, GUILD_QUEST_MIN_ACTIONS, GUILD_QUEST_MIN_MEMBERS, GlobalObjective,
