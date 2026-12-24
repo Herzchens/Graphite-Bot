@@ -6,7 +6,7 @@
 //! missing durability fraction, at least one minute.
 
 use blake3::Hasher;
-use graphite_core::OperationId;
+use graphite_core::{CanonicalEnchant, DomainRng, OperationId, RngError, RootSeed};
 use graphite_economy::{
     WalletSpendError, WalletSpendRequest, apply_wallet_spend, lock_new_wallet_spend_context,
 };
@@ -25,11 +25,14 @@ use uuid::Uuid;
 
 use crate::request_operation::{
     RequestOperationError, RequestResolution, finalize_request_operation, lock_request_operation,
+    operation_seed,
 };
 use crate::{
-    OrdinaryEquipmentRecraftResolverError, RepairMathError, forge_material_key,
-    lock_owned_ordinary_equipment_recraft_appraisal, preview_fresh_ordinary_forge,
-    preview_full_repair, repair_cancel_refund,
+    GrindingPolicyError, MOSAIC_DRAW_SCALE_PPM, MosaicPolicyError,
+    OrdinaryEquipmentRecraftResolverError, REPAIR_TIME_REDUCTION_BUCKET_CAP_BPS, RepairMathError,
+    forge_material_key, grinding_repair_modifier, lock_owned_ordinary_equipment_recraft_appraisal,
+    mosaic_refund_policy, preview_fresh_ordinary_forge, preview_full_repair, repair_cancel_refund,
+    resolve_mosaic_refund_units,
 };
 
 const POLICY_VERSION: i32 = 1;
@@ -75,6 +78,12 @@ pub enum RepairError {
     #[error(transparent)]
     Math(#[from] RepairMathError),
     #[error(transparent)]
+    Grinding(#[from] GrindingPolicyError),
+    #[error(transparent)]
+    Mosaic(#[from] MosaicPolicyError),
+    #[error(transparent)]
+    Rng(#[from] RngError),
+    #[error(transparent)]
     Operation(#[from] RequestOperationError),
     #[error(transparent)]
     Wallet(#[from] WalletSpendError),
@@ -104,7 +113,7 @@ pub struct RepairReceiptV1 {
     pub item_ids: Vec<Uuid>,
     /// Set when a repair was started.
     pub ready_at_unix: Option<i64>,
-    /// Materials returned by a cancellation.
+    /// Materials returned by a cancellation, or by Mosaic on a claim.
     pub refunded_units: i64,
 }
 
@@ -165,7 +174,10 @@ pub async fn commit_repair_request_v1(
             );
             receipt.item_ids.push(item_id);
         }
-        RepairAction::Claim => receipt.item_ids = claim(&mut tx, player_id).await?,
+        RepairAction::Claim => {
+            (receipt.item_ids, receipt.refunded_units) =
+                claim(&mut tx, operation_id, player_id).await?;
+        }
         RepairAction::Cancel { item_id } => {
             receipt.refunded_units = cancel(&mut tx, operation_id, player_id, item_id).await?;
             receipt.item_ids.push(item_id);
@@ -227,6 +239,7 @@ async fn start(
         });
     }
     let seconds = quote.seconds;
+    let grinding = enchant_level(tx, item_id, CanonicalEnchant::Grinding).await?;
     // Rebirth shortens repairs by up to 10% (Spec §50); the job keeps what it had when it started.
     let rebirths: i64 = sqlx::query_scalar("SELECT rebirth_count FROM players WHERE id = $1")
         .bind(player_id)
@@ -236,6 +249,8 @@ async fn start(
         u64::try_from(rebirths).unwrap_or_default(),
     )
     .unwrap_or_default();
+    let reduction = (reduction + grinding_ppm(grinding)?)
+        .min(i64::from(REPAIR_TIME_REDUCTION_BUCKET_CAP_BPS) * 100);
     let seconds = (seconds * (1_000_000 - reduction) + 999_999) / 1_000_000;
     let provenance = json!({"item_id": item_id});
     apply_wallet_spend(
@@ -308,6 +323,32 @@ async fn start(
     .await?)
 }
 
+async fn enchant_level(
+    tx: &mut Transaction<'_, Postgres>,
+    item_id: Uuid,
+    enchant: CanonicalEnchant,
+) -> Result<u8, sqlx::Error> {
+    let level: Option<i16> = sqlx::query_scalar(
+        "SELECT level FROM item_instance_embedded_enchants \
+          WHERE item_instance_id = $1 AND enchant_key = $2",
+    )
+    .bind(item_id)
+    .bind(enchant.persisted_key())
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(level
+        .and_then(|level| u8::try_from(level).ok())
+        .unwrap_or(0))
+}
+
+/// Material and time saved by Grinding; none at level 0.
+fn grinding_ppm(level: u8) -> Result<i64, GrindingPolicyError> {
+    if level == 0 {
+        return Ok(0);
+    }
+    Ok(i64::from(grinding_repair_modifier(level)?.material_reduction_basis_points) * 100)
+}
+
 struct RepairQuote {
     money: i64,
     activity_xp: i64,
@@ -343,10 +384,12 @@ async fn ordinary_quote(
         .duration_seconds;
     let seconds =
         ((forge_seconds * preview.missing_durability + maximum - 1) / maximum).max(MINIMUM_SECONDS);
+    // Grinding saves material but never Money. PROPOSED: rounded up, so at least one unit is used.
+    let grinding = grinding_ppm(enchant_level(tx, item_id, CanonicalEnchant::Grinding).await?)?;
     Ok(RepairQuote {
         money: preview.money_cost,
         activity_xp: preview.activity_xp_cost,
-        units: preview.material_units,
+        units: (preview.material_units * (1_000_000 - grinding) + 999_999) / 1_000_000,
         material: forge_material_key(preview.material).ok_or(RepairError::ItemUnavailable)?,
         seconds,
     })
@@ -369,11 +412,13 @@ fn starter_armor_quote(current: i64, maximum: i64) -> Result<RepairQuote, Repair
 
 async fn claim(
     tx: &mut Transaction<'_, Postgres>,
+    operation_id: Uuid,
     player_id: Uuid,
-) -> Result<Vec<Uuid>, RepairError> {
+) -> Result<(Vec<Uuid>, i64), RepairError> {
     // A concurrent claim or cancel blocks here, then no longer sees the finished rows.
-    let jobs: Vec<(Uuid, Uuid)> = sqlx::query_as(
-        "SELECT j.id, r.item_instance_id FROM service_jobs j JOIN repair_jobs r ON r.job_id = j.id \
+    let jobs: Vec<(Uuid, Uuid, Uuid, String, i64)> = sqlx::query_as(
+        "SELECT j.id, j.operation_id, r.item_instance_id, r.material_key, r.material_units \
+           FROM service_jobs j JOIN repair_jobs r ON r.job_id = j.id \
           WHERE j.player_id = $1 AND j.service_kind = $2 AND j.state = 'RUNNING' AND r.ready_at <= now() \
           ORDER BY j.id FOR UPDATE OF j",
     )
@@ -385,7 +430,28 @@ async fn claim(
         return Err(RepairError::NothingReady);
     }
     let mut items = Vec::with_capacity(jobs.len());
-    for (job_id, item_id) in jobs {
+    let mut refunded = 0;
+    for (job_id, start_operation_id, item_id, material, units) in jobs {
+        // The refund was fixed when the repair started, so claiming again cannot reroll it.
+        let mosaic = enchant_level(tx, item_id, CanonicalEnchant::Mosaic).await?;
+        let refund = mosaic_refund(tx, start_operation_id, mosaic, units).await?;
+        if refund > 0 {
+            apply_stack_delivery_mutation(
+                tx,
+                &StackDeliveryMutationRequest {
+                    operation_id,
+                    player_id,
+                    mutation_key: format!("repair:mosaic:{job_id}"),
+                    definition_key: material,
+                    definition_version: 1,
+                    quantity: refund,
+                    source: "MOSAIC".to_owned(),
+                    provenance: json!({"item_id": item_id, "units": units}),
+                },
+            )
+            .await?;
+            refunded += refund;
+        }
         sqlx::query(
             "UPDATE item_instances SET location = 'TOOL_LOCKER', current_durability = max_durability, \
              is_broken = FALSE WHERE id = $1 AND location = 'JOB_RESERVATION'",
@@ -396,7 +462,32 @@ async fn claim(
         close_job(tx, job_id, "COMPLETED").await?;
         items.push(item_id);
     }
-    Ok(items)
+    Ok((items, refunded))
+}
+
+/// Units Mosaic gives back: each one independently, drawn from the seed of the repair's own start.
+async fn mosaic_refund(
+    tx: &mut Transaction<'_, Postgres>,
+    start_operation_id: Uuid,
+    level: u8,
+    units: i64,
+) -> Result<i64, RepairError> {
+    if level == 0 {
+        return Ok(0);
+    }
+    let policy = mosaic_refund_policy(level)?;
+    let mut rng = DomainRng::derive(
+        RootSeed::from_bytes(operation_seed(tx, start_operation_id).await?),
+        OperationId::from_uuid(start_operation_id),
+        "repair.mosaic.v1",
+    );
+    let mut draws = Vec::new();
+    for _ in 0..units {
+        let draw = rng.sample_uniform_below(u64::from(MOSAIC_DRAW_SCALE_PPM))?;
+        draws.push(u32::try_from(draw).unwrap_or(MOSAIC_DRAW_SCALE_PPM));
+    }
+    let refunded = resolve_mosaic_refund_units(policy, &draws)?;
+    Ok(i64::try_from(refunded).unwrap_or(units))
 }
 
 async fn cancel(

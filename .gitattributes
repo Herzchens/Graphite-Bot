@@ -1,0 +1,2 @@
+# sqlx checksums the exact bytes, so a migration must be the same on every platform.
+migrations/*.sql text eol=lf

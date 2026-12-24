@@ -3,8 +3,9 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::{
-    CanonicalEquipmentAppraisalError, OrdinaryEquipmentEnhancedResolverError,
+    CanonicalEquipmentAppraisalError, EquipmentSlot, OrdinaryEquipmentEnhancedResolverError,
     compose_canonical_equipment_appraisal, lock_owned_ordinary_equipment_enhanced_appraisal,
+    upgraded_main_stat,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -143,6 +144,13 @@ pub async fn write_resolved_upgrade_level_transition_to_owned_ordinary_equipment
         return Err(UpgradeLevelStateWriterError::LockedStateMismatch);
     }
 
+    if !matches!(
+        before.recraft.slot,
+        EquipmentSlot::Pickaxe | EquipmentSlot::Sword | EquipmentSlot::FishingRod
+    ) {
+        resize_armor_integrity(tx, item_id, new_level).await?;
+    }
+
     Ok(AppliedUpgradeLevelTransition {
         transition,
         previous_upgrade_level: actual_level,
@@ -152,4 +160,47 @@ pub async fn write_resolved_upgrade_level_transition_to_owned_ordinary_equipment
         previous_enhanced_canonical_appraisal: before.enhanced_canonical_appraisal,
         new_enhanced_canonical_appraisal: after.enhanced_canonical_appraisal,
     })
+}
+
+/// The maximum Integrity of a +N armor piece whose +0 maximum is `base`.
+pub(crate) fn upgraded_armor_integrity(
+    base: i64,
+    upgrade_level: u64,
+) -> Result<i64, UpgradeLevelStateWriterError> {
+    u32::try_from(base)
+        .ok()
+        .and_then(|base| upgraded_main_stat(base, upgrade_level).ok())
+        .map(i64::from)
+        .ok_or(UpgradeLevelStateWriterError::LockedStateMismatch)
+}
+
+/// Integrity is armor's main stat (PROPOSED), so its maximum follows +N. The current value keeps its
+/// percentage, rounded down as in a tier promotion, but a piece that is not broken keeps at least 1.
+async fn resize_armor_integrity(
+    tx: &mut Transaction<'_, Postgres>,
+    item_id: Uuid,
+    upgrade_level: u64,
+) -> Result<(), UpgradeLevelStateWriterError> {
+    let (current, maximum, base): (i64, i64, i64) = sqlx::query_as(
+        "SELECT i.current_durability, i.max_durability, (d.data->>'ordinary_durability')::BIGINT \
+           FROM item_instances i JOIN item_definition_versions d \
+             ON d.key = i.definition_key AND d.version = i.definition_version WHERE i.id = $1",
+    )
+    .bind(item_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let resized = upgraded_armor_integrity(base, upgrade_level)?;
+    let kept = i128::from(current) * i128::from(resized) / i128::from(maximum.max(1));
+    let kept = i64::try_from(kept)
+        .map_err(|_| UpgradeLevelStateWriterError::LockedStateMismatch)?
+        .max(i64::from(current > 0));
+    sqlx::query(
+        "UPDATE item_instances SET current_durability = $2, max_durability = $3 WHERE id = $1",
+    )
+    .bind(item_id)
+    .bind(kept)
+    .bind(resized)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }

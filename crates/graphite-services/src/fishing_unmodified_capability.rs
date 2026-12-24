@@ -10,7 +10,7 @@ use crate::{
     fishing_species_policy, fishing_tension_from_canonical_scaled_weight,
     manual_fishing_capability_ratio, manual_fishing_line_strength,
     preview_manual_fishing_line_break_chance_v1, preview_over_cap_catch_chance,
-    resolve_routed_fish_capability_stage,
+    resolve_routed_fish_capability_stage, upgraded_fishing_line_strength,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -56,7 +56,7 @@ pub fn preview_manual_multicatch_fish_capability_v1(
     rod: EquippedFishingRodKind,
     candidates: &[FishingFishInstanceNumericV1],
 ) -> Result<ManualFishingUnmodifiedCapabilityPreviewV1, ManualFishingUnmodifiedCapabilityError> {
-    preview_manual_composed_fish_capability_v1(area, rod, candidates, None, false, None)
+    preview_manual_composed_fish_capability_v1(area, rod, candidates, None, false, None, 0)
 }
 
 /// Previews the aggregate physical capability for any supported combination of the
@@ -74,6 +74,7 @@ pub fn preview_manual_composed_fish_capability_v1(
     strengthen_level: Option<u8>,
     sturdy_bait_active: bool,
     sharp_hook_level: Option<u8>,
+    rod_upgrade_level: u64,
 ) -> Result<ManualFishingUnmodifiedCapabilityPreviewV1, ManualFishingUnmodifiedCapabilityError> {
     if let Some(level) = strengthen_level
         && !(1..=crate::STRENGTHEN_MAX_LEVEL).contains(&level)
@@ -109,7 +110,13 @@ pub fn preview_manual_composed_fish_capability_v1(
     let EquippedFishingRodKind::Ordinary { tier } = rod else {
         return Err(ManualFishingUnmodifiedCapabilityError::StarterRodOutsidePool);
     };
-    let strength = manual_fishing_line_strength(tier, true, strengthen_level, sturdy_bait_active)?;
+    let strength = upgraded_fishing_line_strength(
+        tier,
+        true,
+        strengthen_level,
+        sturdy_bait_active,
+        rod_upgrade_level,
+    )?;
     let ratio = manual_fishing_capability_ratio(load, strength)?;
 
     Ok(match resolve_routed_fish_capability_stage(route, ratio)? {
@@ -345,7 +352,8 @@ mod tests {
                                 &[candidate],
                                 None,
                                 false,
-                                None
+                                None,
+                                0
                             )
                             .unwrap(),
                             plain
@@ -363,7 +371,8 @@ mod tests {
                                 &[candidate],
                                 None,
                                 true,
-                                None
+                                None,
+                                0
                             )
                             .unwrap(),
                             preview_manual_sturdy_bait_fish_capability_v1(area, rod, candidate)
@@ -377,7 +386,8 @@ mod tests {
                                     &[candidate],
                                     Some(level),
                                     false,
-                                    None
+                                    None,
+                                    0
                                 )
                                 .unwrap(),
                                 preview_manual_strengthen_fish_capability_v1(
@@ -394,6 +404,7 @@ mod tests {
                                 None,
                                 false,
                                 Some(level),
+                                0,
                             )
                             .unwrap();
                             match (plain, composed) {
@@ -450,6 +461,7 @@ mod tests {
             strengthen,
             sturdy,
             None,
+            0,
         )
         .unwrap()
         {

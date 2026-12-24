@@ -58,6 +58,7 @@ async fn confirmed_attempt_charges_once_and_replays_its_outcome() {
         item_id: item,
         confirmed_target_level: 0,
         confirmed_money_cost: 0,
+        orb: None,
     };
     let attempt = |request: String, action| {
         let store = store.clone();

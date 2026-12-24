@@ -24,7 +24,7 @@ async fn a_shop_book_is_bought_once_a_week_applied_and_taken_off_again() {
         let tx = pool.begin().await.unwrap();
         commit_shop_buy_request_v1(tx, user, &key(), name, quantity).await
     };
-    for refused in ["Efficiency VI", "Mending I", "Bait Rack IV", "Stabilize I"] {
+    for refused in ["Efficiency VI", "Mending I", "Bait Rack IV", "Master I"] {
         assert!(
             matches!(buy(refused, 1).await, Err(ShopBuyError::NotForSale)),
             "{refused}"
@@ -125,12 +125,17 @@ async fn a_rod_refuses_enchants_that_would_stop_it_from_fishing() {
     };
     let (user, player) = register(&store).await;
     let rod = item(&store, player, "equipment.rod.iron", "TOOL_LOCKER").await;
-    let book = book(&store, player, "GRINDING", 1).await;
-    let tx = store.pool().begin().await.unwrap();
+    let apply = async |name| {
+        let book = book(&store, player, name, 1).await;
+        let tx = store.pool().begin().await.unwrap();
+        commit_enchant_book_request_v1(tx, user, &key(), book, rod, 0).await
+    };
     assert!(matches!(
-        commit_enchant_book_request_v1(tx, user, &key(), book, rod, 0).await,
+        apply("EFFICIENCY").await,
         Err(EnchantBookError::TargetUnsupported)
     ));
+    // The special family works on any gear, and a Rod that carries it still fishes.
+    apply("GRINDING").await.unwrap();
 }
 
 #[tokio::test]

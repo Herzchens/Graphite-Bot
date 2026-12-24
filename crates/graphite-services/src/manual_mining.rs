@@ -44,8 +44,7 @@ use crate::{
     mining_nuke_proc_policy, mining_operating_cost_policy, mining_pickaxe_allows_resource,
     mining_pressure_weighted_natural_rows, mining_trench_proc_policy,
     physical_block_pressure_contribution, run_expedition_combat, settle_kill_rewards,
-    settle_true_death_inventory, true_death_aexp_loss, true_death_wallet_burn,
-    upgrade_appraisal_factors,
+    settle_true_death_inventory, true_death_aexp_loss, true_death_wallet_burn, upgraded_main_stat,
 };
 
 pub const MANUAL_MINING_OPERATION_KIND: &str = "MANUAL_MINING";
@@ -761,14 +760,8 @@ async fn lock_operation(
     })
 }
 
-/// `base × MainMult(N)`, rounded half-up (PROPOSED rounding).
 fn upgraded_stat(base: u32, level: u64) -> Result<u32, ManualMiningError> {
-    let factor = upgrade_appraisal_factors(level)
-        .map_err(|_| ManualMiningError::EquipmentIntegrityMismatch)?
-        .main_multiplier;
-    let scaled =
-        (u128::from(base) * factor.numerator() + factor.denominator() / 2) / factor.denominator();
-    u32::try_from(scaled).map_err(|_| ManualMiningError::EquipmentIntegrityMismatch)
+    upgraded_main_stat(base, level).map_err(|_| ManualMiningError::EquipmentIntegrityMismatch)
 }
 
 fn upgraded_roll(base: u8, level: u64) -> Result<u8, ManualMiningError> {
@@ -1445,7 +1438,7 @@ async fn preflight_equipment(
         let is_ordinary: bool = row.try_get("is_ordinary_equipment")?;
         let enchants: Option<serde_json::Value> = row.try_get("enchants")?;
         let level: Option<i64> = row.try_get("upgrade_level")?;
-        // Swords and Pickaxes compose +N up to the live ceiling; armor +N is not composed.
+        // Armor carries its +N in `max_durability`, which is its Integrity.
         let level = level.and_then(|level| u64::try_from(level).ok());
         let category = match slot.as_str() {
             "PICKAXE" | "SWORD" => slot.as_str(),
@@ -1455,7 +1448,6 @@ async fn preflight_equipment(
         let tool_level = level
             .filter(|level| is_ordinary && composed.is_some() && *level <= MAX_LIVE_UPGRADE_LEVEL);
         let item_id: Uuid = row.try_get("id")?;
-        let supported = composed.is_some();
         let levels = composed.unwrap_or_default();
 
         let data: serde_json::Value = row.try_get("data")?;
@@ -1567,7 +1559,7 @@ async fn preflight_equipment(
             other => {
                 if let Some(index) = ARMOR_SLOTS.iter().position(|name| *name == other) {
                     armor_seen = true;
-                    if combat && !starter && !(is_ordinary && level == Some(0) && supported) {
+                    if combat && !starter && tool_level.is_none() {
                         return Err(ManualMiningError::UnsupportedArmor);
                     }
                     let durability: Option<i64> = row.try_get("current_durability")?;

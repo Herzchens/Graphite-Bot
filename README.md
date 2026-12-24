@@ -11,7 +11,7 @@ Slash and text commands share the same handlers. Text commands use the `g` or `g
 - Account: `/help`, `/tos`, `/register`, `/profile`, `/leaderboard`, `/rebirth`, `/settings`, `/chatxp`
 - Money: `/balance`, `/bank`, `/transactions`, `/pay`, `/buy`, `/sell`, `/market`, `/trade`, `/lottery`
 - Storage: `/itembag`, `/catchbag`, `/locker`, `/storage`, `/item`, `/open`, `/discard`, `/trash`
-- Equipment: `/equipment`, `/equip`, `/unequip`, `/forge`, `/smelt`, `/repair`, `/upgrade`, `/enchant`, `/combine`, `/slot`, `/bind`, `/unbind`
+- Equipment: `/equipment`, `/equip`, `/unequip`, `/forge`, `/smelt`, `/repair`, `/upgrade`, `/enchant`, `/combine`, `/master`, `/reroll`, `/slot`, `/bind`, `/unbind`
 - Gameplay: `/fish`, `/bait`, `/mine`, `/quests`, `/autominer`, `/autofisher`, `/clan`, `/minigame`
 
 ## Layout

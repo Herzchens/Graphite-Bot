@@ -467,6 +467,10 @@ async fn supported_terminal_router_commits_composed_multi_modifier_loadouts_and_
         for (enchant, level) in enchants {
             seed_enchant(&store, rod_id, enchant, level).await;
         }
+        // A special enchant has no effect on a cast and must not stop one.
+        if round % 2 == 1 {
+            seed_enchant(&store, rod_id, "GRINDING", 5).await;
+        }
         let key = format!("test:manual-fishing-request:{nonce}:router-composed-{round}");
         let operation = create_pending_request(&store, actor, &key, FishingArea::River).await;
         seed_active_fishing_bait(
@@ -504,7 +508,7 @@ async fn supported_terminal_router_commits_composed_multi_modifier_loadouts_and_
             panic!("router must select the composed terminal owner");
         };
         assert!(receipt.loadout.school_bait && receipt.loadout.sturdy_bait);
-        assert_eq!(receipt.loadout.modifier_count(), 6);
+        assert_eq!(receipt.loadout.modifier_count(), 6 + (round % 2));
         assert_eq!(receipt.cooldown_millis, 8_696);
         assert_eq!(receipt.bait_settlement.plan.consumed_bait_categories, 2);
         // Treasure payloads may grant bait stacks, so assert the settlement receipts rather

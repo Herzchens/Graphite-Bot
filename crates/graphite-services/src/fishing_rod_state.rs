@@ -40,6 +40,7 @@ pub struct EquippedFishingRodCastSnapshot {
     pub is_broken: bool,
     pub normal_enchant_slot_capacity: u8,
     pub special_enchant_slot_capacity: u8,
+    pub upgrade_level: u64,
     pub embedded_enchants: Vec<EquippedFishingRodEnchantState>,
 }
 
@@ -245,8 +246,7 @@ pub(crate) async fn lock_equipped_fishing_rod_state(
 ///
 /// The caller must acquire its operation/player locks before entering this resolver. On top of the
 /// shared Rod identity bridge, ordinary Rods lock their structural row only to obtain the authoritative
-/// Normal/class and Special/universal slot capacities; Creation Roll and +N appraisal state are not
-/// interpreted here. Embedded enchant rows are then locked in deterministic key order, mapped through
+/// Normal/class and Special/universal slot capacities and +N; the Creation Roll is not interpreted here. Embedded enchant rows are then locked in deterministic key order, mapped through
 /// the shared canonical persistence vocabulary, validated against resulting-level ceilings, Fishing-
 /// Rod placement, same-item conflicts, and the currently unlocked family capacities.
 ///
@@ -295,6 +295,7 @@ pub async fn lock_equipped_fishing_rod_cast_snapshot(
             is_broken: false,
             normal_enchant_slot_capacity: 0,
             special_enchant_slot_capacity: 0,
+            upgrade_level: 0,
             embedded_enchants: Vec::new(),
         });
     }
@@ -317,7 +318,8 @@ pub async fn lock_equipped_fishing_rod_cast_snapshot(
 
     let capacity_row = sqlx::query(
         r#"
-        SELECT normal_enchant_slot_capacity, special_enchant_slot_capacity
+        SELECT normal_enchant_slot_capacity, special_enchant_slot_capacity,
+               LEAST(upgrade_level, 1000)::BIGINT AS upgrade_level
           FROM item_instance_equipment_structural_state
          WHERE item_instance_id = $1
          FOR UPDATE
@@ -333,6 +335,8 @@ pub async fn lock_equipped_fishing_rod_cast_snapshot(
     let special_capacity =
         u8::try_from(capacity_row.try_get::<i16, _>("special_enchant_slot_capacity")?)
             .map_err(|_| EquippedFishingRodCastSnapshotError::OrdinaryRodStructuralStateMissing)?;
+    let upgrade_level = u64::try_from(capacity_row.try_get::<i64, _>("upgrade_level")?)
+        .map_err(|_| EquippedFishingRodCastSnapshotError::OrdinaryRodStructuralStateMissing)?;
     let capacity = EnchantSlotCapacity::try_new(normal_capacity, special_capacity)?;
 
     let rows = sqlx::query(
@@ -443,6 +447,7 @@ pub async fn lock_equipped_fishing_rod_cast_snapshot(
         is_broken: rod.is_broken,
         normal_enchant_slot_capacity: capacity.normal_class,
         special_enchant_slot_capacity: capacity.special_universal,
+        upgrade_level,
         embedded_enchants,
     })
 }

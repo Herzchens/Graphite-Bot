@@ -115,6 +115,16 @@ pub fn upgrade_appraisal_factors(
     })
 }
 
+/// `base × MainMult(N)`, rounded half-up (PROPOSED rounding): the main stat of a +N item.
+pub fn upgraded_main_stat(base: u32, upgrade_level: u64) -> Result<u32, UpgradeAppraisalError> {
+    let factor = upgrade_appraisal_factors(upgrade_level)?.main_multiplier;
+    u128::from(base)
+        .checked_mul(factor.numerator)
+        .map(|scaled| (scaled + factor.denominator / 2) / factor.denominator)
+        .and_then(|scaled| u32::try_from(scaled).ok())
+        .ok_or(UpgradeAppraisalError::ArithmeticOverflow)
+}
+
 /// Applies only the frozen +N appraisal factor to an already-resolved base equipment appraisal.
 ///
 /// The result remains an exact rational and is intentionally **not rounded**. The final enhanced

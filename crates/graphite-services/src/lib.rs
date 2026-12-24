@@ -117,6 +117,7 @@ mod manual_mining;
 mod manual_mining_combat;
 mod market;
 mod master_enchant;
+mod master_service;
 mod math_room;
 mod math_rush;
 mod mending;
@@ -148,6 +149,7 @@ mod quest_policy;
 mod repair;
 mod repair_jobs;
 mod request_operation;
+mod reroll;
 mod reservation;
 mod shadow_walker_mutation;
 mod shop_buy;
@@ -289,7 +291,8 @@ pub use enchant_catalog::{
     NORMAL_SHOP_MAX_BOOK_LEVEL, canonical_enchant_max_resulting_level, enchant_catalog_policy,
 };
 pub use enchant_combine::{
-    EnchantCombineError, EnchantCombineReceiptV1, commit_enchant_combine_request_v1,
+    ENCHANT_CATALYST_KEY, EnchantCombineAction, EnchantCombineError, EnchantCombineReceiptV1,
+    commit_enchant_combine_request_v1,
 };
 pub use enchant_combine_base::{
     ENCHANT_COMBINE_ABSOLUTE_SUCCESS_CAP_BPS, ENCHANT_COMBINE_CATALYST_MULTIPLIER_BPS,
@@ -403,7 +406,7 @@ pub use fishing_capability::{
     NORMAL_ROD_DURABILITY_PER_COMPLETED_CAST_ATTEMPT, STRENGTHEN_MAX_LEVEL, fishing_catch_load,
     fishing_catch_load_from_scaled_tensions, fishing_rarity_tension_multiplier, fishing_tension,
     fishing_tension_from_canonical_scaled_weight, manual_fishing_capability_ratio,
-    manual_fishing_line_strength, ordinary_fishing_rod_base_stats,
+    manual_fishing_line_strength, ordinary_fishing_rod_base_stats, upgraded_fishing_line_strength,
 };
 pub use fishing_capability_routing::{
     FishingCapabilityResolutionError, FishingCapabilityRoute, FishingCapabilityRoutingPolicy,
@@ -698,6 +701,7 @@ pub use master_enchant::{
     MasterIIUpgradePreview, MasterIPurchasePolicy, master_i_purchase_policy,
     plan_master_full_repair_charge_use, preview_master_ii_upgrade,
 };
+pub use master_service::{MasterAction, MasterError, MasterReceiptV1, commit_master_request_v1};
 pub use math_room::{
     MathRoomEvent, MathRoomMode, RoomInput, RoomStep, math_coop_channel_active,
     math_coop_message_v1, math_coop_skip_v1, math_room_create_v1, math_room_input_v1,
@@ -822,6 +826,7 @@ pub use repair::{
 };
 pub use repair_jobs::{RepairAction, RepairError, RepairReceiptV1, commit_repair_request_v1};
 pub use request_operation::RequestOperationError;
+pub use reroll::{RerollError, RerollReceiptV1, commit_reroll_request_v1};
 pub use reservation::{
     ReservationRole, ServiceJobReservationError, ServiceJobReservationReceipt,
     ServiceJobReservationRequest, StackReservationRequest, reserve_service_job_stacks,
@@ -947,11 +952,11 @@ pub use upgrade_aexp::{
 };
 pub use upgrade_appraisal::{
     ExactUpgradeFactor, UpgradeAppraisalError, UpgradeAppraisalFactors, UpgradeScaledBaseAppraisal,
-    scale_base_appraisal_by_upgrade, upgrade_appraisal_factors,
+    scale_base_appraisal_by_upgrade, upgrade_appraisal_factors, upgraded_main_stat,
 };
 pub use upgrade_attempt::{
-    MAX_LIVE_UPGRADE_LEVEL, UpgradeAttemptAction, UpgradeAttemptError, UpgradeAttemptReceiptV1,
-    commit_upgrade_attempt_request_v1,
+    DowngradePrevention, MAX_LIVE_UPGRADE_LEVEL, UpgradeAttemptAction, UpgradeAttemptError,
+    UpgradeAttemptReceiptV1, commit_upgrade_attempt_request_v1, protection_orb_key,
 };
 pub use upgrade_cost::{
     UpgradeAttemptCostError, UpgradeAttemptResourceCostPreview,

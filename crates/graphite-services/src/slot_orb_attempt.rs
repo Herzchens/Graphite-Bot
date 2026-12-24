@@ -1,13 +1,17 @@
 //! Live `/slot`: one Slot Orb attempt on the next locked slot of a family.
 //!
-//! The Orb is bought at the point of use: the player confirms Orb base price plus application fee,
-//! and both are spent whether or not the unlock succeeds. Slot capacity is not part of the
+//! An Orb in the Item Bag is used first; without one it is bought at the point of use. The player
+//! confirms the Orb base price (if any) plus the application fee, and both are spent whether or not the unlock succeeds. Slot capacity is not part of the
 //! appraisal, so a SoulBound item owes no top-up.
 
 use blake3::Hasher;
 use graphite_core::{DomainRng, OperationId, RngError, RootSeed};
 use graphite_economy::{
     WalletSpendError, WalletSpendRequest, apply_wallet_spend, lock_new_wallet_spend_context,
+};
+use graphite_items::{
+    StackConsumptionMutationError, StackConsumptionMutationRequest,
+    apply_stack_consumption_mutation,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -44,6 +48,8 @@ pub enum SlotOrbAttemptError {
     Write(#[from] OrdinarySlotOrbStateWriterError),
     #[error(transparent)]
     Wallet(#[from] WalletSpendError),
+    #[error(transparent)]
+    Orb(#[from] StackConsumptionMutationError),
     #[error(transparent)]
     Rng(#[from] RngError),
     #[error("stored operation RNG root is invalid")]
@@ -142,8 +148,21 @@ pub async fn commit_slot_orb_attempt_request_v1(
     )
     .await?;
     let policy = preview.policy;
-    let money = policy
-        .orb_base_price
+    // An Orb already in the Item Bag replaces the one the price would buy.
+    let orb_key = match family {
+        SlotOrbFamily::NormalClass => "orb.slot.normal",
+        SlotOrbFamily::SpecialUniversal => "orb.slot.special",
+    };
+    let holds_orb: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM item_stacks WHERE player_id = $1 AND definition_key = $2 \
+            AND location = 'ITEM_BAG' AND quantity > 0)",
+    )
+    .bind(player_id)
+    .bind(orb_key)
+    .fetch_one(&mut *tx)
+    .await?;
+    let orb_price = if holds_orb { 0 } else { policy.orb_base_price };
+    let money = orb_price
         .checked_add(preview.application_fee)
         .ok_or(SlotOrbAttemptError::Overflow)?;
     if confirmed_money != money {
@@ -165,6 +184,22 @@ pub async fn commit_slot_orb_attempt_request_v1(
         },
     )
     .await?;
+    if holds_orb {
+        apply_stack_consumption_mutation(
+            &mut tx,
+            &StackConsumptionMutationRequest {
+                operation_id,
+                player_id,
+                mutation_key: "slot-orb:orb".to_owned(),
+                definition_key: orb_key.to_owned(),
+                definition_version: 1,
+                quantity: 1,
+                source: "SLOT_ORB".to_owned(),
+                provenance: json!({"item_id": item_id, "slot": policy.target_slot_number}),
+            },
+        )
+        .await?;
+    }
     let root: Vec<u8> = sqlx::query_scalar("SELECT rng_root FROM operations WHERE id = $1")
         .bind(operation_id)
         .fetch_one(&mut *tx)

@@ -106,7 +106,9 @@ pub struct StackConversionReceiptV1 {
 
 #[derive(Debug, Error)]
 pub enum StackConversionError {
-    #[error("there is no such alloy; choose Bronze, Brass, Invar or Electrum")]
+    #[error(
+        "there is no such recipe; choose Bronze, Brass, Invar, Electrum, or the Catalyst, Normal or Special Orb"
+    )]
     UnknownAlloy,
     #[error("that is not a sealed bundle, crate, chest or cache")]
     NotSealed,
@@ -134,7 +136,8 @@ impl From<sqlx::Error> for StackConversionError {
     }
 }
 
-/// Forges `batches` of an alloy from the active content registry, e.g. 3 Copper + 1 Tin → 4 Bronze.
+/// Forges `batches` of an alloy or an Orb from the active content registry, e.g. 3 Copper + 1 Tin →
+/// 4 Bronze.
 pub async fn commit_alloy_request_v1(
     mut tx: Transaction<'_, Postgres>,
     discord_user_id: u64,
@@ -145,7 +148,13 @@ pub async fn commit_alloy_request_v1(
     if !(1..=ALLOY_MAX_BATCHES).contains(&batches) {
         return Err(StackConversionError::InvalidQuantity(ALLOY_MAX_BATCHES));
     }
-    let recipe_key = format!("alloy.{}", alloy.trim().to_ascii_lowercase());
+    let alloy = alloy.trim().to_ascii_lowercase();
+    let recipe_key = match alloy.as_str() {
+        "catalyst" => "orb.enchant_catalyst".to_owned(),
+        "normal" => "orb.slot.normal".to_owned(),
+        "special" => "orb.slot.special".to_owned(),
+        _ => format!("alloy.{alloy}"),
+    };
     let (operation_id, player_id) = match begin(
         &mut tx,
         discord_user_id,
@@ -171,7 +180,7 @@ pub async fn commit_alloy_request_v1(
            JOIN content_recipes r ON r.policy_version = a.version \
            JOIN content_recipe_inputs i ON i.policy_version = r.policy_version \
             AND i.recipe_key = r.recipe_key \
-          WHERE r.recipe_key = $1 AND r.recipe_kind = 'ALLOY' ORDER BY i.sequence",
+          WHERE r.recipe_key = $1 AND r.recipe_kind IN ('ALLOY', 'ORB') ORDER BY i.sequence",
     )
     .bind(&recipe_key)
     .fetch_all(&mut *tx)
