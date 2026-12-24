@@ -698,6 +698,58 @@ async fn claim(
     Err(CoopError::NothingToClaim)
 }
 
+/// Completes started contracts that nobody is looking at, then tells people what they can claim.
+pub async fn quest_ready_sweep_v1(pool: &PgPool) -> Result<(), CoopError> {
+    let members: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT ON (c.id) m.player_id FROM coop_contracts c \
+           JOIN coop_members m ON m.contract_id = c.id WHERE c.state = 'ACTIVE' ORDER BY c.id",
+    )
+    .fetch_all(pool)
+    .await?;
+    for member in members {
+        let mut tx = pool.begin().await?;
+        refresh(&mut tx, member).await?;
+        tx.commit().await?;
+    }
+    // Outside the contract locks, so no player row is touched while one is held.
+    sqlx::query(
+        "SELECT graphite_notify(m.player_id, 'QUEST', 'COOP_COMPLETE', 'coop:' || c.id) \
+           FROM coop_members m JOIN coop_contracts c ON c.id = m.contract_id \
+           JOIN players p ON p.id = m.player_id AND p.status = 'ACTIVE' \
+          WHERE c.state = 'COMPLETED' AND c.ends_at > now() - INTERVAL '7 days' \
+            AND m.claimed_at IS NULL \
+            AND m.contribution * 2 * c.party_size >= (SELECT SUM(a.contribution) \
+                    FROM coop_members a WHERE a.contract_id = c.id) \
+            AND NOT EXISTS (SELECT 1 FROM notifications n \
+                    WHERE n.player_id = m.player_id AND n.event_key = 'coop:' || c.id)",
+    )
+    .execute(pool)
+    .await?;
+    // One notice a week, as there is one claim a week.
+    sqlx::query(
+        "SELECT graphite_notify(r.player_id, 'QUEST', 'GUILD_QUEST_COMPLETE', r.event_key) \
+           FROM (SELECT DISTINCT g.player_id, \
+                        'guild-quest:' || EXTRACT(EPOCH FROM g.week_start) AS event_key \
+                   FROM guild_weekly_actions g \
+                   JOIN players p ON p.id = g.player_id AND p.status = 'ACTIVE' \
+                  WHERE g.week_start = graphite_week_start() AND g.actions >= $3 \
+                    AND g.guild_id IN (SELECT guild_id FROM guild_weekly_actions \
+                            WHERE week_start = graphite_week_start() GROUP BY guild_id \
+                            HAVING SUM(actions) >= $1 AND COUNT(*) >= $2) \
+                    AND NOT EXISTS (SELECT 1 FROM guild_weekly_actions c \
+                            WHERE c.player_id = g.player_id AND c.week_start = g.week_start \
+                              AND c.claimed_operation_id IS NOT NULL)) r \
+          WHERE NOT EXISTS (SELECT 1 FROM notifications n \
+                    WHERE n.player_id = r.player_id AND n.event_key = r.event_key)",
+    )
+    .bind(GUILD_QUEST_GOAL)
+    .bind(GUILD_QUEST_MIN_MEMBERS)
+    .bind(GUILD_QUEST_MIN_ACTIONS)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// Opens this week's objective and starts the world event of one that reached its target.
 pub async fn global_objective_tick_v1(pool: &PgPool) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar("SELECT graphite_global_objective_tick()")

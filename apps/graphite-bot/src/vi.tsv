@@ -10,6 +10,7 @@
 **<@{}>'s Graphite profile**	**Hồ sơ Graphite của <@{}>**
 **Account level leaderboard of this server**	**Bảng xếp hạng cấp tài khoản của máy chủ này**
 **Account level leaderboard**	**Bảng xếp hạng cấp tài khoản**
+**Achievements**	**Thành tựu**
 **Cheapest listings**	**Tin đăng rẻ nhất**
 **Co-op contracts** (2-4 people, new ones at 00:00 Asia/Bangkok). Numbers are for two people and grow with the party.	**Hợp đồng co-op** (2-4 người, hợp đồng mới lúc 00:00 Asia/Bangkok). Con số tính cho hai người và tăng theo số người trong nhóm.
 **NPC services**	**Dịch vụ của NPC**
@@ -63,12 +64,17 @@
 <@{}>: {} Money{}{}{}	<@{}>: {} Money{}{}{}
 A Totem saved you in the mine ({}) and you left at once: {} Totem(s) used, the trip's loot is lost and your armor has 1 Integrity left. Operating cost {} Money. Next mine in {}s.	Một Totem đã cứu bạn trong hầm mỏ ({}) và bạn rời đi ngay: đã dùng {} Totem, chiến lợi phẩm của chuyến đi đã mất và giáp của bạn còn 1 Integrity. Chi phí vận hành {} Money. Lượt đào tiếp theo sau {}s.
 A repair is finished. Collect it with `/repair`.	Đã sửa xong. Nhận bằng `/repair`.
+A server weekly quest is finished. Claim it there with `g quest server claim`.	Một quest tuần của máy chủ đã hoàn thành. Vào đó nhận thưởng bằng `g quest server claim`.
 A text prefix besides g and graphite, or none	Tiền tố chữ ngoài g và graphite, hoặc none
 Abyss	Vực thẳm
 Account checks are unavailable right now. Try again shortly.	Hiện chưa kiểm tra được tài khoản. Bạn thử lại sau ít phút nhé.
 Account not deleted: {}.	Chưa xóa được tài khoản: {}.
+Achievement earned: {} (+{} Activity EXP).	Đạt thành tựu: {} (+{} Activity EXP).
+Achievements: pick at most 3 different achievements.	Thành tựu: chỉ chọn tối đa 3 thành tựu khác nhau.
+Achievements: you have no title called that.	Danh hiệu: bạn không có danh hiệu nào tên như vậy.
+Achievements: you have not earned an achievement called that.	Thành tựu: bạn chưa đạt thành tựu nào tên như vậy.
 Achievements: {}	Thành tựu: {}
-Active commands: /help, /tos, /register, /profile [user], /stats, /level, /activity, /achievements, /notifications, /balance, /bank, /transactions, /itembag, /catchbag, /aquarium, /pokedex, /locker, /equipment, /equip, /unequip, /item, /unbind, /storage, /discard, /trash, /open, /lottery, /settings, /chatxp, /fish, /bait, /mine [depth], /quest, /leaderboard, /market, /trade, /autominer, /autofisher, /clan, /minigame, /trivia, /wordchain, /wordle, /hangman, /typing, /guessr, /mathrush, /bombparty, /twotruths, /werewolf, /events, /case, /appeal, /config, /forge, /repair, /smelt, /upgrade, /soulbind, /rebirth, /enchant, /combine, /master, /reroll, /slot, /npc, /shop, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, a bot mention, or the one your server chose.	Các lệnh đang dùng được: /help, /tos, /register, /profile [user], /stats, /level, /activity, /achievements, /notifications, /balance, /bank, /transactions, /itembag, /catchbag, /aquarium, /pokedex, /locker, /equipment, /equip, /unequip, /item, /unbind, /storage, /discard, /trash, /open, /lottery, /settings, /chatxp, /fish, /bait, /mine [depth], /quest, /leaderboard, /market, /trade, /autominer, /autofisher, /clan, /minigame, /trivia, /wordchain, /wordle, /hangman, /typing, /guessr, /mathrush, /bombparty, /twotruths, /werewolf, /events, /case, /appeal, /config, /forge, /repair, /smelt, /upgrade, /soulbind, /rebirth, /enchant, /combine, /master, /reroll, /slot, /npc, /shop, /buy, /sell (item hoặc `catch`), /pay. Tiền tố dạng chữ: g, graphite, nhắc tên bot, hoặc tiền tố máy chủ của bạn đã chọn.
+Active commands: /help, /tos, /register, /profile [user], /stats, /level, /activity, /achievements, /title, /notifications, /balance, /bank, /transactions, /itembag, /catchbag, /aquarium, /pokedex, /locker, /equipment, /equip, /unequip, /item, /unbind, /storage, /discard, /trash, /open, /lottery, /settings, /chatxp, /fish, /bait, /mine [depth], /quest, /leaderboard, /market, /trade, /autominer, /autofisher, /clan, /minigame, /trivia, /wordchain, /wordle, /hangman, /typing, /guessr, /mathrush, /bombparty, /twotruths, /werewolf, /events, /case, /appeal, /config, /forge, /repair, /smelt, /upgrade, /soulbind, /rebirth, /enchant, /combine, /master, /reroll, /slot, /npc, /shop, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, a bot mention, or the one your server chose.	Các lệnh đang dùng được: /help, /tos, /register, /profile [user], /stats, /level, /activity, /achievements, /title, /notifications, /balance, /bank, /transactions, /itembag, /catchbag, /aquarium, /pokedex, /locker, /equipment, /equip, /unequip, /item, /unbind, /storage, /discard, /trash, /open, /lottery, /settings, /chatxp, /fish, /bait, /mine [depth], /quest, /leaderboard, /market, /trade, /autominer, /autofisher, /clan, /minigame, /trivia, /wordchain, /wordle, /hangman, /typing, /guessr, /mathrush, /bombparty, /twotruths, /werewolf, /events, /case, /appeal, /config, /forge, /repair, /smelt, /upgrade, /soulbind, /rebirth, /enchant, /combine, /master, /reroll, /slot, /npc, /shop, /buy, /sell (item hoặc `catch`), /pay. Tiền tố dạng chữ: g, graphite, nhắc tên bot, hoặc tiền tố máy chủ của bạn đã chọn.
 Active deposit lots: {}	Số đợt gửi đang hoạt động: {}
 Activity EXP: {} (level {})	Activity EXP: {} (cấp {})
 Activity EXP: {} (level {}). Spend it on repairs, upgrades and enchanting.	Activity EXP: {} (cấp {}). Dùng để sửa đồ, nâng cấp và enchant.
@@ -77,6 +83,7 @@ Allow this channel	Cho phép kênh này
 Ambient Trivia is off in this channel.	Ambient Trivia đang tắt trong kênh này.
 Ambient Trivia is on in this channel. A question can appear while people are talking, at most 10 per hour per server.	Ambient Trivia đang bật trong kênh này. Câu hỏi có thể xuất hiện khi mọi người đang trò chuyện, tối đa 10 câu mỗi giờ cho mỗi máy chủ.
 Ambient Trivia is set up inside a server channel.	Ambient Trivia được thiết lập trong một kênh của máy chủ.
+An event started: {}. See `/events`.	Một sự kiện đã bắt đầu: {}. Xem `/events`.
 Announce level-ups	Thông báo khi lên cấp
 Answer with `g mg answer <text>`.	Trả lời bằng `g mg answer <text>`.
 Appeal #{} case #{} by <@{}>: {}	Kháng nghị #{} hồ sơ #{} của <@{}>: {}
@@ -225,6 +232,7 @@ Enforcement: {}	Biện pháp xử lý: {}
 Equip an item instance from Tool Locker	Trang bị một item cụ thể từ Tool Locker
 Equipped `{}` in {}.{} Operation `{}`.	Đã trang bị `{}` vào {}.{} Mã thao tác `{}`.
 Equipped loadout:	Bộ đồ đang trang bị:
+Equipped: {}. Change it with `g title <name>` or `g title none`.	Đang đeo: {}. Đổi bằng `g title <tên>` hoặc `g title none`.
 Estimated Net Worth: about {} Money	Tài sản ròng ước tính: khoảng {} Money
 Estimated Net Worth: {} Money	Tài sản ròng ước tính: {} Money
 Event #{} **{}** [{}] {} {} +{}%{}{}{}, {} min usable, {} s compensated	Sự kiện #{} **{}** [{}] {} {} +{}%{}{}{}, dùng được {} phút, đã bù {} s
@@ -329,6 +337,7 @@ Level-up messages: {}	Tin nhắn lên cấp: {}
 Level: {}{}	Mức: {}{}
 Levels (0 = all), or Coal count	Số cấp (0 = tất cả), hoặc số Coal
 List	Đăng bán
+List your titles or equip one	Xem danh hiệu hoặc đeo một danh hiệu
 Listed #{}: {} x{} at {} Money each. Listing fee: {} Money.	Đã đăng bán #{}: {} x{}, giá {} Money mỗi cái. Phí đăng: {} Money.
 Listing number (buy/cancel)	Số tin đăng (buy/cancel)
 Load Coal	Nạp Coal
@@ -404,6 +413,7 @@ No open appeals.	Không có kháng nghị nào đang chờ.
 No open events.	Không có sự kiện nào đang mở.
 No open reports.	Không có báo cáo nào đang mở.
 No round is open. The first ticket opens one for 5 minutes.	Chưa có vòng nào đang mở. Vé đầu tiên sẽ mở một vòng kéo dài 5 phút.
+No titles yet. High achievement tiers unlock them.	Chưa có danh hiệu nào. Đạt bậc thành tựu cao để mở khóa.
 Normal minimum withdrawal: {} Money	Mức rút tối thiểu thông thường: {} Money
 Not Favorite	Không yêu thích
 Not Protected	Không bảo vệ
@@ -511,6 +521,8 @@ SMELT service job reservation provenance is internally inconsistent	nguồn gố
 Saved.	Đã lưu.
 Saved. I will answer you in this language.	Đã lưu. Tôi sẽ trả lời bạn bằng ngôn ngữ này.
 Scope: {}	Phạm vi: {}
+Secret achievements: {}/{}	Thành tựu bí mật: {}/{}
+Secrets found: {}	Bí mật đã tìm ra: {}
 Sell Item Bag resources to the NPC	Bán tài nguyên trong Item Bag cho NPC
 Send Money from your Wallet to another registered player	Gửi Money từ Wallet của bạn cho người chơi khác đã đăng ký
 Sent; waiting for the other side.	Đã gửi; đang chờ phía bên kia.
@@ -632,6 +644,7 @@ The owner closed the room.	Chủ phòng đã đóng phòng.
 The owner left; the lobby is cancelled.	Chủ phòng đã rời; phòng chờ bị hủy.
 The recovery failed: the Blank Book is gone.	Thu hồi thất bại: Blank Book đã mất.
 The server leaderboard is shown inside a server.	Bảng xếp hạng máy chủ chỉ hiển thị trong máy chủ.
+The title to equip, or none	Danh hiệu muốn đeo, hoặc none
 This cast was already committed earlier; its details are in your catch history.	Lần quăng câu này đã được ghi nhận trước đó; chi tiết nằm trong lịch sử đánh bắt của bạn.
 This channel	Kênh này
 This channel is used for WordChain, so Ambient Trivia cannot run here.	Kênh này đang dùng cho WordChain, nên không thể chạy Ambient Trivia ở đây.
@@ -647,6 +660,9 @@ Time is up. Score {}/{}. Practice only: no rewards.	Hết giờ. Điểm {}/{}. 
 Time is up. The answer was **{}**.	Hết giờ. Đáp án là **{}**.
 Time is up. {} is {}.	Hết giờ. {} là {}.
 Timezone: {} (it is {} for Day Walker and Night Walker).	Múi giờ: {} (dùng cho Day Walker và Night Walker, hiện là {}).
+Title equipped: {}.	Đã đeo danh hiệu: {}.
+Title removed.	Đã gỡ danh hiệu.
+Title: {}	Danh hiệu: {}
 To go ahead: `/settings delete_account:Delete everything now, permanently` or `g settings delete confirm`.	Để tiếp tục: `/settings delete_account:Delete everything now, permanently` hoặc `g settings delete confirm`.
 Too slow; the run expired.	Chậm quá; lượt chơi đã hết hạn.
 Tool Locker is empty.	Tool Locker đang trống.
@@ -710,6 +726,7 @@ Unknown area. Use one of: starter_pool, river, lake, coast, deep_sea, abyss.	Kh�
 Unknown bait `{}`. Choose from school, quality, rare, treasure, sturdy, or `none`.	Không rõ loại mồi `{}`. Chọn trong school, quality, rare, treasure, sturdy, hoặc `none`.
 Unknown depth. Use one of: surface, shallow, upper_cavern, dripstone_cavern, cavern, lower_cavern, deep_cavern, crystal_depths, diamond_shelf, diamond_depths, obsidian_chasm; in the Nether: nether_fringe, basalt_depths, nether_depths, ancient_depths, abyssal_depths.	Không rõ độ sâu. Hãy dùng một trong: surface, shallow, upper_cavern, dripstone_cavern, cavern, lower_cavern, deep_cavern, crystal_depths, diamond_shelf, diamond_depths, obsidian_chasm; ở Nether: nether_fringe, basalt_depths, nether_depths, ancient_depths, abyssal_depths.
 Unlock	Mở khóa
+Up to 3 names for your profile, separated by commas, or none	Tối đa 3 tên cho hồ sơ, cách nhau bằng dấu phẩy, hoặc none
 Upgrade	Nâng cấp
 Upgrade to +{} {}. The item is now +{}. Spent {} Money.	Nâng lên +{} {}. Item giờ là +{}. Đã tốn {} Money.
 Upgrade track	Nhánh nâng cấp
@@ -734,6 +751,7 @@ Usage: `/settings` with one of `language:<vi|en>`, `timezone:<Area/City>`, `tote
 Usage: `/settings` with one of `timezone:<Area/City>`, `totem:<escape|continue>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` or `delete_account`.	Cách dùng: `/settings` với một trong `timezone:<Area/City>`, `totem:<escape|continue>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` hoặc `delete_account`.
 Usage: `/storage`, then `/storage upgrade:<bag> confirm:<exact price>`.	Cách dùng: `/storage`, rồi `/storage upgrade:<bag> confirm:<exact price>`.
 Usage: `/trash`, or `/trash restore:<number>`.	Cách dùng: `/trash`, hoặc `/trash restore:<number>`.
+Usage: `g ach` or `g ach select <up to 3 names, separated by commas | none>`.	Cách dùng: `g ach` hoặc `g ach select <tối đa 3 tên, cách nhau bằng dấu phẩy | none>`.
 Usage: `g am` / `g af`, `unlock [confirm <price>]`, `up <trait> [levels|all] [confirm <price>]`, `fuel <n>`, `tool <id>`, `start <depth 0-10> [answer]`, `collect`.	Cách dùng: `g am` / `g af`, `unlock [confirm <price>]`, `up <trait> [levels|all] [confirm <price>]`, `fuel <n>`, `tool <id>`, `start <depth 0-10> [answer]`, `collect`.
 Usage: `g appeal <case number> <your statement>` (within 30 days of a guilty verdict).	Cách dùng: `g appeal <case number> <your statement>` (trong vòng 30 ngày kể từ khi bị kết luận vi phạm).
 Usage: `g bind <item id>` for a quote, then `g bind <item id> <money>`.	Cách dùng: `g bind <item id>` để xem giá, rồi `g bind <item id> <money>`.
@@ -857,12 +875,16 @@ Your Wallet holds at most {} Money and has {}. Withdraw less, or raise the limit
 Your Wallet is full; what did not fit went to your Bank.	Wallet của bạn đã đầy; phần không vừa đã được chuyển vào Bank.
 Your account is deleted. You can register again <t:{}:R>.	Tài khoản của bạn đã bị xóa. Bạn có thể đăng ký lại <t:{}:R>.
 Your appeal for case #{} was {}.	Khiếu nại của bạn cho vụ việc #{} đã {}.
+Your co-op contract is complete. Claim it with `g quest coop claim`.	Hợp đồng co-op của bạn đã hoàn thành. Nhận thưởng bằng `g quest coop claim`.
 Your move or option	Nước đi hoặc lựa chọn của bạn
+Your profile now shows: {}.	Hồ sơ của bạn giờ hiện: {}.
 Your profile shows nothing.	Hồ sơ của bạn không hiển thị gì.
+Your profile shows your highest achievements.	Hồ sơ của bạn sẽ hiện các thành tựu cao nhất.
 Your profile shows: {}.	Hồ sơ của bạn hiển thị: {}.
 Your rank: #{}{}	Hạng của bạn: #{}{}
 Your timezone is {}.	Múi giờ của bạn là {}.
 Your timezone, such as Asia/Bangkok	Múi giờ của bạn, ví dụ Asia/Bangkok
+Your titles: {}.	Danh hiệu của bạn: {}.
 Your trash holds {} entries, so the oldest one is gone for good.	Thùng rác của bạn đang chứa {} mục, nên mục cũ nhất đã mất vĩnh viễn.
 Your trash is empty.	Thùng rác của bạn đang trống.
 Your {} sold on the Market for {} Money before fees.	{} của bạn đã bán trên Market với giá {} Money chưa trừ phí.
@@ -1122,6 +1144,7 @@ owning operation targets a different player	thao tác chủ quản thuộc về 
 pack size must be 1..=3	số quái trong bầy phải là 1..=3
 pay cooldown active for another {} ms	lệnh pay còn hồi chiêu {} ms
 pick an unfinished quest from 1 to 5	hãy chọn một quest chưa xong từ 1 đến 5
+pick at most 3 different achievements.	chỉ chọn tối đa 3 thành tựu khác nhau.
 pick contract 1, 2 or 3	chọn hợp đồng 1, 2 hoặc 3
 player does not exist	người chơi không tồn tại
 player not found	không tìm thấy người chơi
@@ -1357,6 +1380,8 @@ you have no fish in your Catch Bag to sell	bạn không có cá nào trong Catch
 you have no fuel of that kind	bạn không có nhiên liệu loại đó
 you have no open trade	bạn không có trade nào đang mở
 you have no pending challenge; start one with `g verify`	bạn không có thử thách nào đang chờ; bắt đầu bằng `g verify`
+you have no title called that.	bạn không có danh hiệu nào tên như vậy.
+you have not earned an achievement called that.	bạn chưa đạt thành tựu nào tên như vậy.
 you hold {} but asked to sell {}	bạn có {} nhưng muốn bán {}
 you left a clan recently; wait before joining or creating another	bạn vừa rời một clan; hãy chờ trước khi tham gia hoặc tạo clan khác
 you need a Blank Enchant Book: {}	bạn cần một Blank Enchant Book: {}
@@ -1404,6 +1429,11 @@ your timezone can change again <t:{}:R>	bạn có thể đổi múi giờ lại 
 {} words per minute; your best is {}.	{} từ mỗi phút; tốt nhất của bạn là {}.
 {} {} Bait ×{}	{} {} Bait ×{}
 {} {}: you got {}.{}	{} {}: bạn nhận được {}.{}
+{} | complete	{} | đã hoàn tất
+{} | complete | world first: an anonymous player	{} | đã hoàn tất | đầu tiên thế giới: một người chơi ẩn danh
+{} | complete | world first: {}	{} | đã hoàn tất | đầu tiên thế giới: {}
+{} | next {}: {}/{}	{} | bậc {} tiếp theo: {}/{}
+{} | next {}: {}/{} | world first: {}	{} | bậc {} tiếp theo: {}/{} | đầu tiên thế giới: {}
 {}**{}** (score {}, {}s left)	{}**{}** (điểm {}, còn {}s)
 {}. <@{}> — {} correct, {} mistakes	{}. <@{}> — {} đúng, {} lỗi
 {}. <@{}> — {} guesses	{}. <@{}> — {} lần đoán

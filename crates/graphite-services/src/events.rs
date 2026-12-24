@@ -365,8 +365,32 @@ pub async fn events_tick_v1(pool: &PgPool) -> Result<EventTick, EventError> {
     )
     .fetch_all(&mut *tx)
     .await?;
+    announce_started(&mut tx).await?;
     tx.commit().await?;
     Ok(tick)
+}
+
+/// Tells players seen in the last 14 days about each event once, when it is ACTIVE.
+async fn announce_started(tx: &mut Transaction<'_, Postgres>) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "WITH due AS (UPDATE events SET announced_at = clock_timestamp() \
+              WHERE state = 'ACTIVE' AND announced_at IS NULL RETURNING id, name, guild_id), \
+         recent AS (SELECT DISTINCT player_id FROM operations \
+              WHERE state = 'COMMITTED' AND committed_at > now() - INTERVAL '14 days' \
+                AND kind NOT IN ('ACHIEVEMENT_REWARD', 'CLAN_WEEKLY_REWARD', 'LOTTERY_PRIZE') \
+                AND EXISTS (SELECT 1 FROM due)) \
+         INSERT INTO notifications (player_id, category, kind, event_key, params) \
+         SELECT p.id, 'EVENT', 'EVENT_STARTED', 'event:' || d.id, jsonb_build_object('name', d.name) \
+           FROM due d CROSS JOIN recent r JOIN players p ON p.id = r.player_id AND p.status = 'ACTIVE' \
+          WHERE (d.guild_id IS NULL OR EXISTS (SELECT 1 FROM guild_players g \
+                    WHERE g.guild_id = d.guild_id AND g.player_id = p.id)) \
+            AND NOT EXISTS (SELECT 1 FROM notification_preferences f \
+                    WHERE f.player_id = p.id AND f.category = 'EVENT' AND f.mode = 'OFF') \
+         ON CONFLICT (player_id, event_key) DO NOTHING",
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// Binds the Partner guild context to the transaction (`graphite.guild_id`).

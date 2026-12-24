@@ -1007,7 +1007,7 @@ impl App {
         }
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile [user], /stats, /level, /activity, /achievements, /notifications, /balance, /bank, /transactions, /itembag, /catchbag, /aquarium, /pokedex, /locker, /equipment, /equip, /unequip, /item, /unbind, /storage, /discard, /trash, /open, /lottery, /settings, /chatxp, /fish, /bait, /mine [depth], /quest, /leaderboard, /market, /trade, /autominer, /autofisher, /clan, /minigame, /trivia, /wordchain, /wordle, /hangman, /typing, /guessr, /mathrush, /bombparty, /twotruths, /werewolf, /events, /case, /appeal, /config, /forge, /repair, /smelt, /upgrade, /soulbind, /rebirth, /enchant, /combine, /master, /reroll, /slot, /npc, /shop, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, a bot mention, or the one your server chose.",
+                "Active commands: /help, /tos, /register, /profile [user], /stats, /level, /activity, /achievements, /title, /notifications, /balance, /bank, /transactions, /itembag, /catchbag, /aquarium, /pokedex, /locker, /equipment, /equip, /unequip, /item, /unbind, /storage, /discard, /trash, /open, /lottery, /settings, /chatxp, /fish, /bait, /mine [depth], /quest, /leaderboard, /market, /trade, /autominer, /autofisher, /clan, /minigame, /trivia, /wordchain, /wordle, /hangman, /typing, /guessr, /mathrush, /bombparty, /twotruths, /werewolf, /events, /case, /appeal, /config, /forge, /repair, /smelt, /upgrade, /soulbind, /rebirth, /enchant, /combine, /master, /reroll, /slot, /npc, /shop, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, a bot mention, or the one your server chose.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -1025,7 +1025,14 @@ impl App {
             CommandId::Stats => self.stats_reply(request.discord_user_id).await,
             CommandId::Activity => self.activity_reply(request.discord_user_id).await,
             CommandId::Level => self.level_reply(request.discord_user_id).await,
-            CommandId::Achievements => self.achievements_reply(request.discord_user_id).await,
+            CommandId::Achievements => {
+                self.achievements_reply(request.discord_user_id, request.payload)
+                    .await
+            }
+            CommandId::Title => {
+                self.title_reply(request.discord_user_id, request.payload)
+                    .await
+            }
             CommandId::Notifications => {
                 self.notifications_reply(
                     request.discord_user_id,
@@ -4221,18 +4228,6 @@ fn parse_leaderboard_request(args: &str) -> Option<LeaderboardRequest> {
         "show" => Some(LeaderboardRequest::Hide(false)),
         _ => None,
     }
-}
-
-fn render_achievements(stats: &graphite_services::PlayerStats) -> String {
-    let earned = stats.achievements();
-    if earned.is_empty() {
-        return String::new();
-    }
-    format!(
-        "
-Achievements: {}",
-        earned.join(", ")
-    )
 }
 
 fn render_stats(stats: &graphite_services::PlayerStats) -> String {
@@ -9360,6 +9355,8 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
         }
         CommandId::Reroll => CommandPayload::Words(option_words(options, &["gear", "money"])),
         CommandId::Profile => CommandPayload::Words(option_words(options, &["user"])),
+        CommandId::Achievements => CommandPayload::Words(named_options(options)),
+        CommandId::Title => CommandPayload::Words(option_words(options, &["name"])),
         CommandId::Notifications => {
             CommandPayload::Words(option_words(options, &["category", "delivery"]))
         }
@@ -9679,6 +9676,8 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
         | CommandId::Master
         | CommandId::Reroll
         | CommandId::Profile
+        | CommandId::Achievements
+        | CommandId::Title
         | CommandId::Notifications
         | CommandId::Appeal
         | CommandId::Settings => CommandPayload::Words(args.to_owned()),
@@ -9832,7 +9831,20 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
         CreateCommand::new("stats").description("Show your statistics"),
         CreateCommand::new("level").description("Show your Account Level and Rebirth"),
         CreateCommand::new("activity").description("Show your Activity EXP"),
-        CreateCommand::new("achievements").description("Show your achievements"),
+        CreateCommand::new("achievements")
+            .description("Show your achievements")
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::String,
+                "select",
+                "Up to 3 names for your profile, separated by commas, or none",
+            )),
+        CreateCommand::new("title")
+            .description("List your titles or equip one")
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::String,
+                "name",
+                "The title to equip, or none",
+            )),
         CreateCommand::new("shop").description("Show what the NPC Shop sells"),
         CreateCommand::new("npc").description("Show every NPC service"),
         CreateCommand::new("events").description("Show the running events"),
@@ -10530,6 +10542,12 @@ fn spawn_bank_interest_worker(bank_interest: BankInterestService, store: PgStore
             }
             if let Err(error) = graphite_services::werewolf_expire_evidence_v1(store.pool()).await {
                 error!(%error, "Werewolf evidence expiry sweep failed");
+            }
+            if let Err(error) = graphite_services::achievement_sweep_v1(store.pool()).await {
+                error!(%error, "achievement sweep failed");
+            }
+            if let Err(error) = graphite_services::quest_ready_sweep_v1(store.pool()).await {
+                error!(%error, "finished-quest sweep failed");
             }
             if let Err(error) = graphite_services::expire_trash_v1(store.pool()).await {
                 error!(%error, "trash expiry sweep failed");
