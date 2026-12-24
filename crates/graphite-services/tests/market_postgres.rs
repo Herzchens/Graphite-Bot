@@ -1,10 +1,13 @@
 use graphite_services::{
     MarketError, UniqueTransferError, browse_market, commit_market_buy_request_v1,
     commit_market_cancel_request_v1, commit_market_list_request_v1, commit_shop_buy_request_v1,
-    return_expired_listings_v1,
+    market_history_v1, return_expired_listings_v1,
 };
 use graphite_store::{PgStore, TosDocument};
 use uuid::Uuid;
+
+/// The sweep returns the expired listings of everybody, so tests that expire one take turns.
+static EXPIRY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[tokio::test]
 async fn listing_partial_fills_pay_the_seller_and_cancel_returns_the_rest_for_a_fee() {
@@ -89,6 +92,17 @@ async fn listing_partial_fills_pay_the_seller_and_cancel_returns_the_rest_for_a_
         bought
     );
     assert_eq!(held(&store, buyer_id, &item).await, 4);
+    // Both sides see the one sale, each from their own end; a replay adds nothing.
+    for (who, bought_it) in [(buyer, true), (seller, false)] {
+        let history = market_history_v1(store.pool(), who).await.unwrap();
+        assert_eq!(history.len(), 1);
+        let deal = &history[0];
+        assert_eq!(
+            (deal.number, deal.quantity, deal.total, deal.bought),
+            (listed.number, 4, bought.total, bought_it)
+        );
+        assert_eq!(deal.content_key, item);
+    }
 
     assert!(matches!(
         commit_market_cancel_request_v1(begin(&store).await, seller, &key(), listed.number).await,
@@ -146,6 +160,7 @@ async fn listing_partial_fills_pay_the_seller_and_cancel_returns_the_rest_for_a_
 
 #[tokio::test]
 async fn expired_listings_cannot_be_bought_and_return_without_a_fee() {
+    let _turn = EXPIRY.lock().await;
     let Some(store) = test_store().await else {
         return;
     };
@@ -430,6 +445,7 @@ async fn equipment_is_sold_whole_with_everything_on_it() {
 
 #[tokio::test]
 async fn cancelled_and_expired_equipment_goes_back_to_the_seller() {
+    let _turn = EXPIRY.lock().await;
     let Some(store) = test_store().await else {
         return;
     };
@@ -540,6 +556,7 @@ async fn waiting(store: &PgStore, item: Uuid) -> i64 {
 
 #[tokio::test]
 async fn an_enchant_book_is_sold_once_and_waits_when_the_bag_is_full() {
+    let _turn = EXPIRY.lock().await;
     let Some(store) = test_store().await else {
         return;
     };

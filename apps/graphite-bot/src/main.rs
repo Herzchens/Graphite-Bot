@@ -211,6 +211,7 @@ enum TradeRequest {
 enum MarketRequest {
     /// `None` shows the caller's own listings.
     Browse(Option<String>),
+    History,
     List {
         item: String,
         quantity: i64,
@@ -4032,6 +4033,11 @@ error!(%error, "verification failed inside");
             )
             .await
             .map(|listings| render_listings(item.as_deref(), &listings)),
+            MarketRequest::History => {
+                graphite_services::market_history_v1(self.store.pool(), discord_user_id)
+                    .await
+                    .map(|deals| render_deals(&deals))
+            }
             MarketRequest::List {
                 item,
                 quantity,
@@ -5184,7 +5190,7 @@ fn render_trade(view: &graphite_services::TradeView) -> String {
     content
 }
 
-const MARKET_USAGE: &str = "Usage: `g market [browse <item>]`, `g market list <item or item number> <quantity> <unit price>`, `g market buy <listing> [quantity]`, `g market cancel <listing>`.";
+const MARKET_USAGE: &str = "Usage: `g market [browse <item>]`, `g market history`, `g market list <item or item number> <quantity> <unit price>`, `g market buy <listing> [quantity]`, `g market cancel <listing>`.";
 
 fn parse_market_request(args: &str) -> Option<MarketRequest> {
     let words: Vec<&str> = args.split_ascii_whitespace().collect();
@@ -5199,6 +5205,7 @@ fn parse_market_request(args: &str) -> Option<MarketRequest> {
     };
     match (action.to_ascii_lowercase().as_str(), rest) {
         ("browse", []) => Some(MarketRequest::Browse(None)),
+        ("history", []) => Some(MarketRequest::History),
         ("browse", item) => Some(MarketRequest::Browse(Some(item.join(" ")))),
         ("list", [item @ .., quantity, price]) if !item.is_empty() => Some(MarketRequest::List {
             item: item.join(" "),
@@ -5216,6 +5223,23 @@ fn parse_market_request(args: &str) -> Option<MarketRequest> {
         ("cancel", [listing]) => Some(MarketRequest::Cancel(number(listing)?)),
         _ => None,
     }
+}
+
+fn render_deals(deals: &[graphite_services::MarketDealView]) -> String {
+    if deals.is_empty() {
+        return "You have not bought or sold anything on the Market yet.".to_owned();
+    }
+    let mut content = "**Your latest Market deals**".to_owned();
+    for deal in deals {
+        let item = deal.label.as_ref().unwrap_or(&deal.content_key);
+        let (at, number, quantity, total) = (deal.at, deal.number, deal.quantity, deal.total);
+        content.push_str(&if deal.bought {
+            format!("\n<t:{at}:R> bought {item} x{quantity} for {total} Money (#{number})")
+        } else {
+            format!("\n<t:{at}:R> sold {item} x{quantity} for {total} Money (#{number})")
+        });
+    }
+    content
 }
 
 fn render_listings(
@@ -10926,7 +10950,8 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                     .add_string_choice("Browse", "browse")
                     .add_string_choice("List", "list")
                     .add_string_choice("Buy", "buy")
-                    .add_string_choice("Cancel", "cancel"),
+                    .add_string_choice("Cancel", "cancel")
+                    .add_string_choice("History", "history"),
             )
             .add_option(CreateCommandOption::new(
                 CommandOptionType::String,
@@ -11374,6 +11399,10 @@ mod fish_tests {
     fn market_arguments_parse_multi_word_items_and_reject_garbage() {
         use super::{MarketRequest, parse_market_request};
         assert_eq!(parse_market_request(""), Some(MarketRequest::Browse(None)));
+        assert_eq!(
+            parse_market_request("history"),
+            Some(MarketRequest::History)
+        );
         assert_eq!(
             parse_market_request("list iron ore 10 50"),
             Some(MarketRequest::List {

@@ -746,9 +746,10 @@ pub use manual_mining_combat::{
 pub use market::{
     MARKET_LISTING_DURATION_HOURS, MARKET_LISTING_FEE_BP, MARKET_MAX_ACTIVE_LISTINGS,
     MARKET_MAX_PRICE_APPRAISAL_MULTIPLE, MARKET_OPERATION_POLICY_VERSION, MarketBuyReceiptV1,
-    MarketCancelReceiptV1, MarketError, MarketListReceiptV1, MarketListingView, browse_market,
-    commit_market_buy_request_v1, commit_market_cancel_request_v1, commit_market_list_request_v1,
-    market_cancel_fee_bp, return_expired_listings_v1,
+    MarketCancelReceiptV1, MarketDealView, MarketError, MarketListReceiptV1, MarketListingView,
+    browse_market, commit_market_buy_request_v1, commit_market_cancel_request_v1,
+    commit_market_list_request_v1, market_cancel_fee_bp, market_history_v1,
+    return_expired_listings_v1,
 };
 pub use master_enchant::{
     MASTER_I_PURCHASE_AEXP, MASTER_II_UPGRADE_AEXP, MasterAcquisitionSource,
