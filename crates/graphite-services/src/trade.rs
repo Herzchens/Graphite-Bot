@@ -1,4 +1,4 @@
-//! Direct Trade sessions for Money and stackable registry resources (Spec §57, Appendix A).
+//! Direct Trade sessions for Money, stackable registry resources and equipment (Spec §57, Appendix A).
 //!
 //! Each player has at most one open session. Offers are intentions until a side locks, which moves
 //! its Money into ledger ESCROW and its items into the session. Any edit releases every lock and
@@ -22,6 +22,10 @@ use uuid::Uuid;
 use crate::request_operation::{
     RequestOperationError, RequestResolution, child_operation, close_child_operation,
     finalize_request_operation, lock_request_operation,
+};
+use crate::unique_transfer::{
+    Escrow, UniqueTransferError, deliver_from_escrow, lock_transferable, move_to_escrow,
+    parse_item_id, return_from_escrow,
 };
 use crate::{PAY_MIN_ACCOUNT_AGE_SECONDS, PAY_MIN_ACCOUNT_LEVEL};
 
@@ -69,8 +73,14 @@ pub enum TradeError {
     Operation(#[from] RequestOperationError),
     #[error(transparent)]
     Consumption(#[from] StackConsumptionMutationError),
+    #[error("equipment is offered one at a time")]
+    OneAtATime,
+    #[error("{0} changed since you offered it; offer it again so your partner sees it")]
+    OfferedItemChanged(String),
     #[error(transparent)]
     Delivery(#[from] StackDeliveryMutationError),
+    #[error(transparent)]
+    Unique(#[from] UniqueTransferError),
     #[error("serialization failed: {0}")]
     Serde(#[from] serde_json::Error),
     #[error("database error: {0}")]
@@ -90,7 +100,7 @@ pub enum TradeAction {
     },
     /// Sets (not adds) the offered Money.
     Money(i64),
-    /// Sets the offered quantity of one item; zero removes it.
+    /// Sets the offered quantity of one item; zero removes it. Equipment is named by its number.
     Item {
         item: String,
         quantity: i64,
@@ -252,6 +262,35 @@ async fn items(
     .await?)
 }
 
+struct OfferedUnique {
+    item_id: Uuid,
+    label: String,
+    appraisal: i64,
+}
+
+async fn uniques(
+    tx: &mut Transaction<'_, Postgres>,
+    session_id: Uuid,
+    player_id: Uuid,
+) -> Result<Vec<OfferedUnique>, TradeError> {
+    let rows: Vec<(Uuid, String, i64)> = sqlx::query_as(
+        "SELECT item_instance_id, label, appraisal FROM trade_offer_uniques \
+          WHERE session_id = $1 AND player_id = $2 ORDER BY item_instance_id",
+    )
+    .bind(session_id)
+    .bind(player_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(item_id, label, appraisal)| OfferedUnique {
+            item_id,
+            label,
+            appraisal,
+        })
+        .collect())
+}
+
 async fn deliver(
     tx: &mut Transaction<'_, Postgres>,
     player_id: Uuid,
@@ -365,6 +404,9 @@ async fn release(tx: &mut Transaction<'_, Postgres>, session: &Session) -> Resul
                 quantity,
             )
             .await?;
+        }
+        for unique in uniques(tx, session.id, offer.player_id).await? {
+            return_from_escrow(tx, unique.item_id, Escrow::Trade, offer.player_id).await?;
         }
     }
     sqlx::query("UPDATE trade_offers SET locked = false, confirmed = false WHERE session_id = $1")
@@ -483,6 +525,14 @@ async fn lock_side(
         )
         .await?;
     }
+    for offered in uniques(tx, session.id, player_id).await? {
+        // The partner confirms the description, so it must still be true once the item is locked.
+        let item = lock_transferable(tx, player_id, offered.item_id).await?;
+        if item.label != offered.label || item.appraisal != offered.appraisal {
+            return Err(TradeError::OfferedItemChanged(offered.label));
+        }
+        move_to_escrow(tx, player_id, offered.item_id, Escrow::Trade).await?;
+    }
     sqlx::query("UPDATE trade_offers SET locked = true WHERE session_id = $1 AND player_id = $2")
         .bind(session.id)
         .bind(player_id)
@@ -527,8 +577,14 @@ async fn confirm(
                 .and_then(|worth| value.checked_add(worth))
                 .ok_or(TradeError::Overflow)?;
         }
+        let gear = uniques(tx, session.id, side.player_id).await?;
+        for unique in &gear {
+            value = value
+                .checked_add(unique.appraisal)
+                .ok_or(TradeError::Overflow)?;
+        }
         values.push(value);
-        goods.push(offered);
+        goods.push((offered, gear));
     }
     if values.iter().all(|value| *value == 0) {
         return Err(TradeError::EmptyTrade);
@@ -559,8 +615,19 @@ async fn confirm(
     }
     postings.push((None, "SYSTEM", total_fee));
     post_ledger(tx, operation_id, "TRADE_SETTLEMENT", &postings).await?;
-    for (index, offered) in goods.into_iter().enumerate() {
+    for (index, (offered, gear)) in goods.into_iter().enumerate() {
         let recipient = sides[1 - index].player_id;
+        for unique in gear {
+            deliver_from_escrow(
+                tx,
+                operation_id,
+                unique.item_id,
+                Escrow::Trade,
+                sides[index].player_id,
+                recipient,
+            )
+            .await?;
+        }
         for (definition_key, version, quantity, _) in offered {
             let key = format!("trade:{}:commit:{recipient}:{definition_key}", session.id);
             deliver(tx, recipient, key, definition_key, version, quantity).await?;
@@ -582,6 +649,10 @@ async fn set_item(
     item: &str,
     quantity: i64,
 ) -> Result<(), TradeError> {
+    if let Some(item_id) = parse_item_id(item) {
+        set_unique(tx, session_id, player_id, item_id, quantity).await?;
+        return require_few_kinds(tx, session_id, player_id).await;
+    }
     let (content_key, appraisal): (String, i64) = sqlx::query_as(
         "SELECT c.content_key, p.canonical_appraisal FROM active_content_registry a \
            JOIN content_catalog_entries c ON c.policy_version = a.version \
@@ -620,8 +691,54 @@ async fn set_item(
     .bind(appraisal)
     .execute(&mut **tx)
     .await?;
+    require_few_kinds(tx, session_id, player_id).await
+}
+
+async fn set_unique(
+    tx: &mut Transaction<'_, Postgres>,
+    session_id: Uuid,
+    player_id: Uuid,
+    item_id: Uuid,
+    quantity: i64,
+) -> Result<(), TradeError> {
+    if quantity > 1 {
+        return Err(TradeError::OneAtATime);
+    }
+    sqlx::query(
+        "DELETE FROM trade_offer_uniques \
+          WHERE session_id = $1 AND player_id = $2 AND item_instance_id = $3",
+    )
+    .bind(session_id)
+    .bind(player_id)
+    .bind(item_id)
+    .execute(&mut **tx)
+    .await?;
+    if quantity == 0 {
+        return Ok(());
+    }
+    let item = lock_transferable(tx, player_id, item_id).await?;
+    sqlx::query(
+        "INSERT INTO trade_offer_uniques (session_id, player_id, item_instance_id, label, appraisal) \
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(session_id)
+    .bind(player_id)
+    .bind(item_id)
+    .bind(item.label)
+    .bind(item.appraisal)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn require_few_kinds(
+    tx: &mut Transaction<'_, Postgres>,
+    session_id: Uuid,
+    player_id: Uuid,
+) -> Result<(), TradeError> {
     let kinds: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM trade_offer_items WHERE session_id = $1 AND player_id = $2",
+        "SELECT (SELECT COUNT(*) FROM trade_offer_items WHERE session_id = $1 AND player_id = $2) \
+              + (SELECT COUNT(*) FROM trade_offer_uniques WHERE session_id = $1 AND player_id = $2)",
     )
     .bind(session_id)
     .bind(player_id)
@@ -827,7 +944,9 @@ pub async fn load_trade(
                 ARRAY(SELECT definition_key FROM trade_offer_items i WHERE i.session_id = s.id \
                        AND i.player_id = o.player_id ORDER BY definition_key) AS keys, \
                 ARRAY(SELECT quantity FROM trade_offer_items i WHERE i.session_id = s.id \
-                       AND i.player_id = o.player_id ORDER BY definition_key) AS quantities \
+                       AND i.player_id = o.player_id ORDER BY definition_key) AS quantities, \
+                ARRAY(SELECT label FROM trade_offer_uniques u WHERE u.session_id = s.id \
+                       AND u.player_id = o.player_id ORDER BY u.item_instance_id) AS labels \
            FROM players me \
            JOIN trade_sessions s ON s.state = 'OPEN' AND me.id IN (s.initiator_id, s.partner_id) \
            JOIN trade_offers o ON o.session_id = s.id \
@@ -846,11 +965,16 @@ pub async fn load_trade(
         .map(|row| {
             let keys: Vec<String> = row.try_get("keys")?;
             let quantities: Vec<i64> = row.try_get("quantities")?;
+            let labels: Vec<String> = row.try_get("labels")?;
             Ok(TradeSideView {
                 discord_user_id: u64::try_from(row.try_get::<i64, _>("discord_user_id")?)
                     .map_err(|_| TradeError::SnowflakeOutOfRange)?,
                 money: row.try_get("money")?,
-                items: keys.into_iter().zip(quantities).collect(),
+                items: keys
+                    .into_iter()
+                    .zip(quantities)
+                    .chain(labels.into_iter().map(|label| (label, 1)))
+                    .collect(),
                 locked: row.try_get("locked")?,
                 confirmed: row.try_get("confirmed")?,
             })

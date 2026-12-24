@@ -4725,7 +4725,7 @@ fn render_clan(view: &graphite_services::ClanView) -> String {
     content
 }
 
-const TRADE_USAGE: &str = "Usage: `g trade open @user`, `money <amount>`, `item <name> <quantity>`, `lock`, `confirm <revision>`, `cancel`.";
+const TRADE_USAGE: &str = "Usage: `g trade open @user`, `money <amount>`, `item <name or item number> <quantity>`, `lock`, `confirm <revision>`, `cancel`.";
 
 fn parse_trade_request(args: &str) -> Option<TradeRequest> {
     let words: Vec<&str> = args.split_ascii_whitespace().collect();
@@ -4789,7 +4789,7 @@ fn render_trade(view: &graphite_services::TradeView) -> String {
     content
 }
 
-const MARKET_USAGE: &str = "Usage: `g market [browse <item>]`, `g market list <item> <quantity> <unit price>`, `g market buy <listing> [quantity]`, `g market cancel <listing>`.";
+const MARKET_USAGE: &str = "Usage: `g market [browse <item>]`, `g market list <item or item number> <quantity> <unit price>`, `g market buy <listing> [quantity]`, `g market cancel <listing>`.";
 
 fn parse_market_request(args: &str) -> Option<MarketRequest> {
     let words: Vec<&str> = args.split_ascii_whitespace().collect();
@@ -4842,7 +4842,7 @@ fn render_listings(
         content.push_str(&format!(
             "\n#{} {} x{} @ {} Money{}",
             listing.number,
-            listing.content_key,
+            listing.label.as_ref().unwrap_or(&listing.content_key),
             listing.quantity_remaining,
             listing.unit_price,
             if listing.expired {
@@ -9518,6 +9518,7 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
             let args = match action.as_str() {
                 "open" => format!("open {}", user.map(|v| v.to_string()).unwrap_or_default()),
                 "money" => format!("money {number}"),
+                "item" if number.is_empty() => format!("item {item} 1"),
                 "item" => format!("item {item} {number}"),
                 "confirm" => format!("confirm {number}"),
                 other => other.to_owned(),
@@ -9540,7 +9541,7 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
             }
             let text = |value: Option<i64>| value.map(|v| v.to_string()).unwrap_or_default();
             let args = match action.as_str() {
-                "list" => format!("list {item} {} {}", text(quantity), text(price)),
+                "list" => format!("list {item} {} {}", text(quantity.or(Some(1))), text(price)),
                 "buy" => format!("buy {} {}", text(listing), text(quantity.or(Some(1)))),
                 "cancel" => format!("cancel {}", text(listing)),
                 _ => format!("browse {item}"),
@@ -10261,7 +10262,7 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                 "Tag and name, mode, `confirm`; rename: `TAG Name confirm` (100,000 Money)",
             )),
         CreateCommand::new("trade")
-            .description("Trade Money and resources directly with another player")
+            .description("Trade Money, resources and equipment directly with another player")
             .add_option(
                 CreateCommandOption::new(CommandOptionType::String, "action", "Default: status")
                     .add_string_choice("Status", "status")
@@ -10280,7 +10281,7 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
             .add_option(CreateCommandOption::new(
                 CommandOptionType::String,
                 "item",
-                "Item name or key",
+                "Item name, or the item number of equipment from /locker",
             ))
             .add_option(
                 CreateCommandOption::new(
@@ -10302,7 +10303,7 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
             .add_option(CreateCommandOption::new(
                 CommandOptionType::String,
                 "item",
-                "Item name or key (browse/list)",
+                "Item name, or the item number of equipment from /locker (list)",
             ))
             .add_option(
                 CreateCommandOption::new(CommandOptionType::Integer, "quantity", "Units")

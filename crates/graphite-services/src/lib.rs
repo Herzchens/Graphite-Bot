@@ -17,6 +17,7 @@ mod trash;
 mod trivia_ambient;
 mod trivia_room;
 mod trivia_solo;
+mod unique_transfer;
 pub mod werewolf;
 pub mod werewolf_narration;
 mod werewolf_room;
@@ -988,6 +989,7 @@ pub use typing_relay::{
     RelayEvent, relay_channel_active, relay_create_v1, relay_join_v1, relay_leave_v1,
     relay_load_active_v1, relay_start_v1, relay_submit_v1, relay_sweep_v1,
 };
+pub use unique_transfer::UniqueTransferError;
 pub use upgrade_aexp::{
     UPGRADE_AEXP_ALGORITHM_VERSION, UpgradeAexp, UpgradeAexpError, upgrade_aexp,
 };

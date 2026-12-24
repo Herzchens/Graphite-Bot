@@ -305,7 +305,8 @@ Item `{}`	Item `{}`
 Item `{}` {}.	Item `{}` {}.
 Item instance UUID	UUID của item cụ thể
 Item name or key	Tên hoặc key của item
-Item name or key (browse/list)	Tên hoặc key của item (browse/list)
+Item name, or the item number of equipment from /locker	Tên item, hoặc mã item của trang bị trong /locker
+Item name, or the item number of equipment from /locker (list)	Tên item, hoặc mã item của trang bị trong /locker (list)
 Item name; empty lists the Shop	Tên item; để trống để xem danh sách Shop
 Item/storage request rejected: {}	Yêu cầu item/kho chứa bị từ chối: {}
 Join	Vào phòng
@@ -573,6 +574,7 @@ SoulBind removal requires {} Money in Wallet; only {} is available. Bank is not 
 SoulBind removed from `{}`. Fee: {} Money. Wallet: {}. Rebind available at {}. Operation `{}`.	Đã gỡ SoulBind khỏi `{}`. Phí: {} Money. Wallet: {}. Có thể gắn lại từ {}. Mã thao tác `{}`.
 SoulBind requires account Rebirth {} or higher; current Rebirth is {}	SoulBind cần tài khoản Rebirth {} trở lên; Rebirth hiện tại là {}
 SoulBind: {}	SoulBind: {}
+SoulBound equipment cannot change hands; unbind it first	trang bị SoulBound không thể chuyển cho người khác; hãy unbind trước
 Spend one full repair	Dùng một lượt sửa đầy
 Start	Bắt đầu
 Start trip	Bắt đầu chuyến đi
@@ -649,7 +651,7 @@ Tool change failed: {}	Đổi công cụ thất bại: {}
 Tool id to install; empty removes	ID công cụ cần lắp; để trống để gỡ
 Tool returned to the Tool Locker.	Công cụ đã trở về Tool Locker.
 Tool: `{}`	Công cụ: `{}`
-Trade Money and resources directly with another player	Trade Money và tài nguyên trực tiếp với người chơi khác
+Trade Money, resources and equipment directly with another player	Trade Money, tài nguyên và trang bị trực tiếp với người chơi khác
 Trade cancelled; escrow returned.	Đã hủy Trade; đồ ký gửi đã được trả lại.
 Trade completed. Your fee: {} Money.	Đã hoàn tất Trade. Phí của bạn: {} Money.
 Trade request failed: {}	Yêu cầu Trade thất bại: {}
@@ -738,7 +740,7 @@ Usage: `g enchant <book id> <gear id> [top-up]` or `g enchant remove <gear id> <
 Usage: `g forge <wood|stone|copper|gold|iron|diamond|obsidian> <pickaxe|sword|rod|helmet|chest|legs|boots> [confirm <cost>]` or `g forge claim`. Alloys: `g forge alloy <bronze|brass|invar|electrum> [batches]`. Orbs from fishing fragments: `g forge orb <catalyst|normal|special> [count]`. Nether: `g forge portal [confirm]`. Advanced: `g forge <netherite-billet|graphite-precursor|graphite-layer|graphite-billet> [confirm]`, `g forge promote <item id> [confirm]`, `g forge collect`.	Cách dùng: `g forge <wood|stone|copper|gold|iron|diamond|obsidian> <pickaxe|sword|rod|helmet|chest|legs|boots> [confirm <cost>]` hoặc `g forge claim`. Hợp kim: `g forge alloy <bronze|brass|invar|electrum> [batches]`. Orb từ mảnh câu được: `g forge orb <catalyst|normal|special> [count]`. Nether: `g forge portal [confirm]`. Nâng cao: `g forge <netherite-billet|graphite-precursor|graphite-layer|graphite-billet> [confirm]`, `g forge promote <item id> [confirm]`, `g forge collect`.
 Usage: `g item <uuid>`, optionally followed by `favorite`, `unfavorite`, `protect` or `unprotect`.	Cách dùng: `g item <uuid>`, có thể thêm `favorite`, `unfavorite`, `protect` hoặc `unprotect` phía sau.
 Usage: `g leaderboard [global|server|hide|show]`.	Cách dùng: `g leaderboard [global|server|hide|show]`.
-Usage: `g market [browse <item>]`, `g market list <item> <quantity> <unit price>`, `g market buy <listing> [quantity]`, `g market cancel <listing>`.	Cách dùng: `g market [browse <item>]`, `g market list <item> <quantity> <unit price>`, `g market buy <listing> [quantity]`, `g market cancel <listing>`.
+Usage: `g market [browse <item>]`, `g market list <item or item number> <quantity> <unit price>`, `g market buy <listing> [quantity]`, `g market cancel <listing>`.	Cách dùng: `g market [browse <item>]`, `g market list <item hoặc mã item> <quantity> <unit price>`, `g market buy <listing> [quantity]`, `g market cancel <listing>`.
 Usage: `g master buy` (a Master I book, 250,000 Activity EXP), `g master upgrade <gear id> [top-up]` (to Master II, 500,000 Activity EXP) or `g master repair <gear id>` (spends one full repair).	Cách dùng: `g master buy` (một cuốn sách Master I, 250,000 Activity EXP), `g master upgrade <gear id> [top-up]` (lên Master II, 500,000 Activity EXP) hoặc `g master repair <gear id>` (dùng một lần sửa đầy).
 Usage: `g mg bomb create [en|vi]`.	Cách dùng: `g mg bomb create [en|vi]`.
 Usage: `g mg groom create [coop|room] [en|vi] [easy|normal|hard|expert]`.	Cách dùng: `g mg groom create [coop|room] [en|vi] [easy|normal|hard|expert]`.
@@ -756,7 +758,7 @@ Usage: `g repair <item id> [confirm <cost>]`, `g repair claim` or `g repair canc
 Usage: `g reroll <gear id>` for a quote, then `g reroll <gear id> <money>`. The gear needs the Carving enchant.	Cách dùng: `g reroll <gear id>` để xem giá, rồi `g reroll <gear id> <money>`. Trang bị cần có enchant Carving.
 Usage: `g slot <gear id> <normal|special> [money]`.	Cách dùng: `g slot <gear id> <normal|special> [money]`.
 Usage: `g smelt <ore item key> <quantity> <coal|wood>`, `g smelt claim` or `g smelt stop`.	Cách dùng: `g smelt <ore item key> <quantity> <coal|wood>`, `g smelt claim` hoặc `g smelt stop`.
-Usage: `g trade open @user`, `money <amount>`, `item <name> <quantity>`, `lock`, `confirm <revision>`, `cancel`.	Cách dùng: `g trade open @user`, `money <amount>`, `item <name> <quantity>`, `lock`, `confirm <revision>`, `cancel`.
+Usage: `g trade open @user`, `money <amount>`, `item <name or item number> <quantity>`, `lock`, `confirm <revision>`, `cancel`.	Cách dùng: `g trade open @user`, `money <amount>`, `item <tên hoặc mã item> <quantity>`, `lock`, `confirm <revision>`, `cancel`.
 Usage: `g upgrade <item id> [low|medium|high]` for a quote, then `g upgrade <item id> <target> <money> [low|medium|high]`. The last word spends that Protection Orb.	Cách dùng: `g upgrade <item id> [low|medium|high]` để xem giá, rồi `g upgrade <item id> <target> <money> [low|medium|high]`. Từ cuối cùng sẽ tiêu Protection Orb đó.
 Usage: `mrush answer <number>`.	Cách dùng: `mrush answer <number>`.
 Usage: `report <harassment|offensive|privacy|spam|other> [note]`.	Cách dùng: `report <harassment|offensive|privacy|spam|other> [note]`.
@@ -974,6 +976,8 @@ encounter is not in a lethal state	cuộc chạm trán không ở trạng thái 
 enforcement is unavailable right now	hiện chưa thể thực thi xử phạt
 enhanced canonical appraisal cannot be negative	định giá chuẩn sau nâng cấp không được âm
 equipment has no missing durability	trang bị không bị mất độ bền
+equipment is listed one at a time	trang bị chỉ đăng bán được từng món một
+equipment is offered one at a time	trang bị chỉ đưa vào trade được từng món một
 equipment state is internally inconsistent	trạng thái trang bị không nhất quán nội bộ
 equipment structural state was not found for this item instance	không tìm thấy trạng thái cấu trúc trang bị của item này
 equipment tier {} is not a valid Mining Pickaxe tier	bậc trang bị {} không phải bậc Pickaxe hợp lệ để đào mỏ
@@ -982,6 +986,7 @@ equipped armor enchant snapshot exceeded the bounded canonical row domain	ảnh 
 equipped item state is inconsistent with its definition	trạng thái item đang trang bị không khớp với định nghĩa của nó
 equipped {} is broken and cannot start a manual expedition	{} đang trang bị đã hỏng nên không thể bắt đầu thám hiểm thủ công
 equipping armor would create conflicting loadout enchants {} on {} and {} on {}	mặc giáp này sẽ gây xung đột enchant trong loadout: {} trên {} và {} trên {}
+escrow no longer holds that item	escrow không còn giữ item đó
 every channel	mọi kênh
 existing enchant state contains duplicate identity {}	trạng thái enchant hiện có chứa định danh trùng lặp {}
 existing enchant {} cannot be placed on equipment slot {}	enchant hiện có {} không thể đặt vào ô trang bị {}
@@ -1185,6 +1190,7 @@ that clan is full	clan đó đã đầy
 that clan is invite-only and you have no invitation	clan đó chỉ vào theo lời mời và bạn chưa được mời
 that clan name or tag is taken	tên hoặc tag clan đó đã có người dùng
 that duration is not allowed at the case's current level and verdict	thời hạn đó không được phép với cấp và phán quyết hiện tại của vụ việc
+that equipment is not in your Tool Locker	trang bị đó không có trong Tool Locker của bạn
 that fish is not there; use the ID shown by /catchbag or /aquarium	cá đó không ở đây; hãy dùng ID hiển thị ở /catchbag hoặc /aquarium
 that gear is not in your Tool Locker or equipped, or it has no Carving enchant	trang bị đó không ở Tool Locker hay đang mặc, hoặc không có enchant Carving
 that gear is not in your Tool Locker or equipped, or it has no Master enchant	trang bị đó không ở Tool Locker hay đang mặc, hoặc không có enchant Master
@@ -1195,6 +1201,7 @@ that is not a sealed bundle, crate, chest or cache	đó không phải túi, thù
 that item already has Master II	item đó đã có Master II
 that item cannot be listed on the Market	item đó không đăng bán trên Market được
 that item cannot be traded	item đó không trade được
+that item cannot change hands	item đó không thể chuyển cho người khác
 that item has no running repair	item đó không có việc sửa nào đang chạy
 that item has no smelting recipe	item đó không có công thức nung
 that item is not damaged	item đó không bị hư
@@ -1370,6 +1377,7 @@ your timezone can change again <t:{}:R>	bạn có thể đổi múi giờ lại 
 {} [{}] — {} caught, best {} kg	{} [{}] — đã bắt {}, lớn nhất {} kg
 {} [{}] — {} kg — `{}`	{} [{}] — {} kg — `{}`
 {} `{}` by <@{}> ({}/6)	{} `{}` của <@{}> ({}/6)
+{} changed since you offered it; offer it again so your partner sees it	{} đã thay đổi từ lúc bạn đưa vào trade; hãy đưa vào lại để đối phương thấy
 {} claimed: {} Money, {} Activity EXP, {} Account XP.	Đã nhận {}: {} Money, {} Activity EXP, {} Account XP.
 {} finished contract(s) to claim ({}/2 claimed today).	Có {} hợp đồng đã xong chờ nhận thưởng (hôm nay đã nhận {}/2).
 {} fish	{} con cá
