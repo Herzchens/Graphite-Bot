@@ -49,6 +49,25 @@ pub struct Post {
     pub interaction: Option<u64>,
     pub ephemeral: bool,
     pub components: Value,
+    pub allowed_mentions: Value,
+}
+
+/// Everything a person reads: the text, then each embed. Refuses what Discord refuses.
+fn visible(data: &Value) -> Option<String> {
+    let mut parts = Vec::new();
+    let mut part = |value: &Value, limit: usize| {
+        let text = value.as_str().unwrap_or("");
+        if !text.is_empty() {
+            parts.push(text.to_owned());
+        }
+        text.chars().count() <= limit
+    };
+    let mut fits = part(&data["content"], 2_000);
+    for embed in data["embeds"].as_array().into_iter().flatten() {
+        fits &= part(&embed["title"], 256);
+        fits &= part(&embed["description"], 4_096);
+    }
+    (fits && !parts.is_empty()).then(|| parts.join("\n"))
 }
 
 /// A REST call the bot made.
@@ -283,7 +302,8 @@ fn route(shared: &Shared, method: &str, target: &str, body: &Value) -> (u16, Val
         | ("POST", ["channels", _, "messages", "bulk-delete"]) => (204, Value::Null),
         // The answer to a deferred interaction; its token names the interaction.
         ("PATCH", ["webhooks", _, token, "messages", "@original"]) => {
-            let content = body["content"].as_str().unwrap_or("");
+            let content = visible(body).unwrap_or_default();
+            let content = content.as_str();
             shared.record(Post {
                 channel: CHANNEL,
                 content: content.to_owned(),
@@ -292,6 +312,7 @@ fn route(shared: &Shared, method: &str, target: &str, body: &Value) -> (u16, Val
                 interaction: token.strip_prefix("token").and_then(|id| id.parse().ok()),
                 ephemeral: true,
                 components: body["components"].clone(),
+                allowed_mentions: body["allowed_mentions"].clone(),
             });
             (200, message(shared.snowflake(), CHANNEL, BOT, content))
         }
@@ -334,28 +355,33 @@ fn route(shared: &Shared, method: &str, target: &str, body: &Value) -> (u16, Val
         }
         ("POST", ["interactions", _, _, "callback"]) => {
             let data = &body["data"];
+            let Some(content) = visible(data) else {
+                return (
+                    400,
+                    json!({"code": 50035, "message": "Invalid Form Body", "errors": {}}),
+                );
+            };
             shared.record(Post {
                 channel: CHANNEL,
-                content: data["content"].as_str().unwrap_or("").to_owned(),
+                content,
                 embeds: data["embeds"].clone(),
                 reply_to: None,
                 interaction: Some(number(1)),
                 ephemeral: data["flags"].as_u64().unwrap_or(0) & 64 != 0,
                 components: data["components"].clone(),
+                allowed_mentions: data["allowed_mentions"].clone(),
             });
             (204, Value::Null)
         }
         ("POST", ["channels", _, "messages"]) => {
-            let content = body["content"].as_str().unwrap_or("");
             // Discord refuses these, and a bot that ignores the error would look silent.
-            if content.chars().count() > 2000
-                || (content.is_empty() && body["embeds"].as_array().is_none_or(Vec::is_empty))
-            {
+            let Some(content) = visible(body) else {
                 return (
                     400,
                     json!({"code": 50035, "message": "Invalid Form Body", "errors": {}}),
                 );
-            }
+            };
+            let content = content.as_str();
             shared.record(Post {
                 channel: number(1),
                 content: content.to_owned(),
@@ -364,6 +390,7 @@ fn route(shared: &Shared, method: &str, target: &str, body: &Value) -> (u16, Val
                 interaction: None,
                 ephemeral: false,
                 components: body["components"].clone(),
+                allowed_mentions: body["allowed_mentions"].clone(),
             });
             (200, message(shared.snowflake(), number(1), BOT, content))
         }
@@ -671,7 +698,7 @@ impl World {
                 "guild_id": GUILD.to_string(), "channel_id": channel.to_string(),
                 "channel": text_channel(channel), "member": who, "token": format!("token{id}"),
                 "message": message(self.shared.snowflake(), channel, BOT, "board"),
-                "version": 1, "app_permissions": EVERYTHING, "locale": "vi",
+                "version": 1, "app_permissions": EVERYTHING, "locale": "en-US",
                 "guild_locale": "en-US", "entitlements": [],
                 "authorizing_integration_owners": {"0": GUILD.to_string()}, "context": 0,
                 "attachment_size_limit": 26_214_400,
@@ -679,6 +706,16 @@ impl World {
         );
         self.wait_for(mark, custom_id, |post| post.interaction == Some(id))
             .await
+    }
+
+    /// Uses the button with this label under an answer.
+    pub async fn press(&self, from: u64, post: &Post, label: &str) -> Post {
+        let id = post.components[0]["components"]
+            .as_array()
+            .and_then(|buttons| buttons.iter().find(|button| button["label"] == label))
+            .and_then(|button| button["custom_id"].as_str())
+            .unwrap_or_else(|| panic!("no button {label} under {post:#?}"));
+        self.click(from, CHANNEL, id, &[]).await
     }
 
     /// Everything posted after the first `mark` posts.
