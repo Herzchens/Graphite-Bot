@@ -9,6 +9,7 @@ use std::{
 
 mod account_commands;
 mod i18n;
+mod surface;
 mod voice;
 mod werewolf_host;
 
@@ -47,6 +48,7 @@ use serenity::{
     },
     client::ClientBuilder,
 };
+use surface::{Choice, Offers, Taken};
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
@@ -66,6 +68,7 @@ struct App {
     soulbind_unbind: SoulBindUnbindService,
     identity_hmac_key: Arc<Vec<u8>>,
     langs: Arc<LangCache>,
+    offers: Arc<Offers>,
 }
 
 #[derive(Clone, Debug)]
@@ -244,6 +247,8 @@ struct CommandRequest {
 struct Reply {
     content: String,
     ephemeral: bool,
+    /// Buttons for the next step, at most five.
+    choices: Vec<Choice>,
 }
 
 impl Reply {
@@ -251,6 +256,7 @@ impl Reply {
         Self {
             content: content.into(),
             ephemeral: true,
+            choices: Vec::new(),
         }
     }
 
@@ -258,7 +264,32 @@ impl Reply {
         Self {
             content: content.into(),
             ephemeral: false,
+            choices: Vec::new(),
         }
+    }
+
+    fn choice(
+        mut self,
+        label: &'static str,
+        style: serenity::all::ButtonStyle,
+        payload: CommandPayload,
+    ) -> Self {
+        self.choices.push(Choice {
+            label,
+            style,
+            payload,
+        });
+        self
+    }
+
+    /// A button that runs the previewed command for real.
+    fn confirm(self, payload: CommandPayload) -> Self {
+        self.choice("Confirm", serenity::all::ButtonStyle::Success, payload)
+    }
+
+    /// The same for something that cannot be undone.
+    fn confirm_loss(self, payload: CommandPayload) -> Self {
+        self.choice("Confirm", serenity::all::ButtonStyle::Danger, payload)
     }
 }
 
@@ -1902,10 +1933,24 @@ impl App {
                     .filter(|quote| track.is_none_or(|track| track == quote.track))
                     .map(describe)
                     .collect();
-                Reply::private(format!(
+                let mut reply = Reply::private(format!(
                     "{}\nBuy one level with `/storage upgrade:<bag> confirm:<exact price>`.",
                     lines.join("\n")
-                ))
+                ));
+                for quote in &quotes {
+                    if track.is_some_and(|track| track != quote.track) {
+                        continue;
+                    }
+                    let (label, word) = match quote.track {
+                        StorageTrack::ItemBag => ("Item Bag", "itembag"),
+                        StorageTrack::CatchBag => ("Catch Bag", "catchbag"),
+                        StorageTrack::Wallet => ("Wallet", "wallet"),
+                        StorageTrack::Aquarium => ("Aquarium", "aquarium"),
+                    };
+                    let payload = CommandPayload::Words(format!("{word} {}", quote.money_cost));
+                    reply = reply.choice(label, serenity::all::ButtonStyle::Primary, payload);
+                }
+                reply
             }
             Err(error) => internal_error("read your storage", error),
         }
@@ -2231,9 +2276,24 @@ impl App {
                 ))
             }
             // A preview confirms 0, which never matches a fee, so nothing is committed.
-            Err(error @ EnchantRemovalError::Quote { .. }) => Reply::private(format!(
-                "{error}. The enchant leaves the gear for good. With `recover`, a Blank Enchant Book is used up too and saves the enchant half of the time."
-            )),
+            Err(EnchantRemovalError::Quote {
+                enchant,
+                level,
+                money,
+            }) => {
+                let error = EnchantRemovalError::Quote {
+                    enchant,
+                    level,
+                    money,
+                };
+                Reply::private(format!(
+                    "{error}. The enchant leaves the gear for good. With `recover`, a Blank Enchant Book is used up too and saves the enchant half of the time."
+                ))
+                .confirm_loss(CommandPayload::EnchantRemove(EnchantRemoval {
+                    confirm: money,
+                    ..request
+                }))
+            }
             Err(EnchantRemovalError::Database(error)) => {
                 internal_error("remove that enchant", error)
             }
@@ -2584,7 +2644,20 @@ impl App {
             )
             .await
             {
-                Ok(view) => Reply::private(render_machine(machine, &view)),
+                Ok(view) => {
+                    let reply = Reply::private(render_machine(machine, &view));
+                    let next = |request| CommandPayload::Automation(Some(request));
+                    let style = serenity::all::ButtonStyle::Primary;
+                    if view.unlocked {
+                        reply.choice("Collect", style, next(AutomationRequest::Collect))
+                    } else {
+                        let unlock = AutomationRequest::Buy {
+                            purchase: AutomationPurchase::Unlock,
+                            confirm: None,
+                        };
+                        reply.choice("Unlock", style, next(unlock))
+                    }
+                }
                 Err(error) => Reply::private(format!("Automation unavailable: {error}")),
             };
         };
@@ -2615,7 +2688,11 @@ impl App {
             )),
             Err(graphite_services::AutomationError::CostChanged { cost }) => Reply::private(
                 format!("Price: {cost} AEXP. Repeat the command with confirm = {cost} to buy."),
-            ),
+            )
+            .confirm(CommandPayload::Automation(Some(AutomationRequest::Buy {
+                purchase,
+                confirm: Some(cost),
+            }))),
             Err(error) => {
                 warn!(%error, "automation purchase rejected");
                 Reply::private(format!("Purchase failed: {error}"))
@@ -2639,7 +2716,13 @@ impl App {
         } = request
         {
             return match graphite_services::forge_recipe(tier, slot) {
-                Ok(recipe) => Reply::private(render_forge_preview(&recipe)),
+                Ok(recipe) => Reply::private(render_forge_preview(&recipe)).confirm(
+                    CommandPayload::Forge(Some(ForgeRequest::Craft {
+                        tier,
+                        slot,
+                        confirm: Some(recipe.cost.money_cost),
+                    })),
+                ),
                 Err(error) => Reply::private(format!("Forge: {error}")),
             };
         }
@@ -2647,7 +2730,10 @@ impl App {
             return Reply::private(format!(
                 "Nether Portal: {} Obsidian from your Item Bag. It unlocks every Nether depth for this account, permanently and in every server. You pay once. Use `forge portal confirm` to build it.",
                 graphite_services::NETHER_PORTAL_OBSIDIAN
-            ));
+            ))
+            .confirm(CommandPayload::Forge(Some(ForgeRequest::Portal {
+                confirmed: true,
+            })));
         }
         let tx = match self.store.pool().begin().await {
             Ok(tx) => tx,
@@ -2685,6 +2771,26 @@ impl App {
                         None if receipt.succeeded => format!("Collected `{}`.", receipt.output_key),
                         None => format!("`{}` failed; the inputs are gone.", receipt.output_key),
                     }),
+                    Err(error @ graphite_services::AdvancedForgeError::Quote { .. }) => {
+                        let confirmed = match action {
+                            AdvancedForgeAction::Craft { recipe, .. } => {
+                                AdvancedForgeAction::Craft {
+                                    recipe,
+                                    confirmed: true,
+                                }
+                            }
+                            AdvancedForgeAction::Promote { item_id, .. } => {
+                                AdvancedForgeAction::Promote {
+                                    item_id,
+                                    confirmed: true,
+                                }
+                            }
+                            AdvancedForgeAction::Collect => AdvancedForgeAction::Collect,
+                        };
+                        Reply::private(format!("Forge: {error}")).confirm(CommandPayload::Forge(
+                            Some(ForgeRequest::Advanced(confirmed)),
+                        ))
+                    }
                     Err(error) => {
                         warn!(%error, "advanced forge request rejected");
                         Reply::private(format!("Forge: {error}"))
@@ -2801,8 +2907,17 @@ impl App {
                 ),
             }),
             // A preview confirms cost 0, which never matches, so nothing is committed.
-            Err(error @ graphite_services::RepairError::Quote { .. }) => {
-                Reply::private(error.to_string())
+            Err(error @ graphite_services::RepairError::Quote { money, .. }) => {
+                let reply = Reply::private(error.to_string());
+                match action {
+                    RepairAction::Start { item_id, .. } => {
+                        reply.confirm(CommandPayload::Repair(Some(RepairAction::Start {
+                            item_id,
+                            confirmed_money_cost: money,
+                        })))
+                    }
+                    _ => reply,
+                }
             }
             Err(error) => {
                 warn!(%error, "repair request rejected");
@@ -2845,6 +2960,12 @@ impl App {
                 "The Orb failed. Spent {} Money; the gear is unchanged.",
                 receipt.money_spent
             )),
+            Err(
+                error @ graphite_services::SlotOrbAttemptError::ConfirmationRequired {
+                    money, ..
+                },
+            ) => Reply::private(format!("Slot unlock failed: {error}"))
+                .confirm(CommandPayload::Slot(Some((item_id, family, money)))),
             Err(error) => {
                 warn!(%error, "slot request rejected");
                 Reply::private(format!("Slot unlock failed: {error}"))
@@ -2939,6 +3060,10 @@ impl App {
                 f64::from(receipt.old_roll) / 10_000.0,
                 receipt.money_spent
             )),
+            Err(error @ graphite_services::RerollError::Quote { money, .. }) => {
+                Reply::private(format!("Reroll: {error}"))
+                    .confirm_loss(CommandPayload::Words(format!("{item_id} {money}")))
+            }
             Err(error) => {
                 warn!(%error, "reroll request rejected");
                 Reply::private(format!("Reroll: {error}"))
@@ -2980,6 +3105,16 @@ impl App {
                     receipt.destroyed_book_ids.len()
                 ),
             }),
+            Err(
+                error @ graphite_services::EnchantCombineError::ConfirmationRequired {
+                    money, ..
+                },
+            ) => Reply::private(format!("Combine: {error}")).confirm_loss(CommandPayload::Combine(
+                Some(EnchantCombineAction {
+                    confirmed_money: money,
+                    ..action
+                }),
+            )),
             Err(error) => {
                 warn!(%error, "combine request rejected");
                 Reply::private(format!("Combine failed: {error}"))
@@ -3023,6 +3158,10 @@ impl App {
                 "Applied {} {} to the item. The book was consumed.",
                 receipt.enchant_key, receipt.level
             )),
+            Err(error @ graphite_services::EnchantBookError::TopUpRequired { money }) => {
+                Reply::private(format!("Enchant: {error}."))
+                    .confirm(CommandPayload::Enchant(Some((book_id, item_id, money))))
+            }
             Err(error) => {
                 warn!(%error, "enchant request rejected");
                 Reply::private(format!("Enchant failed: {error}"))
@@ -3116,6 +3255,15 @@ impl App {
                 receipt.new_level,
                 receipt.money_spent
             )),
+            Err(error @ graphite_services::UpgradeAttemptError::Quote { target, money, .. }) => {
+                Reply::private(format!("Upgrade: {error}")).confirm(CommandPayload::Upgrade(Some(
+                    UpgradeAttemptAction {
+                        confirmed_target_level: target,
+                        confirmed_money_cost: money,
+                        ..action
+                    },
+                )))
+            }
             Err(error) => {
                 warn!(%error, "upgrade request rejected");
                 Reply::private(format!("Upgrade: {error}"))
@@ -3152,6 +3300,10 @@ impl App {
                 "Item SoulBound for {} Money. It now survives death as Broken.",
                 receipt.money_spent
             )),
+            Err(error @ graphite_services::SoulBindBindError::Quote { money, .. }) => {
+                Reply::private(format!("SoulBind: {error}"))
+                    .confirm(CommandPayload::Bind(Some((item_id, money))))
+            }
             Err(error) => {
                 warn!(%error, "bind request rejected");
                 Reply::private(format!("SoulBind: {error}"))
@@ -3168,7 +3320,8 @@ impl App {
         if !matches!(payload, CommandPayload::Rebirth(true)) {
             return Reply::private(
                 "Rebirth needs Account Level 200 and resets Account XP to Level 1. Activity EXP is kept. Use `g rebirth confirm`.",
-            );
+            )
+            .confirm_loss(CommandPayload::Rebirth(true));
         }
         match graphite_progression::ProgressionService::new(self.store.clone())
             .rebirth(discord_user_id, &external_request_key)
@@ -3391,7 +3544,34 @@ impl App {
         }
         match graphite_services::load_trade(self.store.pool(), discord_user_id).await {
             // Public so the partner sees the exact offer and revision being confirmed.
-            Ok(Some(view)) => Reply::public(format!("{header}{}", render_trade(&view))),
+            Ok(Some(view)) => {
+                let mut reply = Reply::public(format!("{header}{}", render_trade(&view)));
+                let next = |action| CommandPayload::Trade(Some(TradeRequest::Act(action)));
+                let mine = view
+                    .sides
+                    .iter()
+                    .find(|side| side.discord_user_id == discord_user_id);
+                if let Some(mine) = mine
+                    && !view.expired
+                {
+                    if !mine.locked {
+                        reply = reply.choice(
+                            "Lock",
+                            serenity::all::ButtonStyle::Primary,
+                            next(TradeAction::Lock),
+                        );
+                    } else if !mine.confirmed && view.sides.iter().all(|side| side.locked) {
+                        reply = reply.confirm(next(TradeAction::Confirm {
+                            revision: view.revision,
+                        }));
+                    }
+                }
+                reply.choice(
+                    "Cancel trade",
+                    serenity::all::ButtonStyle::Danger,
+                    next(TradeAction::Cancel),
+                )
+            }
             Ok(None) => Reply::private(format!("You have no open trade. {TRADE_USAGE}")),
             Err(error) => {
                 warn!(%error, "trade status rejected");
@@ -5880,7 +6060,11 @@ impl EventHandler for Handler {
         let command = match interaction {
             Interaction::Command(command) => command,
             Interaction::Component(component) => {
-                self.werewolf_component(&ctx.http, &component).await;
+                if let Some(key) = component.data.custom_id.strip_prefix("go:") {
+                    self.press(&ctx.http, &component, key).await;
+                } else {
+                    self.werewolf_component(&ctx.http, &component).await;
+                }
                 return;
             }
             _ => return,
@@ -5958,10 +6142,13 @@ impl EventHandler for Handler {
             .app
             .lang(command.user.id.get(), guild, Some(&command.locale))
             .await;
-        let content = i18n::translate(lang, &reply.content).into_owned();
+        let ephemeral = reply.ephemeral;
+        let user = command.user.id.get();
+        let look = surface::dress(&self.app.offers, user, id, lang, reply);
         if deferred {
             let edit = serenity::builder::EditInteractionResponse::new()
-                .content(content)
+                .content(look.content)
+                .embeds(look.embed.into_iter().collect())
                 .allowed_mentions(CreateAllowedMentions::new());
             if let Err(error) = command.edit_response(&ctx.http, edit).await {
                 warn!(%error, "failed to answer a deferred Discord interaction");
@@ -5970,10 +6157,12 @@ impl EventHandler for Handler {
         }
         let response = CreateInteractionResponse::Message(
             CreateInteractionResponseMessage::new()
-                .content(content)
+                .content(look.content)
+                .embeds(look.embed.into_iter().collect())
+                .components(look.rows)
                 // Replies render mentions but must never notify anyone.
                 .allowed_mentions(CreateAllowedMentions::new())
-                .ephemeral(reply.ephemeral),
+                .ephemeral(ephemeral),
         );
         if let Err(error) = command.create_response(&ctx.http, response).await {
             warn!(%error, "failed to respond to Discord interaction");
@@ -6039,12 +6228,24 @@ impl EventHandler for Handler {
             } else {
                 self.app.appeal_command(message.author.id.get(), args).await
             };
-            self.reply(&ctx.http, &message, &text).await;
+            self.reply(
+                &ctx.http,
+                &message,
+                CommandId::Minigame,
+                Reply::public(text),
+            )
+            .await;
             return;
         }
         if let Some(args) = prefixed_args(&message.content, "verify") {
             let text = self.app.verify_command(message.author.id.get(), args).await;
-            self.reply(&ctx.http, &message, &text).await;
+            self.reply(
+                &ctx.http,
+                &message,
+                CommandId::Minigame,
+                Reply::public(text),
+            )
+            .await;
             return;
         }
         let Some(parsed) = parsed else {
@@ -6094,7 +6295,7 @@ impl EventHandler for Handler {
             self.bomb_text(&ctx.http, &message, &args).await
         };
         if let Some(reply) = game_reply {
-            self.reply(&ctx.http, &message, &reply.content).await;
+            self.reply(&ctx.http, &message, parsed.id, reply).await;
             return;
         }
         let payload = text_payload(parsed.id, &args);
@@ -6107,7 +6308,7 @@ impl EventHandler for Handler {
             channel_id: message.channel_id.get(),
         };
         let reply = self.app.execute(request).await;
-        self.reply(&ctx.http, &message, &reply.content).await;
+        self.reply(&ctx.http, &message, parsed.id, reply).await;
     }
 }
 
@@ -7730,12 +7931,79 @@ impl Handler {
         })
     }
 
-    /// Answers a typed message in the author's language.
-    async fn reply(&self, http: &serenity::http::Http, message: &Message, text: &str) {
+    /// A button under an earlier reply. The result takes the place of that reply.
+    async fn press(
+        &self,
+        http: &serenity::http::Http,
+        component: &serenity::all::ComponentInteraction,
+        key: &str,
+    ) {
+        let user = component.user.id.get();
+        let guild = component.guild_id.map(|guild| guild.get());
+        let lang = self.app.lang(user, guild, Some(&component.locale)).await;
+        let refused = if !self.ingress.allow(user, std::time::Instant::now()) {
+            Err(TOO_FAST)
+        } else {
+            match Uuid::parse_str(key).map(|key| self.app.offers.take(key, user)) {
+                Ok(Taken::Yours(offer)) => Ok(offer),
+                Ok(Taken::SomeoneElses) => Err("That button belongs to someone else."),
+                Ok(Taken::Gone) | Err(_) => {
+                    Err("That button is used up or too old. Run the command again.")
+                }
+            }
+        };
+        let message = CreateInteractionResponseMessage::new();
+        let response = match refused {
+            Err(text) => CreateInteractionResponse::Message(
+                message.content(i18n::translate(lang, text)).ephemeral(true),
+            ),
+            Ok(offer) => {
+                let id = offer.id;
+                let reply = self
+                    .app
+                    .execute(CommandRequest {
+                        id,
+                        payload: offer.payload,
+                        discord_user_id: user,
+                        external_request_key: format!("discord:button:{key}"),
+                        guild_id: guild,
+                        channel_id: component.channel_id.get(),
+                    })
+                    .await;
+                let look = surface::dress(&self.app.offers, user, id, lang, reply);
+                CreateInteractionResponse::UpdateMessage(
+                    message
+                        .content(look.content)
+                        .embeds(look.embed.into_iter().collect())
+                        .components(look.rows)
+                        .allowed_mentions(CreateAllowedMentions::new()),
+                )
+            }
+        };
+        if let Err(error) = component.create_response(http, response).await {
+            warn!(%error, "failed to respond to a button");
+        }
+    }
+
+    /// Answers a typed message in the author's language, without notifying anyone.
+    async fn reply(
+        &self,
+        http: &serenity::http::Http,
+        message: &Message,
+        id: CommandId,
+        reply: Reply,
+    ) {
         let guild = message.guild_id.map(|guild| guild.get());
-        let lang = self.app.lang(message.author.id.get(), guild, None).await;
-        let text = i18n::translate(lang, text);
-        if let Err(error) = message.reply(http, text).await {
+        let user = message.author.id.get();
+        let lang = self.app.lang(user, guild, None).await;
+        let look = surface::dress(&self.app.offers, user, id, lang, reply);
+        let answer = serenity::builder::CreateMessage::new()
+            .content(look.content)
+            .embeds(look.embed.into_iter().collect())
+            .components(look.rows)
+            .reference_message(message)
+            .allowed_mentions(CreateAllowedMentions::new());
+        if let Err(error) = message.channel_id.send_message(http, answer).await {
             warn!(%error, "failed to answer a message");
         }
     }
@@ -8160,7 +8428,8 @@ impl Handler {
             Ok(WordChainOutcome::Accepted(accepted)) => {
                 if let Some(next) = accepted.finished_next {
                     let text = format!("Chain finished! New word: **{next}**");
-                    self.reply(&ctx.http, message, &text).await;
+                    self.reply(&ctx.http, message, CommandId::Minigame, Reply::public(text))
+                        .await;
                 }
                 '✅'
             }
@@ -8241,7 +8510,8 @@ impl Handler {
                     "Correct: **{answer}** ({difficulty}). +{} Money, +{} AEXP, +{} Account XP",
                     reward.money, reward.activity_xp, reward.account_xp
                 );
-                self.reply(&ctx.http, message, &text).await;
+                self.reply(&ctx.http, message, CommandId::Minigame, Reply::public(text))
+                    .await;
             }
             Err(error) => warn!(%error, "ambient trivia answer failed"),
         }
@@ -8457,7 +8727,8 @@ impl Handler {
                     "Level {}! +{} Money.",
                     receipt.level_after, receipt.level_money_reward
                 );
-                self.reply(&ctx.http, message, &text).await;
+                self.reply(&ctx.http, message, CommandId::Minigame, Reply::public(text))
+                    .await;
             }
             Ok(_) => {}
             Err(error) => warn!(%error, "chat XP failed"),
@@ -9824,6 +10095,7 @@ async fn main() -> Result<()> {
         store,
         identity_hmac_key: Arc::new(settings.identity_hmac_key),
         langs: Arc::default(),
+        offers: Arc::default(),
     });
     let werewolf = Arc::new(werewolf_host::Host::new(app.store.clone()));
     let handler = Handler {

@@ -115,6 +115,7 @@ Buy goods from the Shop	Mua hàng ở Shop
 Buy one level with `/storage upgrade:<bag> confirm:<exact price>`.	Mua một cấp bằng `/storage upgrade:<bag> confirm:<exact price>`.
 Buy with `/buy item:<name> quantity:<number>`, for example `Efficiency II`.	Mua bằng `/buy item:<name> quantity:<number>`, ví dụ `Efficiency II`.
 Cancel	Hủy
+Cancel trade	Hủy giao dịch
 Cancelled	Đã hủy
 Case #{}	Hồ sơ #{}
 Case #{} no longer limits your account.	Vụ việc #{} không còn giới hạn tài khoản của bạn.
@@ -149,12 +150,14 @@ Co-op: open a public party	Co-op: lập nhóm công khai
 Co-op: show contracts	Co-op: xem hợp đồng
 Co-op: start	Co-op: bắt đầu
 Coast	Bờ biển
+Collect	Thu hoạch
 Collect trip	Thu hoạch chuyến đi
 Collected `{}`.	Đã nhận `{}`.
 Collected {} AEXP.	Đã thu {} AEXP.
 Collected {} fish and {} AEXP; {} fish still stored.	Đã thu {} con cá và {} AEXP; còn {} con cá đang được giữ.
 Combine failed: {}	Ghép thất bại: {}
 Combine two Enchanted Books of the same level	Ghép hai Enchanted Book cùng cấp
+Combine: {}	Ghép sách: {}
 Complete fishing casts	Hoàn thành các lần quăng câu
 Complete mining expeditions	Hoàn thành các chuyến đi mỏ
 Confirm	Xác nhận
@@ -303,7 +306,7 @@ Listed #{}: {} x{} at {} Money each. Listing fee: {} Money.	Đã đăng bán #{}
 Listing number (buy/cancel)	Số tin đăng (buy/cancel)
 Load Coal	Nạp Coal
 Location: {}	Vị trí: {}
-Lock	Khóa
+Lock	Khóa đề nghị
 Lottery round #{}: ticket #{} was a house ticket, so nobody wins this round.	Xổ số vòng #{}: vé #{} là vé của nhà cái, nên vòng này không ai thắng.
 Lottery round #{}: ticket #{} wins {} Money. Congratulations <@{}>!	Xổ số vòng #{}: vé #{} trúng {} Money. Chúc mừng <@{}>!
 Lottery round #{}: ticket {}. Draw <t:{}:R>, or sooner if every ticket is sold.	Xổ số vòng #{}: vé {}. Quay số <t:{}:R>, hoặc sớm hơn nếu bán hết vé.
@@ -560,6 +563,8 @@ Team {} — {}	Đội {} — {}
 Terms of Service version {} already exists with different immutable content	phiên bản ToS {} đã tồn tại với nội dung bất biến khác
 Terms of Service version {} is not current; current version is {}	phiên bản ToS {} không phải bản hiện tại; bản hiện tại là {}
 That board expired; the word was `{}`.	Bảng đó đã hết hạn; từ đó là `{}`.
+That button belongs to someone else.	Nút đó là của người khác.
+That button is used up or too old. Run the command again.	Nút đó đã dùng rồi hoặc quá cũ. Hãy chạy lại lệnh.
 That did not match exactly; the run is over.	Chưa khớp chính xác; lượt chơi đã kết thúc.
 That did not work: {}.	Không thành công: {}.
 That is not it. {} attempt(s) left.	Chưa đúng. Bạn còn {} lần thử.

@@ -259,7 +259,8 @@ impl App {
         if *words != ["confirm"] {
             return Reply::private(
                 "Deleting your account destroys all your Money, items, levels, machines and quests at once, and nobody can restore them. Running jobs and Market listings are cancelled without a refund, and a Clan with no other members is disbanded. Records we must keep lose your Discord ID. You can register again after 14 days.\nTo go ahead: `/settings delete_account:Delete everything now, permanently` or `g settings delete confirm`.",
-            );
+            )
+            .confirm_loss(CommandPayload::Words("delete confirm".to_owned()));
         }
         let tx = match self.store.pool().begin().await {
             Ok(tx) => tx,

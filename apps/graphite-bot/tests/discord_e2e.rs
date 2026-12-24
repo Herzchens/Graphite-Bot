@@ -551,6 +551,43 @@ async fn two_people_form_a_party_and_an_account_is_deleted_only_when_confirmed()
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_previewed_price_is_paid_once_with_a_button_by_its_owner() {
+    let Some(world) = World::start("buttons").await else {
+        return;
+    };
+    register(&world, &[player(0), player(1)]).await;
+    sqlx::query("UPDATE player_balances SET wallet = 200000")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let preview = world.slash(player(0), "storage", json!([])).await;
+    assert!(preview.embeds[0]["description"].is_string(), "{preview:#?}");
+
+    let other = world.press(player(1), &preview, "Item Bag").await;
+    assert_eq!(other.content, "That button belongs to someone else.");
+    let bought = world.press(player(0), &preview, "Item Bag").await;
+    assert!(
+        bought.content.starts_with("Upgraded."),
+        "{}",
+        bought.content
+    );
+    let again = world.press(player(0), &preview, "Item Bag").await;
+    assert!(again.content.contains("used up"), "{}", again.content);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_to_a_typed_command_never_pings_anyone() {
+    let Some(world) = World::start("pings").await else {
+        return;
+    };
+    let mark = world.mark();
+    world.say(player(0), "g help").await;
+    let post = &world.posts_since(mark)[0];
+    let parse = &post.allowed_mentions["parse"];
+    assert!(parse.as_array().is_some_and(Vec::is_empty), "{post:#?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_person_and_a_server_can_choose_vietnamese() {
     let Some(world) = World::start("language").await else {
         return;
