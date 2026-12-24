@@ -312,6 +312,73 @@ async fn detector_stages_gate_effects_and_verification_is_never_evidence() {
 }
 
 #[tokio::test]
+async fn a_fresh_account_paid_by_a_sanctioned_one_is_asked_to_verify() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let pool = store.pool();
+    let code = "SANCTION_EVASION";
+    let base = unique();
+    let (guilty, accused) = (base + 70, base + 71);
+    let guilty_id = seed_player(&store, guilty, 60).await;
+    let accused_id = seed_player(&store, accused, 60).await;
+    for (user, level, verdict) in [
+        (guilty, "CONFIRMED_SANCTION", "GUILTY"),
+        (accused, "HARD_FREEZE_REVIEW", "UNDER_REVIEW"),
+    ] {
+        sqlx::query(
+            "INSERT INTO enforcement_cases (discord_user_id, scope, level, verdict, reason, \
+                    opened_by, verdict_at) \
+             VALUES ($1, 'ECONOMY', $2, $3, 'test', 1, clock_timestamp())",
+        )
+        .bind(i64::try_from(user).unwrap())
+        .bind(level)
+        .bind(verdict)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    // Only the first one is new, got enough, and got it from somebody found guilty.
+    let (evader, old, little, unproven) = (base + 72, base + 73, base + 74, base + 75);
+    for (user, age, sender, amount) in [
+        (evader, 1, guilty_id, 20_000_i64),
+        (old, 60, guilty_id, 20_000),
+        (little, 1, guilty_id, 100),
+        (unproven, 1, accused_id, 20_000),
+    ] {
+        let id = seed_player(&store, user, age).await;
+        seed_pay(&store, sender, id).await;
+        sqlx::query("UPDATE player_pay_transfers SET amount = $2 WHERE recipient_id = $1")
+            .bind(id)
+            .bind(amount)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    for stage in [
+        DetectorStage::Shadow,
+        DetectorStage::Measure,
+        DetectorStage::LimitedEnforcement,
+    ] {
+        detector_set_stage_v1(pool, code, stage).await.unwrap();
+    }
+    detectors_run_v1(pool).await.unwrap();
+    detector_set_stage_v1(pool, code, DetectorStage::Draft)
+        .await
+        .unwrap();
+    let findings = detector_findings_v1(pool, evader).await.unwrap();
+    assert_eq!(findings[0].0, "PAID_BY_SANCTIONED_ACCOUNT");
+    assert_eq!(
+        cases(&store, evader).await,
+        vec![("VERIFY_REQUIRED".to_string(), 0)]
+    );
+    for user in [old, little, unproven] {
+        assert!(detector_findings_v1(pool, user).await.unwrap().is_empty());
+        assert!(cases(&store, user).await.is_empty());
+    }
+}
+
+#[tokio::test]
 async fn circular_transfers_and_balance_drift_only_request_review() {
     let Some(store) = test_store().await else {
         return;

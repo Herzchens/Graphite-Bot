@@ -14,6 +14,9 @@
 //!   zero, or a Wallet/Bank changed in the last hour that differs from its postings.
 //! - `MINIGAME_ANSWER_TIMING` (AutomationRisk): at least 20 correct solo answers in 24 hours, 90%
 //!   of them under 1.2 s after the question was posted.
+//! - `SANCTION_EVASION` (AccountRisk): an account less than seven days old was paid at least 10,000
+//!   Money by an account with an open guilty verdict, no earlier than 48 hours before that case was
+//!   opened; the payment or the verdict is less than 48 hours old.
 //!
 //! PROPOSED: `ECONOMY_FUNNEL` flags a recipient who, within 24 hours, received /pay transfers from
 //! at least five distinct accounts that were each created less than three days before sending.
@@ -58,6 +61,8 @@ const CIRCULAR_CODE: &str = "CIRCULAR_TRANSFER";
 const CIRCULAR_MIN_TOTAL: i64 = 30_000;
 const LEDGER_CODE: &str = "LEDGER_ANOMALY";
 const ANSWER_CODE: &str = "MINIGAME_ANSWER_TIMING";
+const EVASION_CODE: &str = "SANCTION_EVASION";
+const EVASION_MIN_TOTAL: i64 = 10_000;
 const ANSWER_MIN_CORRECT: i64 = 20;
 const ANSWER_FAST_MS: f64 = 1_200.0;
 
@@ -222,7 +227,8 @@ pub async fn detectors_run_v1(pool: &PgPool) -> Result<usize, DetectorError> {
         + run_round_the_clock(pool).await?
         + run_circular(pool).await?
         + run_ledger(pool).await?
-        + run_answer_timing(pool).await?)
+        + run_answer_timing(pool).await?
+        + run_evasion(pool).await?)
 }
 
 /// Something one rule saw about one account.
@@ -337,6 +343,43 @@ async fn run_funnel(pool: &PgPool) -> Result<usize, DetectorError> {
         })
         .collect();
     pass.finish("ECONOMY", findings).await
+}
+
+/// `SANCTION_EVASION`: the finding is on the fresh account, never on the sanctioned one.
+async fn run_evasion(pool: &PgPool) -> Result<usize, DetectorError> {
+    let Some(mut pass) = Pass::begin(pool, EVASION_CODE).await? else {
+        return Ok(0);
+    };
+    let paid: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT rp.discord_user_id, sum(t.amount)::BIGINT \
+           FROM player_pay_transfers t \
+           JOIN players sp ON sp.id = t.sender_id \
+           JOIN players rp ON rp.id = t.recipient_id AND rp.status <> 'DELETED' \
+          WHERE t.created_at - rp.created_at < interval '7 days' \
+            AND EXISTS(SELECT 1 FROM enforcement_cases c \
+                 WHERE c.discord_user_id = sp.discord_user_id AND c.verdict = 'GUILTY' \
+                   AND c.released_at IS NULL \
+                   AND (c.expires_at IS NULL OR c.expires_at > clock_timestamp()) \
+                   AND t.created_at > c.opened_at - interval '48 hours' \
+                   AND GREATEST(t.created_at, c.verdict_at) > clock_timestamp() - interval '48 hours') \
+          GROUP BY rp.discord_user_id HAVING sum(t.amount) >= $1 LIMIT 200",
+    )
+    .bind(EVASION_MIN_TOTAL)
+    .fetch_all(&mut *pass.tx)
+    .await?;
+    let findings = paid
+        .into_iter()
+        .map(|(user, total)| Finding {
+            user,
+            signal: "PAID_BY_SANCTIONED_ACCOUNT",
+            explanation: format!(
+                "this new account received {total} Money from a sanctioned account around the time \
+                 of its case"
+            ),
+            observed: json!({"total": total}),
+        })
+        .collect();
+    pass.finish("ACCOUNT", findings).await
 }
 
 /// How regular chat-XP awards are: the share of intervals close to the median, breaks left out.

@@ -4321,6 +4321,12 @@ In Trivia Room and Team-v-Team, a person who does not play and posts the exact a
 
 The older note that Radar has no size bias is outdated too: it moves up to 15% of the Auto Fisher catch into the heavier half of the size distribution.
 
+## Market history and the Account-scope detector
+
+`g market history` lists the caller's fifteen latest purchases and sales from the ledger. It does not name the other side, and appraisal never reads it (section 56).
+
+`SANCTION_EVASION` is the first AccountRisk rule (section 71). It looks for a new account that a sanctioned one paid around the time of its case. PROPOSED numbers: younger than seven days, at least 10,000 Money, and no earlier than 48 hours before the case. Only a guilty verdict that still applies counts, so an open review spreads to nobody. Like every rule it starts in DRAFT and only asks for verification. It does not see items moved by Trade or Market.
+
 ## Economy simulation (values kept)
 
 `crates/graphite-services/tests/economy_sim.rs` (ignored, heavy) plays days with the real services on a shifted database clock. Seven habits, from 10 minutes to 4 hours a day, play thirty days with seed 1, once from new accounts and once late in the game (`GRAPHITE_ECO_LATE=1`). They now buy Enchant Books in the Shop and apply them. An earlier run without that reported that sinks take only 17% of what faucets make; that number described the simulation, not the game.
