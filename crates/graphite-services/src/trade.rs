@@ -406,7 +406,11 @@ async fn release(tx: &mut Transaction<'_, Postgres>, session: &Session) -> Resul
             .await?;
         }
         for unique in uniques(tx, session.id, offer.player_id).await? {
-            return_from_escrow(tx, unique.item_id, Escrow::Trade, offer.player_id).await?;
+            let (item, owner) = (unique.item_id, offer.player_id);
+            let item_key = format!("{key}:{item}");
+            let operation_id = child_operation(tx, owner, "TRADE_SETTLEMENT", &item_key).await?;
+            return_from_escrow(tx, operation_id, item, Escrow::Trade, owner).await?;
+            close_child_operation(tx, operation_id, owner, "trade.settled").await?;
         }
     }
     sqlx::query("UPDATE trade_offers SET locked = false, confirmed = false WHERE session_id = $1")

@@ -4229,7 +4229,7 @@ Migration 0098, `minigame_room.rs`. Every multiplayer game except Voice Werewolf
 
 Migrations 0099 and 0100. Values below are PROPOSED unless the specification fixes them.
 
-- **Equipment on the Market and in trades** is listed one piece at a time by its item number and held in escrow. Its tier, level, roll, enchants and durability are shown, and a trade fails if they changed after the offer. Starter, account-bound, SoulBound, Favorite and Protected gear cannot move. Fish are non-transferable by the specification; Enchant Books stay untradeable.
+- **Equipment on the Market and in trades** is listed one piece at a time by its item number and held in escrow. Its tier, level, roll, enchants and durability are shown, and a trade fails if they changed after the offer. Starter, account-bound, SoulBound, Favorite and Protected gear cannot move. Fish are non-transferable by the specification. Enchant Books: see "Enchant Books change hands".
 - **Mob Chests** now pay goods for every family. A budget is an expected value: cheap goods fill it with a quantity, and dear goods are won with the matching chance, otherwise half the budget is paid in Money. Goods come from the depth's own ores and monsters. Books follow the acquisition classes (up to level II, III or V by grade, never Mending, Master or combine-only enchants), gear follows the depth and stops at Obsidian. Looting raises only the better goods, by at most 20%.
 - **Threat Signature** uses the frozen formula. The specification leaves its two inputs open. Combat power is armor Integrity times Sword damage, compared with killing three ordinary monsters while taking a hit per blow; mining speed is blocks per minute, compared with the ordinary Pickaxe of that depth. The receipt shows it.
 - **Catch lots**: junk and treasure from manual casts are lots in the Catch Bag. They count toward its weight at 250 g a unit, are lost whole with a 50% chance on true death, and leave only for the Item Bag (`/catchbag extract`). A lot that does not fit goes straight to the Item Bag. Auto Fisher loot still goes to the Item Bag when it is collected.
@@ -4290,6 +4290,30 @@ Evidence: 102 migration files carry their own `BEGIN;`/`COMMIT;`, while sqlx alr
 ## Crowd simulation: vandals and injected faults
 
 `apps/graphite-bot/tests/ecosystem.rs` (ignored, heavy) also runs ten gangs that send random commands with random options, forged buttons, edited and repeated messages, six at a time. With `GRAPHITE_SIM_FAULTS=1` it cuts random database connections inside transactions and kills the bot without warning. Lost answers are then expected; Money, stacks, escrow and the asset journal must still agree. A bot whose database fails during startup exits, so production needs a supervisor that starts it again.
+
+## Enchant Books change hands
+
+Migration 0105. The specification forbids transfer of fish and bound items only, and enchanted gear could already be sold, so finished Enchant Books are now tradeable (PROPOSED). They are listed and traded one at a time by item number through the same escrow as equipment, at their canonical book appraisal. A book that finds the Item Bag full waits with the pending deliveries, and may do so more than once in its life. The NPC still does not buy books.
+
+## Guessr families
+
+PROPOSED. Besides flags, questions ask for the country of a capital (built from the Wikidata facts already in the packs; names that give the answer away are left out) and for the thing an emoji shows (hand-picked, one everyday name with aliases). All modes mix the families, so nobody can pick the easiest one for a reward. The question is in the language of the expected answer.
+
+## Typing prompt as a picture
+
+The specification makes a picture the default prompt of rewarded Solo Typing "where accessibility permits". `picture.rs` draws it as a PNG with the glyphs of `noto-sans-mono-bitmap`; that font lacks ơ, ư and the double marks, so Vietnamese letters are composed from a bare letter and marks drawn in the code. A test requires every Vietnamese letter to be drawable and to differ from every other one. PROPOSED: `g mg typing text` (or `text` in `/typing`) shows the prompt as text with the invisible characters, for screen readers; it earns the same reward. A channel where the bot may not attach files gets the text version by itself, so that a run is not lost.
+
+## Refusals that named the wrong reason
+
+Two answers misled players and were found by the arcade simulation: joining a room during a Solo game said "you are already in a multiplayer match", and Trivia teams with three players said "at least two players are needed". They now name the Solo game and the minimum of four.
+
+## Word lists are read before the bot serves anybody
+
+The word lists were built at first use. For Bomb Party that was inside the transaction that starts a match: it kept rows locked and a connection busy for seconds in a slow build, and with injected connection cuts nearly every first round after a restart failed. `prepare_game_content` now builds all lists before the gateway connects, and the multiplayer games log the cause behind "unavailable right now".
+
+## Arcade simulation
+
+`apps/graphite-bot/tests/ecosystem/arcade.rs` adds ten tables of four regulars who know every answer to the ecosystem simulation. They play every Solo, Daily, multiplayer and channel game, send the same answer several times at once, open two rooms at once, try to rule rooms of others and leave in the middle. Invariants: one Daily reward per game and day, no reward faster than the cooldown or above the published income, no reward from games that do not pay, and nobody held by a match they left.
 
 ## Economy simulation (observation, no value changed)
 

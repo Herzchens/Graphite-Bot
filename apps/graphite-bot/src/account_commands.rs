@@ -799,7 +799,9 @@ pub(crate) fn game_input(game: GameCommand, args: &str) -> String {
         (GameCommand::Hangman, _) => args.to_owned(),
         (GameCommand::Typing, "room") => format!("race {rest}"),
         (GameCommand::Typing, "relay") => format!("relay {rest}"),
-        (GameCommand::Typing, _) if options(&["en", "vi", "sprint", "standard", "endurance"]) => {
+        (GameCommand::Typing, _)
+            if options(&["en", "vi", "sprint", "standard", "endurance", "text"]) =>
+        {
             format!("typing {args}")
         }
         (GameCommand::Typing, _) => format!("type {args}"),
@@ -935,6 +937,7 @@ mod tests {
             (G::Hangman, "e", "e"),
             (G::Hangman, "daily e", "daily hangman e"),
             (G::Typing, "vi sprint", "typing vi sprint"),
+            (G::Typing, "vi text", "typing vi text"),
             (G::Typing, "Hello there, you", "type Hello there, you"),
             (G::Guessr, "daily", "daily guessr"),
             (G::Guessr, "daily Viet Nam", "daily guess Viet Nam"),

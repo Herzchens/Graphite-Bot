@@ -9,6 +9,7 @@ use std::{
 
 mod account_commands;
 mod i18n;
+mod picture;
 mod slash_options;
 mod surface;
 mod voice;
@@ -252,6 +253,13 @@ struct Reply {
     choices: Vec<Choice>,
     /// Buttons for everyone, such as joining a room.
     links: Vec<surface::Link>,
+    picture: Option<Box<Picture>>,
+}
+
+/// A PNG shown under an answer, and the words that do its job where it cannot be sent.
+struct Picture {
+    png: Vec<u8>,
+    instead: String,
 }
 
 /// The last guard against technical details in an answer: many errors carry the database error they
@@ -281,6 +289,7 @@ impl Reply {
             ephemeral: true,
             choices: Vec::new(),
             links: Vec::new(),
+            picture: None,
         }
     }
 
@@ -290,6 +299,7 @@ impl Reply {
             ephemeral: false,
             choices: Vec::new(),
             links: Vec::new(),
+            picture: None,
         }
     }
 
@@ -480,7 +490,8 @@ impl App {
         if answer.is_empty() {
             return match graphite_services::verification_start_v1(pool, user).await {
                 Ok(prompt) => prompt,
-                Err(VerificationError::Database(_)) => {
+                Err(VerificationError::Database(error)) => {
+                    error!(%error, "verification failed inside");
                     "Verification is unavailable right now.".to_owned()
                 }
                 Err(error) => format!("Verification: {error}"),
@@ -493,7 +504,10 @@ impl App {
             }
             Ok(AnswerOutcome::Failed) => "No attempts left. This is not a finding about you; send `g verify` for a new question.".to_owned(),
             Ok(AnswerOutcome::Expired) => "That question expired. Send `g verify` for a new one.".to_owned(),
-            Err(VerificationError::Database(_)) => "Verification is unavailable right now.".to_owned(),
+            Err(VerificationError::Database(error)) => {
+error!(%error, "verification failed inside");
+"Verification is unavailable right now.".to_owned()
+}
             Err(error) => format!("Verification: {error}"),
         }
     }
@@ -3765,15 +3779,34 @@ impl App {
             .await
             .map(|receipt| render_wordle(&receipt, "g mg <word>"))
             .map_err(|error| format!("Wordle: {error}")),
-            MinigameRequest::Typing(input) => graphite_services::commit_typing_request_v1(
-                tx,
-                discord_user_id,
-                &external_request_key,
-                input,
-            )
-            .await
-            .map(|receipt| render_typing(&receipt))
-            .map_err(|error| format!("Typing Race: {error}")),
+            MinigameRequest::Typing(input, as_text) => {
+                match graphite_services::commit_typing_request_v1(
+                    tx,
+                    discord_user_id,
+                    &external_request_key,
+                    input,
+                )
+                .await
+                {
+                    Ok(receipt) => {
+                        let picture = if as_text {
+                            None
+                        } else {
+                            typing_picture(&receipt)
+                        };
+                        if picture.is_some() {
+                            let mut reply = Reply::public(format!(
+                                "Type the text in the picture within {} s with `g mg type <text>`, one space between words. Cannot read pictures? `g mg typing text` shows it as text.",
+                                receipt.seconds
+                            ));
+                            reply.picture = picture;
+                            return reply;
+                        }
+                        Ok(render_typing(&receipt))
+                    }
+                    Err(error) => Err(format!("Typing Race: {error}")),
+                }
+            }
             MinigameRequest::DailyHangman(input) => {
                 graphite_services::commit_daily_hangman_request_v1(
                     tx,
@@ -5428,7 +5461,7 @@ fn room_game_active(channel: u64) -> bool {
         || graphite_services::math_coop_channel_active(channel)
 }
 
-const MINIGAME_USAGE: &str = "Math Rush: `g mg math [profile]`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle [hard]`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Daily Guessr (once a day, up to 4,000 Money): `g mg daily guessr [en|vi]`, then `g mg daily guess <country>` x5. Guessr Streak: `g mg streak [en|vi]`, then `g mg sguess <country>` until the first miss (10 min cooldown). Guessr flags: `g mg guessr [en|vi] [easy|normal|hard|expert] [flag]`, then `g mg guess <country>` (one guess) or `g mg guessr reveal`. Trivia practice (no rewards): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20] [topic]`, then `g mg answer <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room), `g mg werewolf` (Voice Werewolf in Vietnamese), `g mg troom` (Trivia Co-op/Room), `g mg groom` (Guessr Co-op/Room); they open a private thread, or play here with `create … here`; `g mg room` manages the lobby. Your records: `g mg records`. No AI, solver or macro in rewarded games.";
+const MINIGAME_USAGE: &str = "Math Rush: `g mg math [profile]`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle [hard]`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance] [text]`, then `g mg type <text>`. Daily Guessr (once a day, up to 4,000 Money): `g mg daily guessr [en|vi]`, then `g mg daily guess <country>` x5. Guessr Streak: `g mg streak [en|vi]`, then `g mg sguess <country>` until the first miss (10 min cooldown). Guessr (flags, capitals, pictures): `g mg guessr [en|vi] [easy|normal|hard|expert]`, then `g mg guess <country>` (one guess) or `g mg guessr reveal`. Trivia practice (no rewards): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20] [topic]`, then `g mg answer <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room), `g mg werewolf` (Voice Werewolf in Vietnamese), `g mg troom` (Trivia Co-op/Room), `g mg groom` (Guessr Co-op/Room); they open a private thread, or play here with `create … here`; `g mg room` manages the lobby. Your records: `g mg records`. No AI, solver or macro in rewarded games.";
 
 #[derive(Clone, Debug)]
 enum MinigameRequest {
@@ -5439,7 +5472,8 @@ enum MinigameRequest {
     DailyWordle(graphite_services::WordleInput),
     DailyHangman(graphite_services::HangmanInput),
     DailyGuessr(graphite_services::GuessrStreakInput),
-    Typing(graphite_services::TypingInput),
+    /// The flag asks for the prompt as text instead of a picture.
+    Typing(graphite_services::TypingInput, bool),
     Trivia(graphite_services::TriviaInput),
     Guessr(graphite_services::GuessrInput),
     GuessrStreak(graphite_services::GuessrStreakInput),
@@ -5471,6 +5505,7 @@ fn parse_minigame(args: &str) -> Option<MinigameRequest> {
         use graphite_services::{TypingClass, TypingInput, TypingLanguage};
         let mut language = TypingLanguage::English;
         let mut class = TypingClass::Standard;
+        let mut as_text = false;
         for token in rest.split_whitespace() {
             match token {
                 "en" => language = TypingLanguage::English,
@@ -5478,11 +5513,15 @@ fn parse_minigame(args: &str) -> Option<MinigameRequest> {
                 "sprint" => class = TypingClass::Sprint,
                 "standard" => class = TypingClass::Standard,
                 "endurance" => class = TypingClass::Endurance,
+                "text" => as_text = true,
                 _ => return None,
             }
         }
         if rest.is_empty() || rest.starts_with(' ') {
-            return Some(MinigameRequest::Typing(TypingInput::Start(language, class)));
+            return Some(MinigameRequest::Typing(
+                TypingInput::Start(language, class),
+                as_text,
+            ));
         }
     }
     if let Some(rest) = text.strip_prefix("streak") {
@@ -5519,8 +5558,6 @@ fn parse_minigame(args: &str) -> Option<MinigameRequest> {
                 "normal" => difficulty = GuessrDifficulty::Normal,
                 "hard" => difficulty = GuessrDifficulty::Hard,
                 "expert" => difficulty = GuessrDifficulty::Expert,
-                // The only topic the pack holds.
-                "flag" => {}
                 _ => return None,
             }
         }
@@ -5572,6 +5609,7 @@ fn parse_minigame(args: &str) -> Option<MinigameRequest> {
     if let Some(copy) = args.trim().strip_prefix("type ") {
         return Some(MinigameRequest::Typing(
             graphite_services::TypingInput::Submit(copy.to_owned()),
+            true,
         ));
     }
     if let Some(rest) = text.strip_prefix("daily guessr") {
@@ -5682,6 +5720,15 @@ fn render_wordle(receipt: &graphite_services::WordleReceiptV1, hint: &str) -> St
     lines.join("\n")
 }
 
+/// The prompt of a new run as a picture, unless it cannot be drawn.
+fn typing_picture(receipt: &graphite_services::TypingReceiptV1) -> Option<Box<Picture>> {
+    let prompt = receipt.prompt.as_deref()?.replace('\u{200B}', "");
+    Some(Box::new(Picture {
+        png: picture::png_of(&prompt)?,
+        instead: render_typing(receipt),
+    }))
+}
+
 fn render_typing(receipt: &graphite_services::TypingReceiptV1) -> String {
     use graphite_services::TypingStatus;
     match receipt.status {
@@ -5719,19 +5766,17 @@ fn render_daily_guessr(receipt: &graphite_services::DailyGuessrReceiptV1) -> Str
     }
     match receipt.status {
         GuessrStreakStatus::Active => lines.push(format!(
-            "Daily Guessr {}/5 ({} correct): which country's flag is this? {}\n{} s, one guess: `g mg daily guess <name>`.",
+            "Daily Guessr {}/5 ({} correct): {}\n{} s, one guess: `g mg daily guess <name>`.",
             receipt.round, receipt.correct, receipt.prompt, receipt.seconds
         )),
         GuessrStreakStatus::Over => lines.push(format!(
             "Daily Guessr done: {}/5 correct. {}",
             receipt.correct,
-            receipt
-                .reward
-                .map_or_else(String::new, |reward| format!(
-                    "+{} Money{}",
-                    reward.money,
-                    held_note(reward.held)
-                ))
+            receipt.reward.map_or_else(String::new, |reward| format!(
+                "+{} Money{}",
+                reward.money,
+                held_note(reward.held)
+            ))
         )),
     }
     lines.join("\n")
@@ -5749,7 +5794,7 @@ fn render_streak(receipt: &graphite_services::GuessrStreakReceiptV1) -> String {
     }
     match receipt.status {
         GuessrStreakStatus::Active => lines.push(format!(
-            "Streak {}: which country's flag is this? {}\n{} s, one guess: `g mg sguess <name>`.",
+            "Streak {}: {}\n{} s, one guess: `g mg sguess <name>`.",
             receipt.correct, receipt.prompt, receipt.seconds
         )),
         GuessrStreakStatus::Over => lines.push(format!(
@@ -5777,7 +5822,7 @@ fn render_guessr(receipt: &graphite_services::GuessrReceiptV1) -> String {
                 format!("\nHint ({} reveal(s)): {}", receipt.reveals, receipt.hint)
             };
             format!(
-                "Which country's flag is this? {}{hint}\n{} s. One guess: `g mg guess <name>`; `g mg guessr reveal` costs 15% of the reward.",
+                "{}{hint}\n{} s. One guess: `g mg guess <name>`; `g mg guessr reveal` costs 15% of the reward.",
                 receipt.prompt, receipt.seconds
             )
         }
@@ -6827,10 +6872,13 @@ impl EventHandler for Handler {
         let user = command.user.id.get();
         let look = surface::dress(&self.app.offers, user, id, lang, reply);
         if deferred {
-            let edit = serenity::builder::EditInteractionResponse::new()
+            let mut edit = serenity::builder::EditInteractionResponse::new()
                 .content(look.content)
                 .embeds(look.embed.into_iter().collect())
                 .allowed_mentions(CreateAllowedMentions::new());
+            if let Some((file, _)) = look.picture {
+                edit = edit.new_attachment(file);
+            }
             if let Err(error) = command.edit_response(&ctx.http, edit).await {
                 warn!(%error, "failed to answer a deferred Discord interaction");
             }
@@ -6840,6 +6888,7 @@ impl EventHandler for Handler {
             CreateInteractionResponseMessage::new()
                 .content(look.content)
                 .embeds(look.embed.into_iter().collect())
+                .files(look.picture.map(|(file, _)| file))
                 .components(look.rows)
                 // Replies render mentions but must never notify anyone.
                 .allowed_mentions(CreateAllowedMentions::new())
@@ -7582,9 +7631,7 @@ fn render_guessr_room(event: &graphite_services::GuessrRoomEvent) -> String {
             rounds,
             prompt,
             seconds,
-        } => format!(
-            "**Round {round}/{rounds}** ({seconds} s): which country's flag is this? {prompt}"
-        ),
+        } => format!("**Round {round}/{rounds}** ({seconds} s): {prompt}"),
         GuessrRoomEvent::Locked { player } => format!("🔒 <@{player}> locked in a guess."),
         GuessrRoomEvent::CoopGuess {
             player,
@@ -7807,6 +7854,7 @@ fn render_wordle_room(event: &WordleRoomEvent) -> Option<String> {
 fn truths_error_text(error: &BombError) -> String {
     match error {
         BombError::Database(_) | BombError::InvalidStoredState | BombError::NoPrompt => {
+            error!(%error, "a multiplayer game failed inside");
             "Two Truths and a Lie is unavailable right now.".to_owned()
         }
         other => format!("Two Truths and a Lie: {other}"),
@@ -7816,6 +7864,7 @@ fn truths_error_text(error: &BombError) -> String {
 fn bomb_error_text(error: &BombError) -> String {
     match error {
         BombError::Database(_) | BombError::InvalidStoredState | BombError::NoPrompt => {
+            error!(%error, "a multiplayer game failed inside");
             "Bomb Party is unavailable right now.".to_owned()
         }
         other => format!("Bomb Party: {other}"),
@@ -8296,10 +8345,9 @@ impl Handler {
                         "normal" => difficulty = graphite_services::GuessrDifficulty::Normal,
                         "hard" => difficulty = graphite_services::GuessrDifficulty::Hard,
                         "expert" => difficulty = graphite_services::GuessrDifficulty::Expert,
-                        "flag" => {}
                         _ => {
                             return Some(Reply::private(
-                                "Usage: `g mg groom create [coop|room] [en|vi] [easy|normal|hard|expert] [flag]`. Topics: flag.",
+                                "Usage: `g mg groom create [coop|room] [en|vi] [easy|normal|hard|expert]`.",
                             ));
                         }
                     }
@@ -8337,7 +8385,7 @@ impl Handler {
             }
             _ => {
                 return Some(Reply::private(
-                    "Guessr multiplayer (2-8 players, no rewards, 5 rounds of flags): `g mg groom create [coop|room] [en|vi] [easy|normal|hard|expert]`, `join`, `start` (owner), `leave`. Co-op: one shared `g mg groom guess <country>` after 10 s of discussion. Room: private guesses with `/minigame input:groom guess <country>`.",
+                    "Guessr multiplayer (2-8 players, no rewards, 5 rounds): `g mg groom create [coop|room] [en|vi] [easy|normal|hard|expert]`, `join`, `start` (owner), `leave`. Co-op: one shared `g mg groom guess <country>` after 10 s of discussion. Room: private guesses with `/minigame input:groom guess <country>`.",
                 ));
             }
         };
@@ -8735,13 +8783,26 @@ impl Handler {
         let user = message.author.id.get();
         let lang = self.app.lang(user, guild, None).await;
         let look = surface::dress(&self.app.offers, user, id, lang, reply);
-        let answer = serenity::builder::CreateMessage::new()
-            .content(look.content)
+        let plain = |content: String| {
+            serenity::builder::CreateMessage::new()
+                .content(content)
+                .reference_message(message)
+                .allowed_mentions(CreateAllowedMentions::new())
+        };
+        let mut answer = plain(look.content)
             .embeds(look.embed.into_iter().collect())
-            .components(look.rows)
-            .reference_message(message)
-            .allowed_mentions(CreateAllowedMentions::new());
-        if let Err(error) = message.channel_id.send_message(http, answer).await {
+            .components(look.rows);
+        let mut instead = None;
+        if let Some((file, words)) = look.picture {
+            answer = answer.add_file(file);
+            instead = Some(words);
+        }
+        let mut sent = message.channel_id.send_message(http, answer).await;
+        // Many servers do not let bots attach files, and the clock of the run is ticking.
+        if let (Err(_), Some(words)) = (&sent, instead) {
+            sent = message.channel_id.send_message(http, plain(words)).await;
+        }
+        if let Err(error) = sent {
             warn!(%error, "failed to answer a message");
         }
     }
@@ -10519,7 +10580,10 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
             "Hangman: a letter, `daily`, or `room` for a group",
         ),
         game_command("typing", "Typing Race: your text, `room` or `relay`"),
-        game_command("guessr", "Guess the flag: `daily`, `streak` or `room`"),
+        game_command(
+            "guessr",
+            "Guess the flag, capital or picture: `daily`, `streak` or `room`",
+        ),
         game_command("mathrush", "Math Rush: a number, or `room` for a group"),
         game_command("bombparty", "Bomb Party: create, join, start or leave"),
         game_command(
@@ -11166,6 +11230,9 @@ async fn main() -> Result<()> {
     } else {
         warn!("no current Terms of Service configured; registration will remain disabled");
     }
+
+    // Before the first command: this takes a while, and the games read the lists in transactions.
+    tokio::task::spawn_blocking(graphite_services::prepare_game_content).await?;
 
     let bank_interest = BankInterestService::new(store.clone());
     for (guild, locale) in graphite_services::guild_locales_v1(store.pool()).await? {

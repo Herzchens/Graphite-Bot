@@ -18,7 +18,7 @@ No feature has been smoke-tested on real Discord. "Live" below means that the co
 | 8 | Mining / depletion | **Live.** `/mine` commits expeditions from Surface to Obsidian Chasm with Starter or ordinary gear (including Gold side-grades, +N tools and armor, Netherite and Graphite): operating cost, pressure, encounters, kill rewards, true-death settlement, one net ledger leg and replay. Composed tool enchants: Efficiency, Fortune, Treasure, Smelt, Trench, Nuke, Unbreaking and Mending. `/forge portal` (10 Obsidian, once per account) unlocks the Nether depths. Not smoke-tested on real Discord. |
 | 9 | Combat / monsters / death protection | **Live.** Armor damage allocation and Unbreaking, encounter pools, mob stats and rewards, a replayable encounter engine and true-death settlement are wired into `/mine`. Composed: Sword tiers and +N, Gold Petrify, every Sword and armor enchant except the upgrade helpers, monster gear, Totem, Nine Life, Phoenix and Guardian. Mob Chests pay concrete goods and Threat Signature is applied. Not smoke-tested on real Discord. |
 | 10 | Quest / stats / achievements / profile | **Live.** `/quest` (Daily and Weekly boards, co-op contracts, server quest, global objective), `/profile`, `/stats` and leaderboards. Achievements are stored permanently (19 visible categories, three secrets, PROPOSED thresholds and rewards), with world firsts, up to three on the profile and unlockable titles (`/achievements`, `/title`, migration 0102). |
-| 11 | Market / Trade / Pay | **Live.** `/pay`, `/market` (stackable registry resources) and `/trade` (Money and stackable resources with escrow) are live. Forged equipment moves by item number; fish and Enchant Books are not tradeable. Market and Trade Money does not count toward the `/pay` 24h cap (owner decision). Not smoke-tested on real Discord. |
+| 11 | Market / Trade / Pay | **Live.** `/pay`, `/market` (stackable registry resources) and `/trade` (Money and stackable resources with escrow) are live. Forged equipment and Enchant Books move by item number; fish are not tradeable. Market and Trade Money does not count toward the `/pay` 24h cap (owner decision). Not smoke-tested on real Discord. |
 | 12 | Clan | **Live.** `/clan` membership lifecycle and weekly progression/decay/reward settlement are live. Owner rename (PROPOSED fee, cooldown and old-name reservation) is live. Five weekly Clan quests (PROPOSED goals and rewards) add Weekly Clan XP. Quest rerolls with member votes and Owner escalation are implemented. Crates and top-contributor extras are paid (PROPOSED contents). A third of chat XP counts as contribution (migration 0084). Not smoke-tested on real Discord. |
 | 13 | Automation | **Live.** `/autominer` and `/autofisher` unlock and track upgrades are live. The 32-Coal hopper can be loaded and emptied. Each machine has its one tool slot (install, swap, remove). Auto Miner trips with a Start challenge and collection are implemented with PROPOSED readings; Drill is applied. Auto Fisher trips (fish, junk and treasure including Enchant Books) and the combined AEXP cap are implemented; every Rod enchant is accepted. Not smoke-tested on real Discord. |
 | 14 | Events / modifier registry | **Live.** Operator events (`g op event`) with a scheduler and downtime compensation: Activity EXP, action speed and job speed (Smelting, Forge and Repair keep the speed in force when they are confirmed). Money-reward events are refused because no reward tag exists. |
@@ -68,10 +68,10 @@ A feature/policy helper existing in a crate does **not** make its gameplay comma
 
 - Casino, Warden, Exploding Kittens and UNO are deferred by the owner.
 - The strong web verification tier has a bound single-use token API but no hosted page or provider.
-- Typing and Math prompts are text only; there are no image prompts.
-- Guessr has one topic, flags.
-- Fish and Enchant Books cannot be listed or traded.
-- Auto-pull covers Wallet costs, not `/pay`, trades, Market purchases or the mining operating cost.
+- Only the Solo Typing prompt is a picture; the multiplayer Typing games and Math show text.
+- Guessr has flags, capitals and emoji pictures; there are no photo, map or audio questions.
+- Fish cannot be listed or traded, as the specification requires.
+- Auto-pull covers Wallet costs, not `/pay`, trades or the mining operating cost. The Market takes Wallet Money only, as the specification requires.
 - A rollback covers one operation. It refuses Bank moves, Market, Trade, Lottery and running jobs, and does not return consumed inputs or Account XP.
 
 ## Maintenance rule

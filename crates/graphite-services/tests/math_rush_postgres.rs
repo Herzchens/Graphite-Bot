@@ -1,6 +1,6 @@
 use graphite_services::{
-    BombError, ChainLanguage, HangmanDifficulty, HangmanInput, HangmanStatus, MathProfile,
-    MathRushError, MathRushInput, WordleError, WordleInput, WordleStatus, bomb_party_create_v1,
+    ChainLanguage, HangmanDifficulty, HangmanInput, HangmanStatus, MathProfile, MathRushError,
+    MathRushInput, WordleError, WordleInput, WordleStatus, bomb_party_create_v1,
     bomb_party_leave_v1, commit_hangman_request_v1, commit_math_rush_request_v1,
     commit_wordle_request_v1,
 };
@@ -270,7 +270,11 @@ async fn a_player_is_in_one_minigame_at_a_time_across_solo_and_multiplayer() {
     assert!(matches!(start().await, Err(MathRushError::OtherGameLive)));
     bomb_party_leave_v1(pool, discord, discord).await.unwrap();
     start().await.unwrap();
-    assert!(matches!(lobby().await, Err(BombError::AlreadyPlaying)));
+    // The refusal names the Solo game: there is no other match to look for.
+    assert_eq!(
+        lobby().await.unwrap_err().to_string(),
+        "finish your solo game first"
+    );
     // A run that ran out no longer holds the player.
     sqlx::query("UPDATE minigame_math_runs SET deadline = clock_timestamp() WHERE player_id = $1")
         .bind(player)

@@ -44,6 +44,17 @@ static VIETNAMESE_BY_FIRST: LazyLock<HashMap<&str, Vec<&str>>> = LazyLock::new(|
 static ENGLISH_LIST: LazyLock<Vec<&str>> =
     LazyLock::new(|| include_str!("../data/words/en_valid.txt").lines().collect());
 
+/// Builds every list and index of this module now instead of at first use.
+pub fn prepare() {
+    LazyLock::force(&ENGLISH);
+    LazyLock::force(&ENGLISH_COMMON);
+    LazyLock::force(&ENGLISH_LIST);
+    LazyLock::force(&ENGLISH_BY_FIRST);
+    LazyLock::force(&VIETNAMESE);
+    LazyLock::force(&VIETNAMESE_BY_FIRST);
+    let _ = wordle_solutions();
+}
+
 /// Every accepted English word, in sorted order.
 #[must_use]
 pub fn english_words() -> &'static [&'static str] {

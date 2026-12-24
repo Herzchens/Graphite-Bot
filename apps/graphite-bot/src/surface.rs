@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use serenity::all::{ButtonStyle, CreateActionRow, CreateButton, CreateEmbed};
+use serenity::all::{ButtonStyle, CreateActionRow, CreateAttachment, CreateButton, CreateEmbed};
 use uuid::Uuid;
 
 use crate::i18n::{Lang, translate};
@@ -124,6 +124,8 @@ pub(crate) struct Surface {
     pub(crate) content: String,
     pub(crate) embed: Option<CreateEmbed>,
     pub(crate) rows: Vec<CreateActionRow>,
+    /// The file, and the text to send where files are refused.
+    pub(crate) picture: Option<(CreateAttachment, String)>,
 }
 
 fn embed(id: CommandId, text: &str) -> CreateEmbed {
@@ -195,6 +197,12 @@ pub(crate) fn dress(
     if !reply.links.is_empty() {
         rows.push(link_row(lang, reply.links));
     }
+    let picture = reply.picture.map(|picture| {
+        (
+            CreateAttachment::bytes(picture.png, "prompt.png"),
+            translate(lang, &picture.instead).into_owned(),
+        )
+    });
     let lines = text.lines().count();
     let as_embed = !reply_is_room && !rows.is_empty()
         || (lines > 1 && is_overview(id))
@@ -204,12 +212,14 @@ pub(crate) fn dress(
             content: String::new(),
             embed: Some(embed(id, &text)),
             rows,
+            picture,
         }
     } else {
         Surface {
             content: text,
             embed: None,
             rows,
+            picture,
         }
     }
 }

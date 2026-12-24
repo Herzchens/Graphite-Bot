@@ -1120,10 +1120,12 @@ fn board_rows(table: &WerewolfTable) -> Vec<CreateActionRow> {
 pub(crate) fn error_text(error: &BombError) -> String {
     match error {
         BombError::Database(_) | BombError::InvalidStoredState | BombError::NoPrompt => {
+            tracing::error!(%error, "a multiplayer game failed inside");
             "Ma Sói đang tạm không dùng được, hãy thử lại sau.".to_owned()
         }
         BombError::ChannelBusy => "Ở đây đã có một bàn Ma Sói.".to_owned(),
         BombError::AlreadyPlaying => "Bạn đang ở trong một ván nhiều người khác.".to_owned(),
+        BombError::SoloGameLive => "Hãy chơi xong ván chơi đơn trước.".to_owned(),
         BombError::NoLobby => "Ở đây không có bàn Ma Sói nào đang chờ.".to_owned(),
         BombError::NotInMatch | BombError::NoActiveMatch => {
             "Bạn không ở trong ván Ma Sói này.".to_owned()

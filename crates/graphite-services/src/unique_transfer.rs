@@ -1,21 +1,25 @@
-//! Moving one piece of equipment between players (Spec §56, §57).
+//! Moving one piece of equipment or one Enchant Book between players (Spec §56, §57).
 //!
 //! The item keeps its row, so its roll, level, enchants and history travel with it. Escrow only
-//! changes its location, and no service touches an item outside the Tool Locker and loadout, so a
-//! description taken on entry stays true until the item leaves.
+//! changes its location, and no service touches an item in escrow, so a description taken on entry
+//! stays true until the item leaves. Equipment lives in the Tool Locker, books in the Item Bag; a
+//! book that finds the bag full waits with the pending deliveries.
 
+use graphite_core::CanonicalEnchant;
+use graphite_items::{UniqueItemBagDeliveryMutationError, place_unique_item_in_bag};
 use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
 
 use crate::{
-    OrdinaryEquipmentEnhancedResolverError, lock_owned_ordinary_equipment_enhanced_appraisal,
+    EnchantAppraisalError, OrdinaryEquipmentEnhancedResolverError, canonical_book_appraisal,
+    enchant_catalog_policy, lock_owned_ordinary_equipment_enhanced_appraisal,
 };
 
 #[derive(Debug, Error)]
 pub enum UniqueTransferError {
-    #[error("that equipment is not in your Tool Locker")]
+    #[error("that item is not in your Tool Locker or Item Bag")]
     NotInLocker,
     #[error("that item cannot change hands")]
     NotTransferable,
@@ -27,6 +31,10 @@ pub enum UniqueTransferError {
     EscrowMismatch,
     #[error(transparent)]
     Appraisal(#[from] OrdinaryEquipmentEnhancedResolverError),
+    #[error(transparent)]
+    BookAppraisal(#[from] EnchantAppraisalError),
+    #[error(transparent)]
+    ItemBag(#[from] UniqueItemBagDeliveryMutationError),
     #[error("database error: {0}")]
     Database(#[from] sqlx::Error),
 }
@@ -54,12 +62,12 @@ pub(crate) struct TransferableItem {
     pub appraisal: i64,
 }
 
-/// Equipment is named by its item number; everything else is a stack.
+/// Equipment and Enchant Books are named by their item number; everything else is a stack.
 pub(crate) fn parse_item_id(text: &str) -> Option<Uuid> {
     text.trim().trim_matches('`').parse().ok()
 }
 
-/// Locks an item of the player's Tool Locker that may change hands, and describes it.
+/// Locks an item of the player's Tool Locker or Item Bag that may change hands, and describes it.
 pub(crate) async fn lock_transferable(
     tx: &mut Transaction<'_, Postgres>,
     player_id: Uuid,
@@ -74,16 +82,23 @@ pub(crate) async fn lock_transferable(
         max_durability: Option<i64>,
         is_broken: bool,
         data: Value,
+        definition_key: String,
+        definition_version: i32,
+        enchant_key: Option<String>,
+        level: Option<i16>,
     }
     let row: Row = sqlx::query_as(
         "SELECT i.is_tradeable AND NOT i.is_starter AND NOT i.is_account_bound AS transferable, \
                 i.is_favorite OR i.is_protected AS marked, \
                 EXISTS (SELECT 1 FROM item_instance_soulbind_state s \
                          WHERE s.item_instance_id = i.id AND s.is_soulbound) AS soulbound, \
-                i.current_durability, i.max_durability, i.is_broken, d.data \
+                i.current_durability, i.max_durability, i.is_broken, d.data, \
+                i.definition_key, i.definition_version, b.enchant_key, b.level \
            FROM item_instances i \
            JOIN item_definition_versions d ON d.key = i.definition_key AND d.version = i.definition_version \
-          WHERE i.id = $1 AND i.owner_player_id = $2 AND i.location = 'TOOL_LOCKER' \
+           LEFT JOIN item_instance_finished_enchant_books b ON b.item_instance_id = i.id \
+          WHERE i.id = $1 AND i.owner_player_id = $2 \
+            AND i.location = CASE WHEN b.level IS NULL THEN 'TOOL_LOCKER' ELSE 'ITEM_BAG' END \
           FOR UPDATE OF i",
     )
     .bind(item_id)
@@ -91,7 +106,8 @@ pub(crate) async fn lock_transferable(
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(UniqueTransferError::NotInLocker)?;
-    if !row.transferable || row.data.get("tier").is_none() {
+    let book = row.enchant_key.as_deref().zip(row.level);
+    if !row.transferable || (book.is_none() && row.data.get("tier").is_none()) {
         return Err(UniqueTransferError::NotTransferable);
     }
     if row.soulbound {
@@ -99,6 +115,21 @@ pub(crate) async fn lock_transferable(
     }
     if row.marked {
         return Err(UniqueTransferError::Marked);
+    }
+    if let Some((key, level)) = book {
+        let (Some(enchant), Ok(level)) = (
+            CanonicalEnchant::from_persisted_key(key),
+            u8::try_from(level),
+        ) else {
+            return Err(UniqueTransferError::NotTransferable);
+        };
+        let class = enchant_catalog_policy(enchant).appraisal_class;
+        return Ok(TransferableItem {
+            label: format!("Enchant Book: {key} {level}"),
+            appraisal: canonical_book_appraisal(class, level)?.value,
+            definition_key: row.definition_key,
+            definition_version: row.definition_version,
+        });
     }
     let gear = lock_owned_ordinary_equipment_enhanced_appraisal(tx, player_id, item_id).await?;
     let mut label = format!(
@@ -145,7 +176,7 @@ pub(crate) async fn move_to_escrow(
 ) -> Result<(), UniqueTransferError> {
     let moved = sqlx::query(
         "UPDATE item_instances SET location = $3 \
-          WHERE id = $1 AND owner_player_id = $2 AND location = 'TOOL_LOCKER'",
+          WHERE id = $1 AND owner_player_id = $2 AND location IN ('TOOL_LOCKER', 'ITEM_BAG')",
     )
     .bind(item_id)
     .bind(player_id)
@@ -160,38 +191,43 @@ pub(crate) async fn move_to_escrow(
 
 async fn leave_escrow(
     tx: &mut Transaction<'_, Postgres>,
+    operation_id: Uuid,
     item_id: Uuid,
     escrow: Escrow,
     from: Uuid,
     to: Uuid,
 ) -> Result<(), UniqueTransferError> {
-    let moved = sqlx::query(
-        "UPDATE item_instances SET location = 'TOOL_LOCKER', owner_player_id = $4 \
-          WHERE id = $1 AND owner_player_id = $2 AND location = $3",
+    let place: Option<String> = sqlx::query_scalar(
+        "UPDATE item_instances i SET owner_player_id = $4, location = CASE WHEN EXISTS \
+                (SELECT 1 FROM item_instance_finished_enchant_books b WHERE b.item_instance_id = i.id) \
+                THEN i.location ELSE 'TOOL_LOCKER' END \
+          WHERE id = $1 AND owner_player_id = $2 AND location = $3 RETURNING location",
     )
     .bind(item_id)
     .bind(from)
     .bind(escrow.location())
     .bind(to)
-    .execute(&mut **tx)
+    .fetch_optional(&mut **tx)
     .await?;
-    if moved.rows_affected() != 1 {
-        return Err(UniqueTransferError::EscrowMismatch);
+    let place = place.ok_or(UniqueTransferError::EscrowMismatch)?;
+    if place == escrow.location() {
+        place_unique_item_in_bag(tx, operation_id, to, item_id, &place).await?;
     }
     Ok(())
 }
 
-/// Puts an escrowed item back into its owner's Tool Locker.
+/// Gives an escrowed item back to its owner.
 pub(crate) async fn return_from_escrow(
     tx: &mut Transaction<'_, Postgres>,
+    operation_id: Uuid,
     item_id: Uuid,
     escrow: Escrow,
     owner: Uuid,
 ) -> Result<(), UniqueTransferError> {
-    leave_escrow(tx, item_id, escrow, owner, owner).await
+    leave_escrow(tx, operation_id, item_id, escrow, owner, owner).await
 }
 
-/// Hands an escrowed item over to a new owner's Tool Locker.
+/// Hands an escrowed item over to a new owner.
 pub(crate) async fn deliver_from_escrow(
     tx: &mut Transaction<'_, Postgres>,
     operation_id: Uuid,
@@ -200,7 +236,7 @@ pub(crate) async fn deliver_from_escrow(
     from: Uuid,
     to: Uuid,
 ) -> Result<(), UniqueTransferError> {
-    leave_escrow(tx, item_id, escrow, from, to).await?;
+    leave_escrow(tx, operation_id, item_id, escrow, from, to).await?;
     sqlx::query(
         "INSERT INTO asset_events (id, operation_id, player_id, event_kind, payload) \
          VALUES ($1, $2, $3, 'EQUIPMENT_TRANSFERRED', $4)",

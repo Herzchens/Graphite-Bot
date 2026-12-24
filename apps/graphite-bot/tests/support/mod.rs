@@ -53,6 +53,8 @@ pub struct Post {
     pub ephemeral: bool,
     pub components: Value,
     pub allowed_mentions: Value,
+    /// PNG files sent with it.
+    pub pictures: u64,
 }
 
 /// Everything a person reads: the text, then each embed. Refuses what Discord refuses.
@@ -91,6 +93,8 @@ struct Shared {
     posts: Mutex<Vec<Post>>,
     commands: Mutex<Vec<Value>>,
     reactions: Mutex<Vec<(u64, String)>>,
+    /// Whether channels refuse files, as without the Attach Files permission.
+    no_files: AtomicBool,
     arrived: Notify,
     events: broadcast::Sender<(String, Value)>,
     sequence: AtomicU64,
@@ -179,6 +183,30 @@ fn clip() -> Vec<u8> {
     clip
 }
 
+/// A message sent with files: its JSON part, with the number of PNG files as `pictures`.
+fn form(body: &[u8]) -> Value {
+    let find = |from: usize, what: &[u8]| {
+        body[from..]
+            .windows(what.len())
+            .position(|window| window == what)
+            .map(|at| from + at)
+    };
+    let part = || {
+        let name = find(0, b"name=\"payload_json\"")?;
+        let start = find(name, b"\r\n\r\n")? + 4;
+        serde_json::from_slice(&body[start..find(start, b"\r\n--")?]).ok()
+    };
+    let mut data: Value = part().unwrap_or(Value::Null);
+    if data.is_object() {
+        let files = body
+            .windows(8)
+            .filter(|window| *window == b"\x89PNG\r\n\x1a\n")
+            .count();
+        data["pictures"] = json!(files);
+    }
+    data
+}
+
 fn voice_state(user: u64, channel: Option<u64>, mute: bool) -> Value {
     json!({
         "guild_id": GUILD.to_string(), "channel_id": channel.map(|id| id.to_string()),
@@ -213,7 +241,7 @@ async fn serve_rest(shared: Arc<Shared>, stream: TcpStream) -> std::io::Result<(
         stream.read_exact(&mut body).await?;
         let mut words = head.split_whitespace();
         let (method, target) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
-        let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        let body: Value = serde_json::from_slice(&body).unwrap_or_else(|_| form(&body));
         if target.starts_with("/translate_tts") {
             let clip = clip();
             let head = format!("HTTP/1.1 200 X\r\nContent-Length: {}\r\n\r\n", clip.len());
@@ -317,6 +345,7 @@ fn route(shared: &Shared, method: &str, target: &str, body: &Value) -> (u16, Val
                 ephemeral: true,
                 components: body["components"].clone(),
                 allowed_mentions: body["allowed_mentions"].clone(),
+                pictures: body["pictures"].as_u64().unwrap_or(0),
             });
             (200, message(shared.snowflake(), CHANNEL, BOT, content))
         }
@@ -374,8 +403,17 @@ fn route(shared: &Shared, method: &str, target: &str, body: &Value) -> (u16, Val
                 ephemeral: data["flags"].as_u64().unwrap_or(0) & 64 != 0,
                 components: data["components"].clone(),
                 allowed_mentions: data["allowed_mentions"].clone(),
+                pictures: body["pictures"].as_u64().unwrap_or(0),
             });
             (204, Value::Null)
+        }
+        ("POST", ["channels", _, "messages"])
+            if body["pictures"].as_u64() > Some(0) && shared.no_files.load(Ordering::Relaxed) =>
+        {
+            (
+                403,
+                json!({"code": 50013, "message": "Missing Permissions"}),
+            )
         }
         ("POST", ["channels", _, "messages"]) => {
             // Discord refuses these, and a bot that ignores the error would look silent.
@@ -395,6 +433,7 @@ fn route(shared: &Shared, method: &str, target: &str, body: &Value) -> (u16, Val
                 ephemeral: false,
                 components: body["components"].clone(),
                 allowed_mentions: body["allowed_mentions"].clone(),
+                pictures: body["pictures"].as_u64().unwrap_or(0),
             });
             (200, message(shared.snowflake(), number(1), BOT, content))
         }
@@ -591,6 +630,7 @@ impl World {
             posts: Mutex::default(),
             commands: Mutex::default(),
             reactions: Mutex::default(),
+            no_files: AtomicBool::new(false),
             arrived: Notify::new(),
             events: broadcast::channel(65_536).0,
             sequence: AtomicU64::new(0),
@@ -837,6 +877,18 @@ impl World {
             .content
     }
 
+    /// Like `say`, with everything that came with the answer.
+    pub async fn say_post(&self, from: u64, text: &str) -> Post {
+        let mark = self.mark();
+        let id = self.type_in(CHANNEL, from, text);
+        self.wait_for(mark, text, |post| post.reply_to == Some(id))
+            .await
+    }
+
+    pub fn refuse_files(&self, refuse: bool) {
+        self.shared.no_files.store(refuse, Ordering::Relaxed);
+    }
+
     pub async fn say(&self, from: u64, text: &str) -> String {
         self.say_in(CHANNEL, from, text).await
     }
@@ -904,6 +956,10 @@ impl World {
 
     /// Runs a slash command without waiting; returns the interaction id.
     pub fn slash_quietly(&self, from: u64, name: &str, options: &Value) -> u64 {
+        self.slash_in(CHANNEL, from, name, options)
+    }
+
+    pub fn slash_in(&self, channel: u64, from: u64, name: &str, options: &Value) -> u64 {
         let id = self.shared.snowflake();
         let mut who = member();
         who["user"] = user(from);
@@ -912,8 +968,8 @@ impl World {
             json!({
                 "id": id.to_string(), "application_id": BOT.to_string(), "type": 2,
                 "data": {"id": "7000", "name": name, "type": 1, "options": options},
-                "guild_id": GUILD.to_string(), "channel_id": CHANNEL.to_string(),
-                "channel": text_channel(CHANNEL), "member": who, "token": format!("token{id}"),
+                "guild_id": GUILD.to_string(), "channel_id": channel.to_string(),
+                "channel": text_channel(channel), "member": who, "token": format!("token{id}"),
                 "version": 1, "app_permissions": EVERYTHING, "locale": "en-US",
                 "guild_locale": "en-US", "entitlements": [],
                 "authorizing_integration_owners": {"0": GUILD.to_string()}, "context": 0,

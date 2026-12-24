@@ -282,6 +282,19 @@ impl Squad {
                 // A job of an earlier round, whose end got lost, is not part of this one.
                 self.ask(a, "g smelt stop").await;
                 self.ask(a, "g smelt claim").await;
+                // The bot may have been killed before it heard either command.
+                let old: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM service_jobs j JOIN players p ON p.id = j.player_id \
+                      WHERE p.discord_user_id = $1 AND j.service_kind = 'SMELT' \
+                        AND j.state = 'RUNNING'",
+                )
+                .bind(i64::try_from(a).unwrap())
+                .fetch_one(&self.world.pool)
+                .await
+                .unwrap();
+                if old > 0 {
+                    return Outcome::Idle;
+                }
                 let before = (
                     self.held(a, "resource.ore.copper").await,
                     self.held(a, "resource.ingot.copper").await,

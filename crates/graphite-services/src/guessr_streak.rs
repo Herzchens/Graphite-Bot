@@ -1,6 +1,6 @@
-//! Guessr Streak Solo (Spec §93.15): name flags until the first miss, settled once at the end.
+//! Guessr Streak Solo (Spec §93.15): answer until the first miss, settled once at the end.
 //!
-//! PROPOSED: the family is Flag only. Each question allows one guess within 60 s; a correct answer
+//! PROPOSED: all families are mixed. Each question allows one guess within 60 s; a correct answer
 //! continues the run and a wrong or late answer ends it. Difficulty follows the streak (0-4 Easy,
 //! 5-9 Normal, 10-14 Hard, 15+ Expert) with no repeats; if a tier has run out the next unused item
 //! of the language is used, and a run that exhausts the language pack ends as a completed run.
@@ -74,7 +74,7 @@ pub enum StreakError {
     Cooldown(i64),
     #[error("too fast; wait a moment")]
     TooFast,
-    #[error("the content pack has no flags for that language")]
+    #[error("the content pack has no questions for that language")]
     EmptyPool,
     #[error("invalid stored Streak state")]
     InvalidStoredState,
@@ -109,7 +109,7 @@ fn find_item(id: &str) -> Option<&'static PackItem> {
     guessr_items().iter().find(|item| item.id == id)
 }
 
-/// Picks the next unused flag for the streak position, or `None` when the pack is exhausted.
+/// Picks the next unused item for the streak position, or `None` when the pack is exhausted.
 async fn pick_item(
     tx: &mut Transaction<'_, Postgres>,
     operation_id: Uuid,
@@ -249,7 +249,7 @@ pub async fn commit_guessr_streak_request_v1(
             .bind(player_id)
             .execute(&mut *tx)
             .await?;
-            receipt.prompt.clone_from(&item.prompt);
+            receipt.prompt = item.question();
         }
         (StreakInput::Answer(_), None) => return Err(StreakError::NoRun),
         (StreakInput::Answer(text), Some(row)) => {
@@ -287,7 +287,7 @@ pub async fn commit_guessr_streak_request_v1(
                 .bind(&used)
                 .execute(&mut *tx)
                 .await?;
-                receipt.prompt.clone_from(&next.prompt);
+                receipt.prompt = next.question();
             } else {
                 receipt.status = StreakStatus::Over;
                 let base = streak_money(i64::from(correct));

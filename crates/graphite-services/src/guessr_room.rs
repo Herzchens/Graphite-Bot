@@ -1,8 +1,8 @@
-//! Guessr Co-op and Room (Spec §93.15) for flags, NON_MONETARY, on the multiplayer match container.
+//! Guessr Co-op and Room (Spec §93.15), NON_MONETARY, on the multiplayer match container.
 //!
-//! PROPOSED: both modes play five rounds of one flag each, 60 s per round, 2-8 players. Co-op is
+//! PROPOSED: both modes play five rounds of one question each, 60 s per round, 2-8 players. Co-op is
 //! one shared guess after discussion: any member submits it with `guess`, no earlier than 10 s
-//! after the flag appears, and the first submission is the team's only guess (a correct one scores
+//! after the question appears, and the first submission is the team's only guess (a correct one scores
 //! the round for the team). Room uses private guesses (slash command only): each player guesses
 //! once per round, the round locks when every player still in the room has guessed or the 60 s run
 //! out, and then all answers are revealed together (reveal-after-lock) and each correct player scores
@@ -321,7 +321,7 @@ async fn ask(
     Ok(GuessrRoomEvent::Question {
         round,
         rounds: current.rounds,
-        prompt: item.prompt.clone(),
+        prompt: item.question(),
         seconds: ROUND_SECONDS,
     })
 }
@@ -622,7 +622,7 @@ pub async fn guessr_room_guess_v1(
     if current.mode == GuessrRoomMode::CoOp {
         if current.elapsed_ms < DISCUSSION_SECONDS * 1_000 {
             return Err(BombError::BadStatement(
-                "discuss first: the shared guess opens 10 seconds after the flag",
+                "discuss first: the shared guess opens 10 seconds after the question",
             ));
         }
         sqlx::query(

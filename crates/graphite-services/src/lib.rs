@@ -248,7 +248,7 @@ pub use bait_selection::{
 pub use bomb_party::{
     BombError, BombEvent, bomb_party_channel_active, bomb_party_create_v1, bomb_party_join_v1,
     bomb_party_leave_v1, bomb_party_load_active_v1, bomb_party_start_v1, bomb_party_submit_v1,
-    bomb_party_sweep_v1,
+    bomb_party_sweep_v1, prepare_game_content,
 };
 pub use catch_lots::{CatchExtractionError, CatchExtractionReceiptV1, commit_catch_extraction_v1};
 pub use catch_sale::{

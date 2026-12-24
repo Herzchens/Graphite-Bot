@@ -1,4 +1,4 @@
-//! Daily Guessr (Spec §93.15): five flag challenges per account and Asia/Bangkok day, paying up to
+//! Daily Guessr (Spec §93.15): five challenges per account and Asia/Bangkok day, paying up to
 //! 4,000 base Money once from the Daily singleton pool.
 //!
 //! PROPOSED: the set is a pure function of account, day and language (versioned `v1`): one item
@@ -49,7 +49,7 @@ const fn daily_money(correct: i64) -> i64 {
 }
 
 /// The five items of a new board, no repeats, from the opening request's private random root. They
-/// are stored with the board, so a day's flags never change and cannot be worked out beforehand.
+/// are stored with the board, so a day's questions never change and cannot be worked out beforehand.
 fn daily_items(seed: &[u8; 32], lang: &str) -> Option<Vec<&'static PackItem>> {
     let mut chosen: Vec<&'static PackItem> = Vec::with_capacity(ROUNDS);
     for (slot, tier) in TIERS.iter().enumerate() {
@@ -191,7 +191,7 @@ pub async fn commit_daily_guessr_request_v1(
         receipt.status = StreakStatus::Over;
         receipt.round = i16::try_from(ROUNDS).map_err(|_| StreakError::InvalidStoredState)?;
     } else if matches!(input, StreakInput::Start(_)) && !expired {
-        receipt.prompt.clone_from(&current(round)?.prompt);
+        receipt.prompt = current(round)?.question();
     } else {
         // An answer, or a start that finds the open question late: settle what is due.
         let item = current(round)?;
@@ -241,7 +241,7 @@ pub async fn commit_daily_guessr_request_v1(
             .await?;
         } else {
             receipt.round = next_round + 1;
-            receipt.prompt.clone_from(&current(next_round)?.prompt);
+            receipt.prompt = current(next_round)?.question();
             sqlx::query(
                 "UPDATE minigame_daily_guessr SET round = $3, correct = $4, \
                  expires_at = clock_timestamp() + interval '60 seconds', \

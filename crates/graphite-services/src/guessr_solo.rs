@@ -1,7 +1,7 @@
-//! Guessr Solo (Spec §93.15): one-round "name the flag", rewarded on the shared Minigame envelope.
+//! Guessr Solo (Spec §93.15): one question, one guess, rewarded on the shared Minigame envelope.
 //!
-//! PROPOSED: only the Flag family exists (pack data is Wikidata country flags). A round has a single
-//! guess, so a wrong answer ends it with no reward and flags cannot be brute-forced by retrying.
+//! PROPOSED: the families are flags, capitals and pictures. A round has a single
+//! guess, so a wrong answer ends it with no reward and answers cannot be brute-forced by retrying.
 //! Reward base is the difficulty anchor (Easy 600, Normal 900, Hard 1,200, Expert 1,500) reduced by
 //! 15% of the base per reveal down to a 40% floor, rounded to the nearest 50. The spec's score-band
 //! factor has no meaning for an exact-match answer, so a correct answer uses factor 1.00. Daily
@@ -104,7 +104,7 @@ pub enum GuessrError {
     TooFast,
     #[error("no more reveals")]
     NoMoreReveals,
-    #[error("the content pack has no flag for that choice")]
+    #[error("the content pack has no question for that choice")]
     EmptyPool,
     #[error("invalid stored Guessr state")]
     InvalidStoredState,
@@ -230,14 +230,14 @@ pub async fn commit_guessr_request_v1(
         (GuessrInput::Start(..), Some(_)) if !expired => return Err(GuessrError::RoundOpen),
         (GuessrInput::Start(language, difficulty), _) => {
             let item = start(&mut tx, operation_id, player_id, language, difficulty).await?;
-            receipt.prompt.clone_from(&item.prompt);
+            receipt.prompt = item.question();
         }
         (_, None) => return Err(GuessrError::NoRound),
         (_, Some(row)) if expired => {
             let item = find_item(&row.try_get::<String, _>("item_id")?)
                 .ok_or(GuessrError::InvalidStoredState)?;
             receipt.status = GuessrStatus::Expired;
-            receipt.prompt.clone_from(&item.prompt);
+            receipt.prompt = item.question();
             receipt.answer = Some(item.answer.clone());
             close(&mut tx, player_id).await?;
         }
@@ -248,7 +248,7 @@ pub async fn commit_guessr_request_v1(
             let item = find_item(&row.try_get::<String, _>("item_id")?)
                 .ok_or(GuessrError::InvalidStoredState)?;
             let mut reveals: i16 = row.try_get("reveals")?;
-            receipt.prompt.clone_from(&item.prompt);
+            receipt.prompt = item.question();
             match input {
                 GuessrInput::Reveal => {
                     if reveals >= MAX_REVEALS {
