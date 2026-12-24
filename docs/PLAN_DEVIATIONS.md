@@ -4276,3 +4276,9 @@ Migration 0104. PROPOSED values:
 Every service locks a `players` row with `FOR NO KEY UPDATE`; only account deletion uses `FOR UPDATE`. Each open operation holds a key-share lock on its player through the foreign key. `FOR UPDATE` waits for that lock, so a trade that returned escrow could deadlock with another command of the same player. `NO KEY UPDATE` still excludes every other service that locks the player.
 
 `apps/graphite-bot/tests/ecosystem.rs` found this. It is an ignored test that runs a crowd of simulated players, deliberate races, operator rollbacks and a bot restart on the fake Discord server, then checks Money, escrow, equipment, clan and deadlock invariants. Run it with `cargo test -p graphite-bot --features e2e --test ecosystem -- --ignored --nocapture`; `GRAPHITE_SIM_PLAYERS`, `GRAPHITE_SIM_SECONDS` and `GRAPHITE_SIM_SEED` change its size.
+
+Account deletion locks the player before it writes its operation row. Two confirmations sent at once otherwise both hold the key-share lock and wait for each other forever.
+
+The simulated players have one of eight natures (pace, patience, curiosity, clumsiness, absences, amounts). Eight squads of four accounts in `tests/ecosystem/raid.rs` try 21 ways to cheat, among them double spending, replayed messages, stolen buttons, swapped trade offers, one item in several places, frozen accounts, fresh accounts, operator commands, malformed input and floods. Six passive accounts must keep everything they do not sell. The report lists how often each trick was tried, how often it reached a working system and how often it paid off; any success fails the test. Response times depend on the machine, so a run beside other heavy work can fail on slow answers alone.
+
+Typed text loses NUL characters before anything reads it, because PostgreSQL text cannot store them.

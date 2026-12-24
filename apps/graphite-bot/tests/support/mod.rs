@@ -840,6 +840,12 @@ impl World {
             .content
     }
 
+    /// Sends the bot a direct message without waiting for anything.
+    pub fn dm_quietly(&self, from: u64, text: &str) {
+        let data = message(self.shared.snowflake(), from + DM_OFFSET, from, text);
+        self.emit("MESSAGE_CREATE", data);
+    }
+
     /// Runs a slash command and returns the bot's answer.
     pub async fn slash(&self, from: u64, name: &str, options: Value) -> Post {
         let mark = self.mark();
