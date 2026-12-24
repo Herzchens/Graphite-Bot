@@ -884,7 +884,11 @@ impl App {
         }
         if matches!(
             request.id,
-            CommandId::ItemBag | CommandId::CatchBag | CommandId::Fish | CommandId::Sell
+            CommandId::ItemBag
+                | CommandId::CatchBag
+                | CommandId::Aquarium
+                | CommandId::Fish
+                | CommandId::Sell
         ) && let Err(error) = graphite_services::claim_pending_deliveries_v1(
             self.store.pool(),
             request.discord_user_id,
@@ -896,7 +900,7 @@ impl App {
         }
         match request.id {
             CommandId::Help => Reply::private(
-                "Active commands: /help, /tos, /register, /profile [user], /stats, /level, /activity, /achievements, /notifications, /balance, /bank, /transactions, /itembag, /catchbag, /locker, /equipment, /equip, /unequip, /item, /unbind, /storage, /discard, /trash, /open, /lottery, /settings, /chatxp, /fish, /bait, /mine [depth], /quest, /leaderboard, /market, /trade, /autominer, /autofisher, /clan, /minigame, /trivia, /wordchain, /wordle, /hangman, /typing, /guessr, /mathrush, /bombparty, /twotruths, /werewolf, /events, /case, /appeal, /config, /forge, /repair, /smelt, /upgrade, /soulbind, /rebirth, /enchant, /combine, /master, /reroll, /slot, /npc, /shop, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, a bot mention, or the one your server chose.",
+                "Active commands: /help, /tos, /register, /profile [user], /stats, /level, /activity, /achievements, /notifications, /balance, /bank, /transactions, /itembag, /catchbag, /aquarium, /pokedex, /locker, /equipment, /equip, /unequip, /item, /unbind, /storage, /discard, /trash, /open, /lottery, /settings, /chatxp, /fish, /bait, /mine [depth], /quest, /leaderboard, /market, /trade, /autominer, /autofisher, /clan, /minigame, /trivia, /wordchain, /wordle, /hangman, /typing, /guessr, /mathrush, /bombparty, /twotruths, /werewolf, /events, /case, /appeal, /config, /forge, /repair, /smelt, /upgrade, /soulbind, /rebirth, /enchant, /combine, /master, /reroll, /slot, /npc, /shop, /buy, /sell (items or `catch`), /pay. Text prefixes: g, graphite, a bot mention, or the one your server chose.",
             ),
             CommandId::Tos => self.tos_reply().await,
             CommandId::Register => {
@@ -951,6 +955,15 @@ impl App {
             CommandId::Transactions => self.transactions_reply(request.discord_user_id).await,
             CommandId::ItemBag => self.item_bag_reply(request.discord_user_id).await,
             CommandId::CatchBag => self.catch_bag_reply(request.discord_user_id).await,
+            CommandId::Aquarium => {
+                self.aquarium_reply(
+                    request.discord_user_id,
+                    request.external_request_key,
+                    request.payload,
+                )
+                .await
+            }
+            CommandId::Pokedex => self.pokedex_reply(request.discord_user_id).await,
             CommandId::Locker => self.locker_reply(request.discord_user_id).await,
             CommandId::Equipment => self.equipment_reply(request.discord_user_id).await,
             CommandId::Equip => {
@@ -1498,6 +1511,121 @@ impl App {
         }
     }
 
+    async fn aquarium_reply(
+        &self,
+        discord_user_id: u64,
+        external_request_key: String,
+        payload: CommandPayload,
+    ) -> Reply {
+        use graphite_services::{AquariumError, AquariumMove};
+        use std::fmt::Write as _;
+        const USAGE: &str = "Usage: `/aquarium`, or `/aquarium move:<store|take> fish:<fish ID>`.";
+        let CommandPayload::Words(args) = payload else {
+            return Reply::private(USAGE);
+        };
+        let words: Vec<&str> = args.split_whitespace().collect();
+        let failed = |error: AquariumError| match error {
+            AquariumError::Database(error) => internal_error("open your Aquarium", error),
+            error => Reply::private(format!("Aquarium: {error}.")),
+        };
+        if words.is_empty() {
+            return match graphite_services::load_aquarium_v1(self.store.pool(), discord_user_id)
+                .await
+            {
+                Ok(view) => {
+                    let mut content = format!(
+                        "Aquarium Lv{} — {}/{} fish. True death never touches them.",
+                        view.level,
+                        view.fish.len(),
+                        view.slots
+                    );
+                    for fish in view.fish.iter().take(DISPLAY_ITEM_LIMIT) {
+                        write!(
+                            content,
+                            "\n{} [{}] — {:.3} kg — `{}`",
+                            fish_name(&fish.definition_key),
+                            fish.rarity,
+                            fish.weight_grams as f64 / 1000.0,
+                            fish.id
+                        )
+                        .expect("writing to a String cannot fail");
+                    }
+                    if view.fish.len() > DISPLAY_ITEM_LIMIT {
+                        content.push_str("\n… (lighter fish are not listed)");
+                    }
+                    Reply::private(content)
+                }
+                Err(error) => failed(error),
+            };
+        }
+        let [direction, fish] = words[..] else {
+            return Reply::private(USAGE);
+        };
+        let moved = match direction.to_ascii_lowercase().as_str() {
+            "store" => AquariumMove::Store,
+            "take" => AquariumMove::Take,
+            _ => return Reply::private(USAGE),
+        };
+        let Ok(fish) = fish.trim_matches('`').parse::<Uuid>() else {
+            return Reply::private(USAGE);
+        };
+        let tx = match self.store.pool().begin().await {
+            Ok(tx) => tx,
+            Err(error) => return internal_error("open your Aquarium", error),
+        };
+        match graphite_services::commit_aquarium_move_v1(
+            tx,
+            discord_user_id,
+            &external_request_key,
+            fish,
+            moved,
+        )
+        .await
+        {
+            Ok(receipt) => Reply::private(format!(
+                "{} is now in the {}. Aquarium: {}/{} fish.",
+                fish_name(&receipt.definition_key),
+                match moved {
+                    AquariumMove::Store => "Aquarium",
+                    AquariumMove::Take => "Catch Bag",
+                },
+                receipt.used,
+                receipt.slots
+            )),
+            Err(error) => failed(error),
+        }
+    }
+
+    async fn pokedex_reply(&self, discord_user_id: u64) -> Reply {
+        use std::fmt::Write as _;
+        match graphite_services::load_pokedex_v1(self.store.pool(), discord_user_id).await {
+            Ok(entries) => {
+                let found = entries.iter().filter(|entry| entry.caught > 0).count();
+                let mut content = format!("Pokédex — {found}/{} species", entries.len());
+                for entry in entries.iter().filter(|entry| entry.caught > 0) {
+                    write!(
+                        content,
+                        "\n{} [{}] — {} caught, best {:.3} kg",
+                        fish_name(&entry.definition_key),
+                        entry.rarity,
+                        entry.caught,
+                        entry.best_weight_grams as f64 / 1000.0
+                    )
+                    .expect("writing to a String cannot fail");
+                }
+                if found < entries.len() {
+                    write!(content, "\n??? × {}", entries.len() - found)
+                        .expect("writing to a String cannot fail");
+                }
+                Reply::private(content)
+            }
+            Err(graphite_services::AquariumError::Database(error)) => {
+                internal_error("open your Pokédex", error)
+            }
+            Err(error) => Reply::private(format!("Pokédex: {error}.")),
+        }
+    }
+
     async fn locker_reply(&self, discord_user_id: u64) -> Reply {
         match self.items.locker(discord_user_id).await {
             Ok(items) if items.is_empty() => Reply::private("Tool Locker is empty."),
@@ -1658,6 +1786,7 @@ impl App {
                 StorageTrack::ItemBag => ("Item Bag", |slots| format!("{slots} slots")),
                 StorageTrack::CatchBag => ("Catch Bag", |grams| format!("{} kg", grams / 1_000)),
                 StorageTrack::Wallet => ("Wallet", |money| format!("{money} Money")),
+                StorageTrack::Aquarium => ("Aquarium", |slots| format!("{slots} fish")),
             };
             format!(
                 "{name} Lv {}: {} → {} for {} Money",
@@ -1676,6 +1805,7 @@ impl App {
             Some(word) if word == "itembag" || word == "item" => Some(StorageTrack::ItemBag),
             Some(word) if word == "catchbag" || word == "catch" => Some(StorageTrack::CatchBag),
             Some(word) if word == "wallet" => Some(StorageTrack::Wallet),
+            Some(word) if word == "aquarium" => Some(StorageTrack::Aquarium),
             Some(_) => return Reply::private(USAGE),
         };
         let price = words.last().and_then(|word| word.parse::<i64>().ok());
@@ -4989,6 +5119,23 @@ fn named_options(options: &[serenity::all::CommandDataOption]) -> String {
         .join(" ")
 }
 
+/// "Giant Grouper" from `fishing.fish.giant_grouper`.
+fn fish_name(definition_key: &str) -> String {
+    definition_key
+        .rsplit('.')
+        .next()
+        .unwrap_or(definition_key)
+        .split('_')
+        .map(|word| {
+            let mut letters = word.chars();
+            letters.next().map_or_else(String::new, |first| {
+                first.to_ascii_uppercase().to_string() + letters.as_str()
+            })
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn option_words(options: &[serenity::all::CommandDataOption], order: &[&str]) -> String {
     order
         .iter()
@@ -8114,6 +8261,7 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
         }
         CommandId::Item => CommandPayload::Words(option_words(options, &["item_id", "mark"])),
         CommandId::Storage => CommandPayload::Words(option_words(options, &["upgrade", "confirm"])),
+        CommandId::Aquarium => CommandPayload::Words(option_words(options, &["move", "fish"])),
         CommandId::Discard => CommandPayload::Words(option_words(options, &["item", "quantity"])),
         CommandId::Trash => CommandPayload::Words(option_words(options, &["restore"])),
         CommandId::Master => {
@@ -8426,6 +8574,7 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
         }
         CommandId::Bank => CommandPayload::Bank(parse_text_bank_request(args)),
         CommandId::Item
+        | CommandId::Aquarium
         | CommandId::Storage
         | CommandId::Discard
         | CommandId::Trash
@@ -8685,6 +8834,19 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
         CreateCommand::new("transactions").description("Show recent immutable Money ledger lines"),
         CreateCommand::new("itembag").description("Show Item Bag capacity and stored stacks"),
         CreateCommand::new("catchbag").description("Show CatchBag weight and catches"),
+        CreateCommand::new("aquarium")
+            .description("Show your Aquarium, or move a fish in or out")
+            .add_option(
+                CreateCommandOption::new(CommandOptionType::String, "move", "Which way to move")
+                    .add_string_choice("Store from the Catch Bag", "store")
+                    .add_string_choice("Take back to the Catch Bag", "take"),
+            )
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::String,
+                "fish",
+                "Fish ID shown by /catchbag or /aquarium",
+            )),
+        CreateCommand::new("pokedex").description("Show the fish species you have caught by hand"),
         CreateCommand::new("locker").description("Show death-safe Tool Locker equipment"),
         CreateCommand::new("equipment").description("Show currently equipped loadout"),
         item_id_command("equip", "Equip an item instance from Tool Locker"),
@@ -8773,12 +8935,13 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
             .add_option(profile_section_option("show", "Show one profile section"))
             .add_option(profile_section_option("hide", "Hide one profile section")),
         CreateCommand::new("storage")
-            .description("Show or buy Wallet, Item Bag and Catch Bag capacity")
+            .description("Show or buy Wallet, Item Bag, Catch Bag and Aquarium capacity")
             .add_option(
                 CreateCommandOption::new(CommandOptionType::String, "upgrade", "What to upgrade")
                     .add_string_choice("Item Bag", "itembag")
                     .add_string_choice("Catch Bag", "catchbag")
-                    .add_string_choice("Wallet", "wallet"),
+                    .add_string_choice("Wallet", "wallet")
+                    .add_string_choice("Aquarium", "aquarium"),
             )
             .add_option(
                 CreateCommandOption::new(
@@ -9219,6 +9382,9 @@ fn spawn_bank_interest_worker(bank_interest: BankInterestService, store: PgStore
             interval.tick().await;
             if let Err(error) = graphite_services::expire_trades(store.pool()).await {
                 error!(%error, "trade timeout sweep failed");
+            }
+            if let Err(error) = graphite_services::pause_hard_frozen_jobs_v1(store.pool()).await {
+                error!(%error, "hard freeze pause sweep failed");
             }
             if let Err(error) = graphite_services::expire_trash_v1(store.pool()).await {
                 error!(%error, "trash expiry sweep failed");

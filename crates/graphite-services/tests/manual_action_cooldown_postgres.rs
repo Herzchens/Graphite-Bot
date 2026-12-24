@@ -5,7 +5,7 @@ use graphite_store::PgStore;
 use uuid::Uuid;
 
 #[tokio::test]
-async fn cooldown_arms_blocks_expires_and_isolates_actions() {
+async fn cooldown_arms_blocks_expires_and_covers_switching_activity() {
     let Some(store) = test_store().await else {
         return;
     };
@@ -42,7 +42,37 @@ async fn cooldown_arms_blocks_expires_and_isolates_actions() {
     assert!((1..=10_000).contains(&remaining_millis));
     tx.rollback().await.unwrap();
 
-    // A different action is independent.
+    // Switching takes the full base even when speed bonuses made the same activity ready.
+    sqlx::query(
+        "UPDATE player_manual_action_cooldowns SET ready_at = now(), \
+            updated_at = now() - interval '8 seconds' WHERE player_id = $1",
+    )
+    .bind(player_id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let mut tx = store.pool().begin().await.unwrap();
+    let switched = enforce_and_arm_manual_action_cooldown(
+        &mut tx,
+        second,
+        player_id,
+        ManualActionKind::Mine,
+        7_500,
+    )
+    .await;
+    assert!(matches!(
+        switched,
+        Err(ManualActionCooldownError::Active { remaining_millis }) if remaining_millis <= 2_000
+    ));
+    tx.rollback().await.unwrap();
+    sqlx::query(
+        "UPDATE player_manual_action_cooldowns \
+            SET updated_at = now() - interval '10 seconds' WHERE player_id = $1",
+    )
+    .bind(player_id)
+    .execute(store.pool())
+    .await
+    .unwrap();
     let mut tx = store.pool().begin().await.unwrap();
     enforce_and_arm_manual_action_cooldown(
         &mut tx,

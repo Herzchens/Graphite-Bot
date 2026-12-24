@@ -90,6 +90,7 @@ impl PendingManualFishingCastV1<'_> {
         Ok(manual_fishing_rod_cooldown_v3(
             loadout.lure,
             loadout.gold_rod,
+            self.event_speed_bp,
         )?)
     }
 
@@ -463,6 +464,7 @@ impl PendingManualFishingCastV1<'_> {
             loadout,
             bait_settlement,
             cooldown_millis: cooldown.cooldown_millis,
+            event_speed_bp: self.event_speed_bp,
             multicatch_count,
             school_quantity,
             unbreaking_wear,

@@ -1,4 +1,4 @@
-//! Wallet, Item Bag and Catch Bag capacity upgrades (Spec §77.2), paid in Money, without a maximum.
+//! Wallet, Item Bag, Catch Bag and Aquarium capacity upgrades (Spec §77.2), paid in Money, without a maximum.
 
 use graphite_economy::{WalletSpendError, WalletSpendRequest, apply_wallet_spend};
 use graphite_items::{ItemError, catch_bag_capacity_grams, item_bag_capacity_slots};
@@ -24,11 +24,12 @@ pub enum StorageTrack {
     ItemBag,
     CatchBag,
     Wallet,
+    Aquarium,
 }
 
 impl StorageTrack {
-    /// `round1000` of 20,000 × L^1.55 (Item Bag), 25,000 × L^1.60 (Catch Bag) or 30,000 × L^1.70
-    /// (Wallet).
+    /// `round1000` of 20,000 × L^1.55 (Item Bag), 25,000 × L^1.60 (Catch Bag), 30,000 × L^1.70
+    /// (Wallet) or 15,000 × L^1.65 (Aquarium).
     fn cost(self, target_level: i64) -> Option<i64> {
         let level = u64::try_from(target_level)
             .ok()
@@ -37,13 +38,14 @@ impl StorageTrack {
             Self::ItemBag => rounded_twentieth_power(20, level, 31),
             Self::CatchBag => rounded_twentieth_power(25, level, 32),
             Self::Wallet => rounded_twentieth_power(30, level, 34),
+            Self::Aquarium => rounded_twentieth_power(15, level, 33),
         }?;
         i64::try_from(thousands).ok()?.checked_mul(1_000)
     }
 }
 
 /// What the next level of one track gives and costs. Capacity is slots, grams
-/// (Catch Bag) or Money (Wallet).
+/// (Catch Bag), Money (Wallet) or fish (Aquarium).
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct StorageUpgradeQuote {
     pub track: StorageTrack,
@@ -97,6 +99,9 @@ fn quote(track: StorageTrack, level: i64) -> Result<StorageUpgradeQuote, Storage
             .and_then(|slots| i64::try_from(slots).map_err(|_| ItemError::ArithmeticOverflow)),
         StorageTrack::CatchBag => catch_bag_capacity_grams(level),
         StorageTrack::Wallet => wallet_capacity(level).ok_or(ItemError::ArithmeticOverflow),
+        StorageTrack::Aquarium => {
+            crate::aquarium::aquarium_slots(level).ok_or(ItemError::ArithmeticOverflow)
+        }
     };
     let next = level
         .checked_add(1)
@@ -118,8 +123,9 @@ pub async fn storage_upgrade_quotes_v1(
 ) -> Result<Vec<StorageUpgradeQuote>, StorageUpgradeError> {
     let actor =
         i64::try_from(discord_user_id).map_err(|_| StorageUpgradeError::SnowflakeOutOfRange)?;
-    let (item_bag, catch_bag, wallet): (i64, i64, i64) = sqlx::query_as(
-        "SELECT s.item_bag_level, s.catch_bag_level, s.wallet_level FROM player_storage_profiles s \
+    let (item_bag, catch_bag, wallet, aquarium): (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT s.item_bag_level, s.catch_bag_level, s.wallet_level, s.aquarium_level \
+           FROM player_storage_profiles s \
            JOIN players p ON p.id = s.player_id WHERE p.discord_user_id = $1",
     )
     .bind(actor)
@@ -130,6 +136,7 @@ pub async fn storage_upgrade_quotes_v1(
         quote(StorageTrack::ItemBag, item_bag)?,
         quote(StorageTrack::CatchBag, catch_bag)?,
         quote(StorageTrack::Wallet, wallet)?,
+        quote(StorageTrack::Aquarium, aquarium)?,
     ])
 }
 
@@ -199,8 +206,9 @@ pub async fn commit_storage_upgrade_request_v1(
     };
     // Player and balance before storage, the order every delivery uses.
     graphite_economy::lock_new_wallet_spend_context(&mut tx, operation_id, player_id).await?;
-    let (item_bag, catch_bag, wallet): (i64, i64, i64) = sqlx::query_as(
-        "SELECT item_bag_level, catch_bag_level, wallet_level FROM player_storage_profiles \
+    let (item_bag, catch_bag, wallet, aquarium): (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT item_bag_level, catch_bag_level, wallet_level, aquarium_level \
+           FROM player_storage_profiles \
           WHERE player_id = $1 FOR UPDATE",
     )
     .bind(player_id)
@@ -212,6 +220,7 @@ pub async fn commit_storage_upgrade_request_v1(
             StorageTrack::ItemBag => item_bag,
             StorageTrack::CatchBag => catch_bag,
             StorageTrack::Wallet => wallet,
+            StorageTrack::Aquarium => aquarium,
         },
     )?;
     if bought.money_cost != confirmed_money_cost {
@@ -239,6 +248,10 @@ pub async fn commit_storage_upgrade_request_v1(
         }
         StorageTrack::Wallet => {
             "UPDATE player_storage_profiles SET wallet_level = wallet_level + 1, \
+                    updated_at = now() WHERE player_id = $1"
+        }
+        StorageTrack::Aquarium => {
+            "UPDATE player_storage_profiles SET aquarium_level = aquarium_level + 1, \
                     updated_at = now() WHERE player_id = $1"
         }
     };
@@ -288,6 +301,7 @@ mod tests {
                 (StorageTrack::ItemBag, 20_000.0, 1.55),
                 (StorageTrack::CatchBag, 25_000.0, 1.6),
                 (StorageTrack::Wallet, 30_000.0, 1.7),
+                (StorageTrack::Aquarium, 15_000.0, 1.65),
             ] {
                 let reference = base * (level as f64).powf(power);
                 let cost = track.cost(level).unwrap();

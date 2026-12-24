@@ -1,7 +1,7 @@
 use graphite_services::{
     CaseError, EnforcementGate, RiskDimension, Verdict, enforcement_blocking_case_v1,
     enforcement_cases_v1, enforcement_escalate_v1, enforcement_open_v1, enforcement_release_v1,
-    enforcement_verdict_v1,
+    enforcement_verdict_v1, pause_hard_frozen_jobs_v1,
 };
 use graphite_store::PgStore;
 use uuid::Uuid;
@@ -96,6 +96,81 @@ async fn freezes_block_by_scope_and_sanctions_need_a_verdict() {
         Err(CaseError::NoSuchCase)
     ));
     assert_eq!(enforcement_cases_v1(pool, user).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_hard_freeze_pauses_unfinished_work_and_release_resumes_it() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let pool = store.pool();
+    let base = unique();
+    let (operator, user) = (base + 1, base + 2);
+    let player = Uuid::now_v7();
+    sqlx::query("INSERT INTO players (id, discord_user_id, status) VALUES ($1, $2, 'ACTIVE')")
+        .bind(player)
+        .bind(i64::try_from(user).unwrap())
+        .execute(pool)
+        .await
+        .unwrap();
+    // One trip still runs; the other had already finished before the freeze.
+    sqlx::query(
+        "INSERT INTO automation_trips (player_id, machine, depth_index, ends_at, drops, activity_xp) \
+         VALUES ($1, 'MINER', 0, now() + interval '1 hour', '{}', 0), \
+                ($1, 'FISHER', 0, now() - interval '1 hour', '{}', 0)",
+    )
+    .bind(player)
+    .execute(pool)
+    .await
+    .unwrap();
+    let minutes_left = async |machine: &str| -> i64 {
+        sqlx::query_scalar(
+            "SELECT ROUND(EXTRACT(EPOCH FROM ends_at - now()) / 60)::BIGINT \
+               FROM automation_trips WHERE player_id = $1 AND machine = $2",
+        )
+        .bind(player)
+        .bind(machine)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    };
+    let ten_minutes_pass = async || {
+        sqlx::query(
+            "UPDATE hard_freeze_pauses SET paused_until = paused_until - interval '10 minutes' \
+              WHERE player_id = $1",
+        )
+        .bind(player)
+        .execute(pool)
+        .await
+        .unwrap()
+        .rows_affected()
+    };
+    let case = enforcement_open_v1(pool, operator, user, RiskDimension::Account, "review")
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        enforcement_escalate_v1(pool, case.case_no, 1, false, false)
+            .await
+            .unwrap();
+    }
+    // A Soft Freeze keeps accruing.
+    pause_hard_frozen_jobs_v1(pool).await.unwrap();
+    assert_eq!(ten_minutes_pass().await, 0);
+    enforcement_escalate_v1(pool, case.case_no, 1, false, false)
+        .await
+        .unwrap();
+    pause_hard_frozen_jobs_v1(pool).await.unwrap();
+    assert_eq!(minutes_left("MINER").await, 60);
+    assert_eq!(ten_minutes_pass().await, 1);
+    pause_hard_frozen_jobs_v1(pool).await.unwrap();
+    assert_eq!(minutes_left("MINER").await, 70);
+    assert_eq!(minutes_left("FISHER").await, -60);
+    enforcement_release_v1(pool, operator, case.case_no)
+        .await
+        .unwrap();
+    pause_hard_frozen_jobs_v1(pool).await.unwrap();
+    assert_eq!(ten_minutes_pass().await, 0);
+    assert_eq!(minutes_left("MINER").await, 70);
 }
 
 async fn test_store() -> Option<PgStore> {

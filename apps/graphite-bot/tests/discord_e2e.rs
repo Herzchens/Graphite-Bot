@@ -190,13 +190,71 @@ async fn every_bait_can_be_bought_turned_on_and_used_until_it_runs_out() {
             .execute(&world.pool)
             .await
             .unwrap();
+        // A running speed event shortens this cast's cooldown from 10.0 to 9.1 seconds.
+        sqlx::query(
+            "INSERT INTO events (name, scope, family, value_bp, stack_group, duration_secs, \
+                state, ends_at, created_by) \
+             VALUES ('Speed', 'GLOBAL', 'ACTION_SPEED', 1000, $1, 3600, 'ACTIVE', \
+                now() + interval '1 hour', 1)",
+        )
+        .bind(bait)
+        .execute(&world.pool)
+        .await
+        .unwrap();
         let cast = world.slash(user, "fish", json!([])).await.content;
         assert!(cast.contains(&format!("out of {bait} Bait")), "{cast}");
+        assert!(cast.contains("Next cast in 9.1s"), "{cast}");
+        sqlx::query("UPDATE events SET state = 'ENDED', ends_at = NULL")
+            .execute(&world.pool)
+            .await
+            .unwrap();
         let status = world.slash(user, "bait", json!([])).await.content;
         assert!(status.contains(&line("off", 0)), "{status}");
     }
     let wrong = world.say(player(1), "g bait worms").await;
     assert!(wrong.contains("Unknown bait"), "{wrong}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caught_fish_moves_to_the_aquarium_and_shows_in_the_pokedex() {
+    let Some(world) = World::start("aquarium").await else {
+        return;
+    };
+    let user = player(1);
+    register(&world, &[user]).await;
+    let empty = world.say(user, "g dex").await;
+    assert!(empty.contains("0/22 species"), "{empty}");
+    let fish = uuid::Uuid::now_v7();
+    sqlx::query(
+        "WITH o AS (INSERT INTO operations (id, player_id, external_request_key, kind, state, \
+                policy_version, request_hash, rng_root) \
+             SELECT gen_random_uuid(), id, 'e2e-fish', 'MANUAL_FISHING_CAST', 'COMMITTED', 1, \
+                    decode(repeat('00', 32), 'hex'), decode(repeat('00', 32), 'hex') \
+               FROM players RETURNING id, player_id) \
+         INSERT INTO item_instances (id, definition_key, definition_version, owner_player_id, \
+                created_by_operation_id, location, catch_weight_grams) \
+         SELECT $1, 'fishing.fish.giant_grouper', 1, player_id, id, 'CATCH_BAG', 1500 FROM o",
+    )
+    .bind(fish)
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    let options = json!([
+        {"name": "move", "type": 3, "value": "store"},
+        {"name": "fish", "type": 3, "value": fish.to_string()},
+    ]);
+    let stored = world.slash(user, "aquarium", options).await.content;
+    assert!(
+        stored.contains("Giant Grouper is now in the Aquarium"),
+        "{stored}"
+    );
+    let view = world.say(user, "g aq").await;
+    assert!(
+        view.contains("1/20 fish") && view.contains("1.500 kg"),
+        "{view}"
+    );
+    let dex = world.say(user, "g dex").await;
+    assert!(dex.contains("1/22 species"), "{dex}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

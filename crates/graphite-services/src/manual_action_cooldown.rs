@@ -18,6 +18,9 @@ impl ManualActionKind {
     }
 }
 
+/// The base cooldown, which changing the activity always takes in full.
+const SWITCH_MILLIS: u32 = 10_000;
+
 #[derive(Debug, Error)]
 pub enum ManualActionCooldownError {
     #[error("manual action is on cooldown for another {remaining_millis} ms")]
@@ -51,6 +54,25 @@ pub async fn enforce_and_arm_manual_action_cooldown(
 ) -> Result<(), ManualActionCooldownError> {
     if cooldown_millis == 0 {
         return Err(ManualActionCooldownError::InvalidCooldown);
+    }
+    // Speed bonuses shorten only the wait for the same activity: switching between Mining and Fishing
+    // takes the full base from the last action (Spec, "Command cooldown semantics"). The caller holds
+    // the player's lock, so the other row cannot be armed meanwhile.
+    let switching: Option<i64> = sqlx::query_scalar(
+        "SELECT CEIL($3 - EXTRACT(EPOCH FROM (now() - updated_at)) * 1000)::BIGINT \
+         FROM player_manual_action_cooldowns \
+         WHERE player_id = $1 AND action <> $2 AND armed_by_operation_id <> $4",
+    )
+    .bind(player_id)
+    .bind(action.as_db())
+    .bind(f64::from(SWITCH_MILLIS))
+    .bind(operation_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some(remaining_millis) = switching.and_then(|left| u64::try_from(left).ok())
+        && remaining_millis > 0
+    {
+        return Err(ManualActionCooldownError::Active { remaining_millis });
     }
     sqlx::query(
         "INSERT INTO player_manual_action_cooldowns (player_id, action, ready_at, armed_by_operation_id) \

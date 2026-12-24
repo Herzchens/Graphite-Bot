@@ -1,5 +1,6 @@
 mod action_speed;
 mod advanced_forge_jobs;
+mod aquarium;
 mod automation;
 mod automation_fisher;
 mod chat_xp;
@@ -200,6 +201,10 @@ pub use advanced_forge_jobs::{
     AdvancedForgeAction, AdvancedForgeError, AdvancedForgeReceiptV1,
     commit_advanced_forge_request_v1,
 };
+pub use aquarium::{
+    AquariumError, AquariumFish, AquariumMove, AquariumReceiptV1, AquariumView, PokedexEntry,
+    commit_aquarium_move_v1, load_aquarium_v1, load_pokedex_v1,
+};
 pub use automation::{
     AUTOMATION_HOPPER_CAPACITY, AutomationError, AutomationFuelReceiptV1, AutomationPurchase,
     AutomationQuote, AutomationReceiptV1, AutomationToolReceiptV1, AutomationTrack, Machine,
@@ -332,7 +337,7 @@ pub use enforcement::{
     enforcement_blocking_case_v1, enforcement_cases_v1, enforcement_compensation_applied_v1,
     enforcement_compensations_open_v1, enforcement_duration_v1, enforcement_escalate_v1,
     enforcement_open_v1, enforcement_release_v1, enforcement_verdict_v1, parse_scope,
-    parse_verdict,
+    parse_verdict, pause_hard_frozen_jobs_v1,
 };
 pub use equipment_appraisal::{
     CREATION_ROLL_RESOLUTION, CanonicalEquipmentAppraisal, CanonicalEquipmentAppraisalError,

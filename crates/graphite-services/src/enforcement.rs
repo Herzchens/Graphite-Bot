@@ -637,6 +637,14 @@ pub async fn enforcement_cases_v1(
     rows.iter().map(view).collect()
 }
 
+/// Moves every unfinished job and trip of a hard-frozen account forward by the time it was frozen,
+/// so a freeze neither finishes nor loses work. Call it on a timer; returns the accounts handled.
+pub async fn pause_hard_frozen_jobs_v1(pool: &PgPool) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar("SELECT graphite_pause_hard_frozen_jobs()")
+        .fetch_one(pool)
+        .await
+}
+
 /// The unreleased freeze-level case that blocks `gate` for the account, if any.
 pub async fn enforcement_blocking_case_v1(
     pool: &PgPool,

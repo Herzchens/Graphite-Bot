@@ -45,6 +45,8 @@ pub struct ManualFishingStarterBaseTerminalReceiptV1 {
     pub operation_id: Uuid,
     pub player_id: Uuid,
     pub area: FishingArea,
+    #[serde(default)]
+    pub event_speed_bp: u64,
     pub outcome: ManualFishingStarterBaseTerminalOutcomeV1,
 }
 
@@ -98,6 +100,8 @@ pub struct ManualFishingUnmodifiedOrdinaryTerminalReceiptV1 {
     pub operation_id: Uuid,
     pub player_id: Uuid,
     pub area: FishingArea,
+    #[serde(default)]
+    pub event_speed_bp: u64,
     pub outcome: ManualFishingUnmodifiedOrdinaryTerminalOutcomeV1,
 }
 
@@ -398,6 +402,9 @@ pub struct ManualFishingComposedTerminalReceiptV1 {
     pub bait_settlement: FishingBaitCastSettlementReceipt,
     /// Exact manual cooldown (ms) armed by this cast.
     pub cooldown_millis: u32,
+    /// The part of that cooldown's speed that came from active events.
+    #[serde(default)]
+    pub event_speed_bp: u64,
     pub multicatch_count: Option<ManualFishingMulticatchCountV1>,
     pub school_quantity: Option<ManualFishingSchoolBaitQuantityV1>,
     /// The pinned 20% Unbreaking X draw; present exactly when Unbreaking X was equipped and the
@@ -604,9 +611,12 @@ pub(crate) async fn finalize_manual_fishing_composed_v1(
     if loadout.validate().is_err() || loadout.modifier_count() < 1 {
         return Err(ManualFishingModifierTerminalError::InvalidModifierProvenance);
     }
-    let expected_cooldown =
-        crate::manual_fishing_rod_cooldown_v3(loadout.lure, loadout.gold_rod)
-            .map_err(|_| ManualFishingModifierTerminalError::InvalidModifierProvenance)?;
+    let expected_cooldown = crate::manual_fishing_rod_cooldown_v3(
+        loadout.lure,
+        loadout.gold_rod,
+        receipt.event_speed_bp,
+    )
+    .map_err(|_| ManualFishingModifierTerminalError::InvalidModifierProvenance)?;
     if receipt.cooldown_millis != expected_cooldown.cooldown_millis {
         return Err(ManualFishingModifierTerminalError::InvalidModifierProvenance);
     }

@@ -1,7 +1,9 @@
 use graphite_services::{
-    DiscardTarget, ItemMark, StorageTrack, StorageUpgradeError, TRASH_LIMIT, TrashError,
-    commit_discard_request_v1, commit_storage_upgrade_request_v1, commit_trash_restore_request_v1,
-    expire_trash_v1, set_item_mark_v1, storage_upgrade_quotes_v1, trash_entries_v1,
+    AquariumError, AquariumMove, DiscardTarget, ItemMark, StorageTrack, StorageUpgradeError,
+    TRASH_LIMIT, TrashError, commit_aquarium_move_v1, commit_discard_request_v1,
+    commit_storage_upgrade_request_v1, commit_trash_restore_request_v1, expire_trash_v1,
+    load_aquarium_v1, load_pokedex_v1, set_item_mark_v1, storage_upgrade_quotes_v1,
+    trash_entries_v1,
 };
 use graphite_store::{PgStore, TosDocument};
 use uuid::Uuid;
@@ -48,8 +50,114 @@ async fn a_storage_level_costs_its_confirmed_price_once() {
             .iter()
             .map(|quote| (quote.level, quote.capacity))
             .collect::<Vec<_>>(),
-        [(1, 42), (1, 1_250_000), (0, 250_000)]
+        [(1, 42), (1, 1_250_000), (0, 250_000), (0, 20)]
     );
+}
+
+#[tokio::test]
+async fn the_aquarium_holds_fish_by_slot_and_the_pokedex_counts_only_hand_caught_ones() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let pool = store.pool();
+    let (user, player) = register(&store).await;
+    let catch = async |kind: &str, species: &str, grams: i64, location: &str| {
+        let (operation, id) = (Uuid::now_v7(), Uuid::now_v7());
+        sqlx::query(
+            "INSERT INTO operations (id, player_id, actor_discord_user_id, external_request_key, \
+                kind, policy_version, request_hash, rng_root, state) \
+             VALUES ($1, $2, $3, $4, $5, 1, $6, $6, 'COMMITTED')",
+        )
+        .bind(operation)
+        .bind(player)
+        .bind(i64::try_from(user).unwrap())
+        .bind(key())
+        .bind(kind)
+        .bind([5_u8; 32].as_slice())
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO item_instances (id, definition_key, definition_version, owner_player_id, \
+                created_by_operation_id, location, catch_weight_grams) \
+             VALUES ($1, $2, 1, $3, $4, $5, $6)",
+        )
+        .bind(id)
+        .bind(species)
+        .bind(player)
+        .bind(operation)
+        .bind(location)
+        .bind(grams)
+        .execute(pool)
+        .await
+        .unwrap();
+        id
+    };
+    let go = async |key: String, fish, moved| {
+        let tx = pool.begin().await.unwrap();
+        commit_aquarium_move_v1(tx, user, &key, fish, moved).await
+    };
+    let carp = catch(
+        "MANUAL_FISHING_CAST",
+        "fishing.fish.carp",
+        600_000,
+        "CATCH_BAG",
+    )
+    .await;
+    catch("MANUAL_FISHING_CAST", "fishing.fish.carp", 900, "DESTROYED").await;
+    catch("AUTOMATION_FISH", "fishing.fish.koi", 5_000, "CATCH_BAG").await;
+
+    let request = key();
+    let stored = go(request.clone(), carp, AquariumMove::Store)
+        .await
+        .unwrap();
+    assert_eq!((stored.used, stored.slots), (1, 20));
+    assert_eq!(
+        go(request, carp, AquariumMove::Store).await.unwrap(),
+        stored
+    );
+    assert!(matches!(
+        go(key(), carp, AquariumMove::Store).await,
+        Err(AquariumError::FishNotFound)
+    ));
+    // Someone else's fish cannot be moved.
+    let (stranger, _) = register(&store).await;
+    let tx = pool.begin().await.unwrap();
+    assert!(matches!(
+        commit_aquarium_move_v1(tx, stranger, &key(), carp, AquariumMove::Take).await,
+        Err(AquariumError::FishNotFound)
+    ));
+    // Taking it back needs room in the 1,000 kg Catch Bag; a refusal leaves it where it was.
+    let big = catch(
+        "MANUAL_FISHING_CAST",
+        "fishing.fish.shark",
+        500_000,
+        "CATCH_BAG",
+    )
+    .await;
+    assert!(matches!(
+        go(key(), carp, AquariumMove::Take).await,
+        Err(AquariumError::CatchBagFull)
+    ));
+    assert_eq!(load_aquarium_v1(pool, user).await.unwrap().fish[0].id, carp);
+    for _ in 0..19 {
+        catch("AUTOMATION_FISH", "fishing.fish.bass", 10, "AQUARIUM").await;
+    }
+    assert!(matches!(
+        go(key(), big, AquariumMove::Store).await,
+        Err(AquariumError::Full(20))
+    ));
+
+    let dex = load_pokedex_v1(pool, user).await.unwrap();
+    assert_eq!(dex.len(), 22);
+    let entry = |species: &str| {
+        let entry = dex.iter().find(|e| e.definition_key == species).unwrap();
+        (entry.caught, entry.best_weight_grams)
+    };
+    // The lost Carp still counts; Automation never does.
+    assert_eq!(entry("fishing.fish.carp"), (2, 600_000));
+    assert_eq!(entry("fishing.fish.koi"), (0, 0));
+    assert_eq!(entry("fishing.fish.bass"), (0, 0));
 }
 
 #[tokio::test]

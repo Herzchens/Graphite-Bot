@@ -3,8 +3,8 @@
 //!
 //! Starting reserves the raw input and the fuel that can actually be burned. Claiming settles one job:
 //! finished output plus 1 Activity EXP per 8 units. Stopping early delivers completed output, returns
-//! unprocessed raw and never-opened fuel, and loses residual heat. Hard Freeze pausing is not
-//! composed because no Hard Freeze transition exists yet.
+//! unprocessed raw and never-opened fuel, and loses residual heat. A Hard Freeze
+//! moves `started_at` forward (`pause_hard_frozen_jobs_v1`).
 
 use blake3::Hasher;
 use graphite_core::OperationId;

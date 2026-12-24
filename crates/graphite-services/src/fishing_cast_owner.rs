@@ -82,6 +82,8 @@ pub enum ManualFishingCastOwnerError {
     #[error(transparent)]
     ManualActionCooldown(#[from] ManualActionCooldownError),
     #[error(transparent)]
+    Event(#[from] crate::EventError),
+    #[error(transparent)]
     StarterTerminal(#[from] ManualFishingStarterBaseTerminalError),
     #[error(transparent)]
     UnmodifiedOrdinaryTerminal(#[from] ManualFishingUnmodifiedOrdinaryTerminalError),
@@ -642,6 +644,8 @@ pub struct PendingManualFishingCastV1<'c> {
     preflight: ManualFishingCastPreflight,
     bait: FishingBaitCastSettlementReceipt,
     pre_cap_branch_weights: FishingCatchBranchPreCapWeightsV1,
+    /// Active action-speed events, read when the terminal route is chosen.
+    event_speed_bp: u64,
     staged_durability: Option<FishingRodDurabilityMutationReceiptV1>,
     staged_mending: Option<ManualFishingMendingReceiptV1>,
 }
@@ -722,14 +726,19 @@ impl PendingManualFishingCastV1<'_> {
         let route = self
             .supported_terminal_route_v1()
             .ok_or(ManualFishingCastOwnerError::SupportedTerminalRouteUnavailable)?;
-        // Every supported route uses the unmodified 10.0 s base cooldown; the cooldown is armed in
-        // the same transaction as the terminal outcome so rollback never consumes it.
+        self.event_speed_bp =
+            crate::event_bonus_v1(&mut self.tx, crate::ModifierFamily::ActionSpeed, false)
+                .await?
+                .applied_bp
+                .unsigned_abs();
+        // The cooldown is armed in the same transaction as the terminal outcome so rollback never
+        // consumes it.
         let cooldown = match route {
             ManualFishingSupportedTerminalRouteV1::Composed => {
                 let loadout = self.composed_loadout_v1()?;
                 self.composed_cooldown_v1(loadout)?
             }
-            _ => manual_mine_fish_cooldown_policy(&[])?,
+            _ => crate::manual_fishing_rod_cooldown_v3(None, false, self.event_speed_bp)?,
         };
         enforce_and_arm_manual_action_cooldown(
             &mut self.tx,
@@ -3606,6 +3615,7 @@ impl PendingManualFishingCastV1<'_> {
             operation_id: self.preflight.operation_id,
             player_id: self.preflight.player_id,
             area: self.preflight.area_access.area,
+            event_speed_bp: self.event_speed_bp,
             outcome,
         };
         finalize_manual_fishing_unmodified_ordinary_v1(&mut self.tx, &receipt).await?;
@@ -3663,6 +3673,7 @@ impl PendingManualFishingCastV1<'_> {
             operation_id: self.preflight.operation_id,
             player_id: self.preflight.player_id,
             area: self.preflight.area_access.area,
+            event_speed_bp: self.event_speed_bp,
             outcome,
         };
         finalize_manual_fishing_starter_base_v1(&mut self.tx, &receipt).await?;
@@ -3937,6 +3948,7 @@ pub async fn begin_manual_fishing_cast_v1<'c>(
             treasure_bait_active,
             ordinary_gold_rod_active,
         ),
+        event_speed_bp: 0,
         staged_durability: None,
         staged_mending: None,
     })

@@ -609,7 +609,7 @@ pub async fn commit_automation_tool_request_v1(
                FROM item_definition_versions d \
               WHERE d.key = i.definition_key AND d.version = i.definition_version \
                 AND i.id = $1 AND i.owner_player_id = $2 AND i.location = 'TOOL_LOCKER' \
-                AND NOT i.is_starter AND d.is_ordinary_equipment AND d.category = $3",
+                AND (i.is_starter OR d.is_ordinary_equipment) AND d.category = $3",
         )
         .bind(item_id)
         .bind(player_id)
