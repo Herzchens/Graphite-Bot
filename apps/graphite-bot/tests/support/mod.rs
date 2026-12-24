@@ -612,7 +612,7 @@ impl World {
 
         let world = Self {
             shared,
-            pool: PgPool::connect_lazy(&url).unwrap(),
+            pool: PgPool::connect_lazy(&format!("{url}?application_name=graphite-test")).unwrap(),
             bot: Mutex::new(spawn_bot(&base, &url)),
             base,
             url,
@@ -635,6 +635,7 @@ impl World {
 
     async fn ready(&self) {
         let world = self;
+        let mut starts = 0;
         // Commands are registered last, once every worker runs.
         tokio::time::timeout(Duration::from_secs(120), async {
             loop {
@@ -644,7 +645,17 @@ impl World {
                 }
                 let _ = tokio::time::timeout(Duration::from_millis(200), arrived).await;
                 let exited = world.bot.lock().unwrap().try_wait().unwrap();
-                assert!(exited.is_none(), "the bot exited at startup: {exited:?}");
+                if exited.is_some() {
+                    // A database that fails during the start ends the bot; a supervisor tries again.
+                    // Without injected faults, the bot must start at once.
+                    let faults = std::env::var("GRAPHITE_SIM_FAULTS").is_ok_and(|on| on == "1");
+                    starts += 1;
+                    assert!(
+                        faults && starts < 5,
+                        "the bot keeps exiting at startup: {exited:?}"
+                    );
+                    *world.bot.lock().unwrap() = spawn_bot(&world.base, &world.url);
+                }
             }
         })
         .await
@@ -840,6 +851,26 @@ impl World {
             .content
     }
 
+    /// Like `dm`, but an answer that never comes is an empty string.
+    pub async fn try_dm(&self, from: u64, text: &str) -> String {
+        let mark = self.mark();
+        self.dm_quietly(from, text);
+        let deadline = tokio::time::Instant::now() + PATIENCE;
+        while tokio::time::Instant::now() < deadline {
+            let arrived = self.shared.arrived.notified();
+            let channel = from + DM_OFFSET;
+            if let Some(post) = self
+                .posts_since(mark)
+                .into_iter()
+                .find(|post| post.channel == channel)
+            {
+                return post.content;
+            }
+            let _ = tokio::time::timeout(Duration::from_millis(200), arrived).await;
+        }
+        String::new()
+    }
+
     /// Sends the bot a direct message without waiting for anything.
     pub fn dm_quietly(&self, from: u64, text: &str) {
         let data = message(self.shared.snowflake(), from + DM_OFFSET, from, text);
@@ -849,6 +880,30 @@ impl World {
     /// Runs a slash command and returns the bot's answer.
     pub async fn slash(&self, from: u64, name: &str, options: Value) -> Post {
         let mark = self.mark();
+        let id = self.slash_quietly(from, name, &options);
+        self.wait_for(mark, name, |post| post.interaction == Some(id))
+            .await
+    }
+
+    /// The answer to an interaction, or `None` when none comes in time.
+    pub async fn answered(&self, mark: usize, id: u64) -> Option<Post> {
+        let deadline = tokio::time::Instant::now() + PATIENCE;
+        while tokio::time::Instant::now() < deadline {
+            let arrived = self.shared.arrived.notified();
+            let found = self.shared.posts.lock().unwrap()[mark..]
+                .iter()
+                .find(|post| post.interaction == Some(id))
+                .cloned();
+            if found.is_some() {
+                return found;
+            }
+            let _ = tokio::time::timeout(Duration::from_millis(200), arrived).await;
+        }
+        None
+    }
+
+    /// Runs a slash command without waiting; returns the interaction id.
+    pub fn slash_quietly(&self, from: u64, name: &str, options: &Value) -> u64 {
         let id = self.shared.snowflake();
         let mut who = member();
         who["user"] = user(from);
@@ -865,8 +920,7 @@ impl World {
                 "attachment_size_limit": 26_214_400,
             }),
         );
-        self.wait_for(mark, name, |post| post.interaction == Some(id))
-            .await
+        id
     }
 }
 

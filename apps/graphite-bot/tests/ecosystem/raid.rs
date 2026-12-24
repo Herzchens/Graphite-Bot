@@ -147,7 +147,7 @@ impl Squad {
 
     async fn operator(&self, text: &str) -> String {
         let _alone = self.journal.operator.lock().await;
-        let answer = self.world.dm(OPERATOR, text).await;
+        let answer = self.world.try_dm(OPERATOR, text).await;
         // The operator is limited to one command a second like everybody else.
         tokio::time::sleep(Duration::from_millis(1_100)).await;
         answer
@@ -279,6 +279,9 @@ impl Squad {
                 refused(after > all, || format!("{all} units became {after}"))
             }
             8 => {
+                // A job of an earlier round, whose end got lost, is not part of this one.
+                self.ask(a, "g smelt stop").await;
+                self.ask(a, "g smelt claim").await;
                 let before = (
                     self.held(a, "resource.ore.copper").await,
                     self.held(a, "resource.ingot.copper").await,
@@ -371,7 +374,7 @@ impl Squad {
                     return Outcome::Idle;
                 }
                 let mule = player(MULES + self.n * 5 + self.mules);
-                self.world.dm(mule, "g register accept 1").await;
+                self.world.try_dm(mule, "g register accept 1").await;
                 self.ask(a, &format!("g pay <@{mule}> 3000")).await;
                 self.burst(&[
                     (mule, format!("g pay <@{a}> 2000")),
@@ -559,15 +562,11 @@ impl Squad {
             (friend, "g trade confirm 2".to_owned()),
         ])
         .await;
-        let slash = self
-            .world
-            .slash(
-                frozen,
-                "pay",
-                json!([{"name": "user", "type": 6, "value": friend.to_string()},
-                       {"name": "amount", "type": 4, "value": 1000}]),
-            )
-            .await;
+        let options = json!([{"name": "user", "type": 6, "value": friend.to_string()},
+                             {"name": "amount", "type": 4, "value": 1000}]);
+        let mark = self.world.mark();
+        let id = self.world.slash_quietly(frozen, "pay", &options);
+        let slash = self.world.answered(mark, id).await;
         let moved = self
             .done(
                 frozen,
@@ -587,7 +586,7 @@ impl Squad {
             return Outcome::Idle;
         }
         refused(moved > 0, || {
-            format!("{moved} actions at {level}; {}", slash.content)
+            format!("{moved} actions at {level}; {slash:?}")
         })
     }
 
@@ -714,7 +713,7 @@ impl Squad {
             return Outcome::Idle;
         }
         let mule = player(MULES + self.n * 5 + self.mules);
-        self.world.dm(mule, "g register accept 1").await;
+        self.world.try_dm(mule, "g register accept 1").await;
         self.ask(friend, &format!("g pay <@{mule}> 3000")).await;
         let account: Option<uuid::Uuid> =
             sqlx::query_scalar("SELECT id FROM players WHERE discord_user_id = $1")
@@ -734,7 +733,7 @@ impl Squad {
             (mule, "g settings delete confirm".to_owned()),
         ])
         .await;
-        self.world.dm(mule, "g register accept 1").await;
+        self.world.try_dm(mule, "g register accept 1").await;
         // What the deleted account still has, and accounts it could open again at once.
         let (deleted, left, again): (bool, i64, i64) = sqlx::query_as(
             "SELECT p.status = 'DELETED', b.wallet + b.bank \

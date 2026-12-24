@@ -4282,3 +4282,21 @@ Account deletion locks the player before it writes its operation row. Two confir
 The simulated players have one of eight natures (pace, patience, curiosity, clumsiness, absences, amounts). Eight squads of four accounts in `tests/ecosystem/raid.rs` try 21 ways to cheat, among them double spending, replayed messages, stolen buttons, swapped trade offers, one item in several places, frozen accounts, fresh accounts, operator commands, malformed input and floods. Six passive accounts must keep everything they do not sell. The report lists how often each trick was tried, how often it reached a working system and how often it paid off; any success fails the test. Response times depend on the machine, so a run beside other heavy work can fail on slow answers alone.
 
 Typed text loses NUL characters before anything reads it, because PostgreSQL text cannot store them.
+
+## Migrations are atomic with their record
+
+Evidence: 102 migration files carry their own `BEGIN;`/`COMMIT;`, while sqlx already runs a file and its `_sqlx_migrations` row in one transaction. The file's `COMMIT` ended that transaction early, so a process that died before the row was written left a change that every later start repeated and failed on ("column already exists"). `PgStore::migrate` now drops exactly that outer pair when it loads a file. The files and their checksums are unchanged, so migrated databases stay valid. New migrations should not carry `BEGIN;`/`COMMIT;`. Regression: `interrupted_migration_postgres`.
+
+## Crowd simulation: vandals and injected faults
+
+`apps/graphite-bot/tests/ecosystem.rs` (ignored, heavy) also runs ten gangs that send random commands with random options, forged buttons, edited and repeated messages, six at a time. With `GRAPHITE_SIM_FAULTS=1` it cuts random database connections inside transactions and kills the bot without warning. Lost answers are then expected; Money, stacks, escrow and the asset journal must still agree. A bot whose database fails during startup exits, so production needs a supervisor that starts it again.
+
+## Economy simulation (observation, no value changed)
+
+`crates/graphite-services/tests/economy_sim.rs` (ignored, heavy) plays days with the real services on a shifted database clock. Thirty days, seven habits from 10 minutes to 4 hours a day, one run with seed 1 on 2026-12-24:
+
+- Created 40.72M, destroyed 7.01M: sinks take 17% of what faucets make, and 15-19% in each of the four full weeks. Supply ends at 33.7M and grows by about 1.1M a day, close to linear.
+- Faucets: catch sales 33%, quests 31%, NPC sales 26%, everything else 10%. The Lottery is neutral within noise.
+- Not played: chat XP, player trade and its fees, armor, enchants, Orbs, clans, rebirth and gear above Iron (one person reached a Diamond rod). The large sinks sit there, such as 1.8M Money for one Graphite forge, so the ratio describes early and middle play only.
+
+NPC and Shop prices are fixed, so this shows as growing purchasing power, and it can raise Market prices. Changing a faucet or a sink is an owner decision; nothing was changed.

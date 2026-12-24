@@ -1061,3 +1061,31 @@ async fn a_nul_character_is_ignored_and_not_an_internal_error() {
         assert!(!answer.contains("nternal error"), "{answer}");
     }
 }
+
+/// Items that were never bound are an ordinary refusal, not a fault of the bot.
+#[tokio::test(flavor = "multi_thread")]
+async fn unbinding_something_unbound_says_so() {
+    let Some(world) = World::start("unbind").await else {
+        return;
+    };
+    let (user, other) = (player(1), player(2));
+    world.dm(user, "g register accept 1").await;
+    world.dm(other, "g register accept 1").await;
+    let gear = |who: u64| {
+        let pool = world.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT i.id::TEXT FROM item_instances i JOIN players p \
+                   ON p.id = i.owner_player_id WHERE p.discord_user_id = $1 LIMIT 1",
+            )
+            .bind(i64::try_from(who).unwrap())
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    for item in [gear(user).await, gear(other).await] {
+        let answer = world.say(user, &format!("g unbind {item}")).await;
+        assert_eq!(answer, "That item is not currently SoulBound.");
+    }
+}

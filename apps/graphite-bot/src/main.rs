@@ -6347,8 +6347,34 @@ fn item_error_reply(error: ItemError) -> Reply {
     }
 }
 
+/// Whether the item simply cannot be SoulBound: too low a tier, a starter, or somebody else's.
+fn never_soulbound(error: &SoulBindUnbindLifecycleError) -> bool {
+    use graphite_services::{
+        OrdinaryEquipmentEnhancedResolverError as Enhanced,
+        OrdinaryEquipmentRecraftResolverError as Recraft,
+        OrdinaryEquipmentSoulBindStateError as State, SoulBindPolicyError as Policy,
+    };
+    let SoulBindUnbindLifecycleError::Settlement(OrdinarySoulBindUnbindPreflightError::State(
+        state,
+    )) = error
+    else {
+        return false;
+    };
+    matches!(
+        state,
+        State::Policy(Policy::IneligibleTier | Policy::NonOrdinaryEquipment)
+            | State::Enhanced(Enhanced::Recraft(
+                Recraft::NotOrdinaryEquipment
+                    | Recraft::Item(
+                        ItemError::ItemNotFound | ItemError::EquipmentStructuralStateMissing
+                    )
+            ))
+    )
+}
+
 fn soulbind_unbind_error_reply(error: SoulBindUnbindLifecycleError) -> Reply {
     match &error {
+        _ if never_soulbound(&error) => Reply::private("That item is not currently SoulBound."),
         SoulBindUnbindLifecycleError::PlayerNotFound => Reply::private(NO_ACCOUNT),
         SoulBindUnbindLifecycleError::Settlement(
             OrdinarySoulBindUnbindPreflightError::NotSoulBound,
