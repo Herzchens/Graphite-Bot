@@ -31,9 +31,12 @@ rand_chacha = "=0.10.0"
 unicode-normalization = "=0.1.26"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
+reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls"] }
 serenity = { version = "=0.12.5", default-features = false, features = ["builder", "client", "gateway", "model", "rustls_backend"] }
 sha2 = "=0.11.3"
+songbird = { version = "=0.7.0", default-features = false, features = ["driver", "rustls", "tungstenite"] }
 sqlx = { version = "=0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "chrono", "uuid", "json", "migrate", "macros"] }
+symphonia = { version = "=0.5.5", default-features = false, features = ["mp3"] }
 thiserror = "=2.0.21"
 tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread", "signal", "time"] }
 tokio-tungstenite = { version = "=0.26.2", default-features = false, features = ["handshake"] }
@@ -45,3 +48,7 @@ uuid = { version = "=1.29.3", features = ["serde", "v7"] }
 # rustls 0.22 and rustls-webpki 0.102. See vendor/README.md.
 [patch.crates-io]
 serenity = { path = "vendor/serenity" }
+songbird = { git = "https://github.com/Herzchens/Arsenal", rev = "37e52141fdda55247eb1f0f5ddd0f90443b696f4" }
+davey = { git = "https://github.com/Herzchens/Arsenal", rev = "37e52141fdda55247eb1f0f5ddd0f90443b696f4" }
+# Never built: songbird's `rustls` feature names serenity weakly, and Cargo still has to resolve it.
+serenity-voice = { package = "serenity", git = "https://github.com/Herzchens/Arsenal", rev = "37e52141fdda55247eb1f0f5ddd0f90443b696f4" }

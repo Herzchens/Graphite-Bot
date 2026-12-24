@@ -8,6 +8,8 @@ use std::{
 };
 
 mod account_commands;
+mod voice;
+mod werewolf_host;
 
 use account_commands::{CONFIG_USAGE, NPC_TEXT, game_input, render_notification};
 use anyhow::{Context as _, Result, bail};
@@ -463,7 +465,7 @@ impl App {
     }
 
     async fn operator_command(&self, operator: u64, args: &str) -> String {
-        const USAGE: &str = "`g op case open <user> <automation|chat|economy|exploit|account> <reason>`, `case escalate <n> [signals=N] [objective] [association]`, `case verdict <n> guilty|not_guilty`, `case release <n>`, `case duration <n> 15m|1h|24h|1d|7d|30d|permanent`, `case show <user>`, plus `report`, `event`, `appeal`, `compensation`.";
+        const USAGE: &str = "`g op case open <user> <automation|chat|economy|exploit|account> <reason>`, `case escalate <n> [signals=N] [objective] [association]`, `case verdict <n> guilty|not_guilty`, `case release <n>`, `case duration <n> 15m|1h|24h|1d|7d|30d|permanent`, `case show <user>`, plus `report`, `werewolf [report number]`, `event`, `appeal`, `compensation`.";
         let pool = self.store.pool();
         let mut parts = args.split_whitespace();
         let first = parts.next();
@@ -477,6 +479,9 @@ impl App {
         }
         if first == Some("event") {
             return self.operator_event(operator, parts.collect()).await;
+        }
+        if first == Some("werewolf") {
+            return self.operator_werewolf(parts.next()).await;
         }
         if first == Some("report") {
             return self.operator_report(operator, parts.collect()).await;
@@ -741,6 +746,44 @@ impl App {
     }
 
     /// `g op report list|show <n>|close <n> actioned|dismissed|hold <n>|unhold <n>` (operators only).
+    /// `g op werewolf [n]`: Werewolf reports, or the day messages kept for one.
+    async fn operator_werewolf(&self, number: Option<&str>) -> String {
+        let pool = self.store.pool();
+        let lines = match number {
+            None => graphite_services::werewolf_reports_v1(pool)
+                .await
+                .map(|reports| {
+                    reports
+                        .into_iter()
+                        .map(|(id, guild, game, category, messages)| {
+                            format!("#{id} {category}, server {guild}, match {game}, {messages} messages")
+                        })
+                        .collect::<Vec<_>>()
+                }),
+            Some(number) => {
+                let Ok(number) = number.parse() else {
+                    return "Usage: `g op werewolf [report number]`.".to_owned();
+                };
+                graphite_services::werewolf_report_evidence_v1(pool, number)
+                    .await
+                    .map(|messages| {
+                        messages
+                            .into_iter()
+                            .map(|(user, text)| format!("<@{user}>: {text}"))
+                            .collect()
+                    })
+            }
+        };
+        match lines {
+            Ok(lines) if lines.is_empty() => "Nothing to show.".to_owned(),
+            Ok(lines) => lines.join("\n").chars().take(1_900).collect(),
+            Err(error) => {
+                warn!(%error, "could not read the Werewolf reports");
+                "Werewolf reports are unavailable right now.".to_owned()
+            }
+        }
+    }
+
     async fn operator_report(&self, operator: u64, args: Vec<&str>) -> String {
         use graphite_services::ReportOutcome;
         const USAGE: &str = "`g op report list`, `report show <n>`, `report close <n> actioned|dismissed`, `report hold <n>`, `report unhold <n>`. Closing never sanctions anyone; open an enforcement case for that.";
@@ -4664,7 +4707,7 @@ fn room_game_active(channel: u64) -> bool {
         || graphite_services::math_coop_channel_active(channel)
 }
 
-const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Daily Guessr (once a day, up to 4,000 Money): `g mg daily guessr [en|vi]`, then `g mg daily guess <country>` x5. Guessr Streak: `g mg streak [en|vi]`, then `g mg sguess <country>` until the first miss (10 min cooldown). Guessr flags: `g mg guessr [en|vi] [easy|normal|hard|expert]`, then `g mg guess <country>` (one guess) or `g mg guessr reveal`. Trivia practice (no rewards): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20]`, then `g mg answer <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room), `g mg werewolf` (Voice Werewolf, text mode), `g mg troom` (Trivia Co-op/Room), `g mg groom` (Guessr Co-op/Room). No AI, solver or macro in rewarded games.";
+const MINIGAME_USAGE: &str = "Math Rush: `g mg math`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Daily Guessr (once a day, up to 4,000 Money): `g mg daily guessr [en|vi]`, then `g mg daily guess <country>` x5. Guessr Streak: `g mg streak [en|vi]`, then `g mg sguess <country>` until the first miss (10 min cooldown). Guessr flags: `g mg guessr [en|vi] [easy|normal|hard|expert]`, then `g mg guess <country>` (one guess) or `g mg guessr reveal`. Trivia practice (no rewards): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20]`, then `g mg answer <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room), `g mg werewolf` (Voice Werewolf in Vietnamese), `g mg troom` (Trivia Co-op/Room), `g mg groom` (Guessr Co-op/Room). No AI, solver or macro in rewarded games.";
 
 #[derive(Clone, Debug)]
 enum MinigameRequest {
@@ -5609,6 +5652,7 @@ struct Handler {
     guilds: GuildCache,
     /// One "plays here" write an hour per person and server.
     guild_players: ChainCache,
+    werewolf: Arc<werewolf_host::Host>,
 }
 
 /// Server settings, read again after a minute so another process's change shows up.
@@ -5636,6 +5680,15 @@ impl GuildCache {
     }
 }
 
+/// Where someone sits, or `None` once they left.
+fn voice_seat(state: &serenity::all::VoiceState, bot: bool) -> Option<voice::Seat> {
+    Some(voice::Seat {
+        channel: state.channel_id?.get(),
+        muted: state.mute,
+        bot,
+    })
+}
+
 /// The `input` of a `/minigame` interaction, or of a game's own command.
 fn slash_game_input(command: &serenity::all::CommandInteraction) -> Option<String> {
     let input = option_words(&command.data.options, &["input"]);
@@ -5650,6 +5703,7 @@ impl EventHandler for Handler {
     async fn ready(&self, ctx: Context, ready: Ready) {
         self.bot_user_id
             .store(ready.user.id.get(), Ordering::Relaxed);
+        self.werewolf.hub.identify(ready.user.id.get());
         info!(user = %ready.user.name, "Graphite connected to Discord");
         if !self
             .sweeper_started
@@ -5693,16 +5747,77 @@ impl EventHandler for Handler {
             {
                 warn!(%error, "failed to load active Typing Race channels");
             }
-            tokio::spawn(bomb_party_sweeper(self.app.clone(), ctx.http.clone()));
+            tokio::spawn(bomb_party_sweeper(
+                self.app.clone(),
+                self.werewolf.clone(),
+                ctx.http.clone(),
+            ));
+            tokio::spawn(self.werewolf.clone().run(ctx.http.clone()));
         }
         if let Err(error) = register_commands(&ctx, self.dev_guild_id).await {
             error!(%error, "failed to register Discord application commands");
         }
     }
 
-    async fn interaction_create(&self, ctx: Context, interaction: Interaction) {
-        let Interaction::Command(command) = interaction else {
+    async fn guild_create(&self, ctx: Context, guild: serenity::all::Guild, _: Option<bool>) {
+        let bots: std::collections::HashSet<u64> = guild
+            .members
+            .values()
+            .filter(|member| member.user.bot)
+            .map(|member| member.user.id.get())
+            .collect();
+        for member in guild.members.values() {
+            self.werewolf
+                .remember_name(member.user.id.get(), member.display_name());
+        }
+        let seats = guild.voice_states.values().filter_map(|state| {
+            let user = state.user_id.get();
+            let bot =
+                bots.contains(&user) || state.member.as_ref().is_some_and(|member| member.user.bot);
+            Some((user, voice_seat(state, bot)?))
+        });
+        self.werewolf
+            .hub
+            .server_seen(guild.id.get(), ctx.shard.clone(), seats);
+    }
+
+    async fn voice_state_update(
+        &self,
+        ctx: Context,
+        _: Option<serenity::all::VoiceState>,
+        new: serenity::all::VoiceState,
+    ) {
+        let Some(guild) = new.guild_id else {
             return;
+        };
+        let (guild, user) = (guild.get(), new.user_id.get());
+        let member = new.member.as_ref();
+        if let Some(member) = member {
+            self.werewolf.remember_name(user, member.display_name());
+        }
+        let seat = voice_seat(&new, member.is_some_and(|member| member.user.bot));
+        let before = self.werewolf.hub.moved(guild, user, seat, &new.session_id);
+        // May wait for the audit log, and must not hold up other events.
+        let host = self.werewolf.clone();
+        tokio::spawn(host.voice_changed(ctx.http.clone(), guild, user, before, seat));
+    }
+
+    async fn voice_server_update(&self, _: Context, event: serenity::all::VoiceServerUpdateEvent) {
+        if let Some(guild) = event.guild_id {
+            self.werewolf
+                .hub
+                .server_assigned(guild.get(), event.token, event.endpoint);
+        }
+    }
+
+    async fn interaction_create(&self, ctx: Context, interaction: Interaction) {
+        let command = match interaction {
+            Interaction::Command(command) => command,
+            Interaction::Component(component) => {
+                self.werewolf_component(&ctx.http, &component).await;
+                return;
+            }
+            _ => return,
         };
 
         let input = slash_game_input(&command);
@@ -5715,6 +5830,14 @@ impl EventHandler for Handler {
         let allowed = self
             .ingress
             .allow(command.user.id.get(), std::time::Instant::now());
+        // Opening a table takes several Discord calls, longer than an answer may take.
+        let deferred = allowed
+            && command.guild_id.is_some()
+            && input.trim().eq_ignore_ascii_case("werewolf create");
+        if deferred && let Err(error) = command.defer_ephemeral(&ctx.http).await {
+            warn!(%error, "failed to defer a Discord interaction");
+            return;
+        }
         let special = if !allowed {
             Some(Reply::private(TOO_FAST))
         } else if let Some(reply) = self.wordchain_config(&command, &input).await {
@@ -5762,6 +5885,15 @@ impl EventHandler for Handler {
             };
             self.app.execute(request).await
         };
+        if deferred {
+            let edit = serenity::builder::EditInteractionResponse::new()
+                .content(reply.content)
+                .allowed_mentions(CreateAllowedMentions::new());
+            if let Err(error) = command.edit_response(&ctx.http, edit).await {
+                warn!(%error, "failed to answer a deferred Discord interaction");
+            }
+            return;
+        }
         let response = CreateInteractionResponse::Message(
             CreateInteractionResponseMessage::new()
                 .content(reply.content)
@@ -5781,6 +5913,9 @@ impl EventHandler for Handler {
 
         let bot_user_id = self.bot_user_id.load(Ordering::Relaxed);
         if bot_user_id == 0 {
+            return;
+        }
+        if self.werewolf_message(&ctx.http, &message).await {
             return;
         }
         let guild = message.guild_id.map(|guild| guild.get());
@@ -5908,7 +6043,11 @@ impl EventHandler for Handler {
 }
 
 /// Detonates overdue bombs and expires stale lobbies, posting each event to its channel.
-async fn bomb_party_sweeper(app: Arc<App>, http: Arc<serenity::http::Http>) {
+async fn bomb_party_sweeper(
+    app: Arc<App>,
+    werewolf: Arc<werewolf_host::Host>,
+    http: Arc<serenity::http::Http>,
+) {
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     let mut ticks: u64 = 0;
     loop {
@@ -6031,7 +6170,7 @@ async fn bomb_party_sweeper(app: Arc<App>, http: Arc<serenity::http::Http>) {
         match graphite_services::werewolf_sweep_v1(app.store.pool()).await {
             Ok(posts) => {
                 for (channel, event) in posts {
-                    post_text(&http, channel, render_werewolf(&event)).await;
+                    werewolf.narrate(&http, channel, &[event]).await;
                 }
             }
             Err(error) => warn!(%error, "Werewolf sweep failed"),
@@ -6677,146 +6816,6 @@ fn render_wordle_room(event: &WordleRoomEvent) -> Option<String> {
             )
         }
         WordleRoomEvent::Forfeit { player } => format!("<@{player}> left the game."),
-    })
-}
-
-fn werewolf_error_text(error: &BombError) -> String {
-    match error {
-        BombError::Database(_) | BombError::InvalidStoredState | BombError::NoPrompt => {
-            "Werewolf is unavailable right now.".to_owned()
-        }
-        BombError::NoActiveMatch => "You are not in an active Werewolf game.".to_owned(),
-        other => format!("Werewolf: {other}"),
-    }
-}
-
-fn werewolf_role_name(role: graphite_services::WerewolfRole) -> &'static str {
-    use graphite_services::WerewolfRole;
-    match role {
-        WerewolfRole::Werewolf => "Werewolf",
-        WerewolfRole::Seer => "Seer",
-        WerewolfRole::Guard => "Guard",
-        WerewolfRole::Witch => "Witch",
-        WerewolfRole::Hunter => "Hunter",
-        WerewolfRole::Cupid => "Cupid",
-        WerewolfRole::Villager => "Villager",
-    }
-}
-
-fn render_werewolf_card(card: &graphite_services::WerewolfCard) -> String {
-    let roster: Vec<String> = card
-        .players
-        .iter()
-        .enumerate()
-        .map(|(seat, id)| format!("{}: <@{id}>", seat + 1))
-        .collect();
-    let mut lines = vec![
-        format!(
-            "You are seat {} and your role is {}{}.",
-            card.seat + 1,
-            werewolf_role_name(card.role),
-            if card.alive { "" } else { " (dead)" }
-        ),
-        format!("Players: {}", roster.join(", ")),
-    ];
-    if !card.wolves.is_empty() {
-        let wolves: Vec<String> = card
-            .wolves
-            .iter()
-            .map(|seat| (seat + 1).to_string())
-            .collect();
-        lines.push(format!("Werewolf seats: {}.", wolves.join(", ")));
-    }
-    if card.your_turn {
-        lines.push("It is your turn in the night.".to_owned());
-        if card.role == graphite_services::WerewolfRole::Witch {
-            lines.push(if card.victim_exists {
-                "Someone was bitten tonight.".to_owned()
-            } else {
-                "Nobody was bitten tonight.".to_owned()
-            });
-        }
-    }
-    lines.join("\n")
-}
-
-fn render_werewolf(event: &graphite_services::WerewolfEvent) -> Option<String> {
-    use graphite_services::WerewolfEvent as E;
-    let mentions = |ids: &[u64]| {
-        ids.iter()
-            .map(|id| format!("<@{id}>"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    Some(match event {
-        E::Created => "Werewolf lobby open (6-16 players, 8-14 recommended)! `g mg werewolf join`, then the owner runs `g mg werewolf start`.".to_owned(),
-        E::Joined { players } => format!("Werewolf: {players} player(s) in the lobby."),
-        E::Left => "A player left the Werewolf lobby.".to_owned(),
-        E::Cancelled => "The Werewolf lobby was cancelled.".to_owned(),
-        E::LobbyExpired => "The Werewolf lobby expired.".to_owned(),
-        E::Forfeit { player } => format!("<@{player}> left the game and is out."),
-        E::Started { players } => {
-            let roster: Vec<String> = players
-                .iter()
-                .enumerate()
-                .map(|(seat, id)| format!("{}: <@{id}>", seat + 1))
-                .collect();
-            format!(
-                "Werewolf begins! Seats: {}. Check your role privately with `/minigame input:werewolf role`.",
-                roster.join(", ")
-            )
-        }
-        E::NightFalls { night } => format!("Night {night} falls. Everyone closes their eyes."),
-        E::Call { role } => format!("{}, wake up.", werewolf_role_name(*role)),
-        E::Dawn { dead, alive } => {
-            if dead.is_empty() {
-                format!("Dawn breaks. Nobody died tonight. {alive} players remain.")
-            } else {
-                format!(
-                    "Dawn breaks. Dead tonight: {}. {alive} players remain.",
-                    mentions(dead)
-                )
-            }
-        }
-        E::DayOpens { seconds } => format!(
-            "Day discussion ({seconds} s max). Nominate privately with `/minigame input:werewolf nominate <seat|blank>`; end early with `early`."
-        ),
-        E::NominationLocks { seconds } => {
-            format!("Discussion is over. Last {seconds} s to set your nomination.")
-        }
-        E::NominationTie { candidates, seconds } => format!(
-            "Tie between {}. Runoff nominations for {seconds} s.",
-            mentions(candidates)
-        ),
-        E::NoExecution => "Nobody is executed today.".to_owned(),
-        E::Defense { defendant, seconds } => format!(
-            "<@{defendant}> is on trial and has {seconds} s to defend (`done` ends it)."
-        ),
-        E::FinalVote { defendant, seconds } => format!(
-            "Final vote on <@{defendant}> ({seconds} s): `/minigame input:werewolf vote execute|spare|blank`."
-        ),
-        E::Executed { player, also_dead } => {
-            if also_dead.is_empty() {
-                format!("<@{player}> is executed.")
-            } else {
-                format!("<@{player}> is executed. Also dead: {}.", mentions(also_dead))
-            }
-        }
-        E::Spared { player } => format!("<@{player}> is spared."),
-        E::GameOver { winner, roles } => {
-            let reveal: Vec<String> = roles
-                .iter()
-                .map(|(id, role)| format!("<@{id}> {}", werewolf_role_name(*role)))
-                .collect();
-            format!(
-                "GAME OVER: {} win! Roles: {}.",
-                match winner {
-                    graphite_services::WerewolfFaction::Village => "the Village",
-                    graphite_services::WerewolfFaction::Wolves => "the Werewolves",
-                },
-                reveal.join(", ")
-            )
-        }
     })
 }
 
@@ -7659,6 +7658,91 @@ impl Handler {
         })
     }
 
+    /// A button or menu of a Werewolf table: `ww:<command>`, with the chosen values after it.
+    async fn werewolf_component(
+        &self,
+        http: &serenity::http::Http,
+        component: &serenity::all::ComponentInteraction,
+    ) {
+        let (Some(command), Some(guild)) = (
+            component.data.custom_id.strip_prefix("ww:"),
+            component.guild_id,
+        ) else {
+            return;
+        };
+        let user = component.user.id.get();
+        let name = component
+            .member
+            .as_ref()
+            .map_or(component.user.name.as_str(), |member| member.display_name());
+        self.werewolf.remember_name(user, name);
+        let (content, rows) = if !self.ingress.allow(user, std::time::Instant::now()) {
+            (TOO_FAST.to_owned(), Vec::new())
+        } else if let Some(menu) = command.strip_prefix("menu ") {
+            self.werewolf.menu(user, menu).await
+        } else {
+            let mut input = format!("werewolf {command}");
+            if let serenity::all::ComponentInteractionDataKind::StringSelect { values } =
+                &component.data.kind
+            {
+                for value in values {
+                    input.push(' ');
+                    input.push_str(value);
+                }
+            }
+            let channel = component.channel_id.get();
+            let reply = self
+                .bomb_command(http, true, guild.get(), channel, user, &input)
+                .await;
+            let Some(reply) = reply else {
+                return;
+            };
+            (reply.content, Vec::new())
+        };
+        let response = CreateInteractionResponse::Message(
+            CreateInteractionResponseMessage::new()
+                .content(content)
+                .components(rows)
+                .allowed_mentions(CreateAllowedMentions::new())
+                .ephemeral(true),
+        );
+        if let Err(error) = component.create_response(http, response).await {
+            warn!(%error, "failed to respond to a Werewolf button");
+        }
+    }
+
+    /// Text in a running table's thread. By day the living may write, and a copy is kept for
+    /// reports; everything else is removed. Returns whether the message was removed.
+    async fn werewolf_message(&self, http: &serenity::http::Http, message: &Message) -> bool {
+        let Some(table) = self.werewolf.table_in(message.channel_id.get()) else {
+            return false;
+        };
+        let author = message.author.id.get();
+        if table.state != graphite_services::WerewolfTableState::Active
+            || table.wolf_channel == Some(message.channel_id.get())
+        {
+            return false;
+        }
+        if table.is_day() && table.alive.contains(&author) {
+            if let Err(error) = graphite_services::werewolf_day_message_v1(
+                self.app.store.pool(),
+                table.match_id,
+                message.id.get(),
+                author,
+                &message.content,
+            )
+            .await
+            {
+                warn!(%error, "could not record a Werewolf day message");
+            }
+            return false;
+        }
+        if let Err(error) = message.delete(http).await {
+            warn!(%error, "could not remove a message from a Werewolf thread");
+        }
+        true
+    }
+
     async fn werewolf_command(
         &self,
         http: &serenity::http::Http,
@@ -7675,27 +7759,81 @@ impl Handler {
         let pool = self.app.store.pool();
         let mut words = rest.split_whitespace();
         let action = words.next();
-        let lobby = match action {
+        let table = self.werewolf.table(guild);
+        // A server has one table, so its lobby commands work from any channel.
+        let channel = table.as_ref().map_or(channel, |table| table.thread);
+        let error_reply = |error: &BombError| Reply::private(werewolf_host::error_text(error));
+        match action {
             Some("create") => {
-                Some(graphite_services::werewolf_create_v1(pool, guild, channel, user).await)
+                return Some(match self.werewolf.open(http, guild, channel, user).await {
+                    Ok(text) => Reply::public(text),
+                    Err(text) => Reply::private(text),
+                });
             }
-            Some("join") => Some(graphite_services::werewolf_join_v1(pool, channel, user).await),
-            Some("start") => Some(graphite_services::werewolf_start_v1(pool, channel, user).await),
+            Some("ready") => {
+                let ready = graphite_services::werewolf_ready_v1(pool, channel, user).await;
+                self.werewolf.wake.notify_one();
+                return Some(match ready {
+                    Ok(true) => Reply::private("Bạn đã sẵn sàng."),
+                    Ok(false) => Reply::private("Bạn đã bỏ sẵn sàng."),
+                    Err(error) => error_reply(&error),
+                });
+            }
+            Some("report") => {
+                let category = words.next().unwrap_or_default();
+                return Some(
+                    match graphite_services::werewolf_report_v1(pool, guild, user, category).await {
+                        Ok(()) => Reply::private(
+                            "Đã gửi báo cáo. Danh tính của bạn được giữ kín và không ai bị phạt tự động.",
+                        ),
+                        Err(error) => error_reply(&error),
+                    },
+                );
+            }
+            _ => {}
+        }
+        let lobby = match action {
+            Some("join") => {
+                if graphite_services::werewolf_restricted_v1(pool, user)
+                    .await
+                    .unwrap_or(false)
+                {
+                    return Some(Reply::private(werewolf_host::RESTRICTED));
+                }
+                Some(graphite_services::werewolf_join_v1(pool, channel, user).await)
+            }
+            Some("start") => {
+                let present: Vec<u64> = table.as_ref().map_or_else(Vec::new, |table| {
+                    self.werewolf
+                        .hub
+                        .people(guild, table.voice)
+                        .into_iter()
+                        .map(|(user, _)| user)
+                        .collect()
+                });
+                Some(graphite_services::werewolf_start_v1(pool, channel, user, &present).await)
+            }
             Some("leave") => Some(graphite_services::werewolf_leave_v1(pool, channel, user).await),
             _ => None,
         };
         if let Some(outcome) = lobby {
             return Some(match outcome {
                 Ok(events) => {
-                    let text: Vec<String> = events.iter().filter_map(render_werewolf).collect();
-                    Reply::public(text.join("\n"))
+                    self.werewolf.narrate(http, channel, &events).await;
+                    Reply::private(match action {
+                        Some("join") => {
+                            "Bạn đã vào bàn. Hãy vào phòng thoại của bàn rồi bấm **Sẵn sàng**."
+                        }
+                        Some("start") => "Ván chơi bắt đầu.",
+                        _ => "Bạn đã rời bàn.",
+                    })
                 }
-                Err(error) => Reply::private(werewolf_error_text(&error)),
+                Err(error) => error_reply(&error),
             });
         }
         if !slash {
             return Some(Reply::private(
-                "Werewolf (6-16 players, Vietnamese narration planned, no rewards): `g mg werewolf create`, `join`, `start` (owner), `leave`. Every secret action is private and goes through the slash command: `/minigame input:werewolf role`, `bite|protect|poison|inspect|hunt <seat>`, `pair <seat> <seat>`, `heal`, `nominate <seat|blank>`, `early`, `vote execute|spare|blank`, `done`. Voice, TTS and voice packs are not available yet.",
+                "Ma Sói có giọng dẫn tiếng Việt, 6–16 người, không có thưởng. `g werewolf create` mở bàn; sau đó dùng các nút trong luồng của bàn. Mọi việc bí mật chỉ làm bằng nút hoặc lệnh `/`, không gõ ra kênh.",
             ));
         }
         let seat = |word: Option<&str>| {
@@ -7706,8 +7844,8 @@ impl Handler {
             Some("role" | "status") => {
                 return Some(
                     match graphite_services::werewolf_card_v1(pool, user).await {
-                        Ok(card) => Reply::private(render_werewolf_card(&card)),
-                        Err(error) => Reply::private(werewolf_error_text(&error)),
+                        Ok(card) => Reply::private(werewolf_host::render_card(&card)),
+                        Err(error) => error_reply(&error),
                     },
                 );
             }
@@ -7737,25 +7875,25 @@ impl Handler {
         };
         let Some(act) = act else {
             return Some(Reply::private(
-                "Unknown Werewolf action. Seats are numbered from 1; try `role` first.",
+                "Không có hành động này. Ghế được đánh số từ 1; hãy dùng `role` để xem vai và ghế.",
             ));
         };
         Some(
             match graphite_services::werewolf_act_v1(pool, user, act).await {
                 Ok(outcome) => {
-                    for event in &outcome.events {
-                        post_text(http, outcome.channel, render_werewolf(event)).await;
-                    }
+                    self.werewolf
+                        .narrate(http, outcome.channel, &outcome.events)
+                        .await;
                     Reply::private(match outcome.note {
-                        graphite_services::WerewolfNote::Accepted => "Done.".to_owned(),
+                        graphite_services::WerewolfNote::Accepted => "Đã ghi nhận.".to_owned(),
                         graphite_services::WerewolfNote::Alignment { seat, wolf } => format!(
-                            "Seat {} is {}.",
+                            "Ghế {} **{}** Ma Sói.",
                             seat + 1,
-                            if wolf { "a WEREWOLF" } else { "NOT a werewolf" }
+                            if wolf { "là" } else { "không phải" }
                         ),
                     })
                 }
-                Err(error) => Reply::private(werewolf_error_text(&error)),
+                Err(error) => error_reply(&error),
             },
         )
     }
@@ -8122,7 +8260,10 @@ impl Handler {
     /// A refusal when the server limits Minigames to other channels. Leaving is always possible.
     async fn games_refused(&self, guild: Option<u64>, channel: u64, input: &str) -> Option<Reply> {
         let settings = self.guild_settings(guild?).await?;
-        if settings.allows_games_in(channel) || input.to_ascii_lowercase().ends_with(" leave") {
+        if settings.allows_games_in(channel)
+            || input.to_ascii_lowercase().ends_with(" leave")
+            || self.werewolf.table_in(channel).is_some()
+        {
             return None;
         }
         let channels: Vec<String> = settings
@@ -8895,7 +9036,7 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
         game_command("mathrush", "Math Rush: a number, or `room` for a group"),
         game_command("bombparty", "Bomb Party: create, join, start or leave"),
         game_command("twotruths", "Two Truths and a Lie: create, join, start or leave"),
-        game_command("werewolf", "Werewolf in Vietnamese: create, join, start or leave"),
+        game_command("werewolf", "Werewolf with a Vietnamese narrator: create opens a table"),
         CreateCommand::new("balance").description("Show your Wallet and Bank balances"),
         CreateCommand::new("bank")
             .description("View Bank or move Money between Wallet and Bank")
@@ -9506,6 +9647,9 @@ fn spawn_bank_interest_worker(bank_interest: BankInterestService, store: PgStore
             if let Err(error) = graphite_services::pause_hard_frozen_jobs_v1(store.pool()).await {
                 error!(%error, "hard freeze pause sweep failed");
             }
+            if let Err(error) = graphite_services::werewolf_expire_evidence_v1(store.pool()).await {
+                error!(%error, "Werewolf evidence expiry sweep failed");
+            }
             if let Err(error) = graphite_services::expire_trash_v1(store.pool()).await {
                 error!(%error, "trash expiry sweep failed");
             }
@@ -9587,6 +9731,7 @@ async fn main() -> Result<()> {
         store,
         identity_hmac_key: Arc::new(settings.identity_hmac_key),
     });
+    let werewolf = Arc::new(werewolf_host::Host::new(app.store.clone()));
     let handler = Handler {
         app,
         ingress: Ingress::default(),
@@ -9598,9 +9743,11 @@ async fn main() -> Result<()> {
         bot_user_id: AtomicU64::new(0),
         guilds: GuildCache::default(),
         guild_players: ChainCache::default(),
+        werewolf,
     };
     let intents = GatewayIntents::GUILDS
         | GatewayIntents::GUILD_MESSAGES
+        | GatewayIntents::GUILD_VOICE_STATES
         | GatewayIntents::DIRECT_MESSAGES
         | GatewayIntents::MESSAGE_CONTENT;
     let http = discord_http(&settings.discord_token);

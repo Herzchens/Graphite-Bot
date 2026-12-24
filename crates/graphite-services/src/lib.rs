@@ -20,6 +20,7 @@ mod trivia_solo;
 pub mod werewolf;
 pub mod werewolf_narration;
 mod werewolf_room;
+mod werewolf_table;
 pub use automation_fisher::{FisherCollectReceiptV1, commit_fisher_collect_v1};
 mod automation_trip;
 mod catch_sale;
@@ -1014,6 +1015,15 @@ pub use werewolf_room::{
     Note as WerewolfNote, Phase as WerewolfPhase, RoleCard as WerewolfCard, WerewolfEvent,
     werewolf_act_v1, werewolf_card_v1, werewolf_create_v1, werewolf_join_v1, werewolf_leave_v1,
     werewolf_start_v1, werewolf_sweep_v1,
+};
+pub use werewolf_table::{
+    WEREWOLF_INTERFERENCE_LIMIT, WerewolfTable, WerewolfTableState, werewolf_bind_table_v1,
+    werewolf_close_table_v1, werewolf_day_message_v1, werewolf_expire_evidence_v1,
+    werewolf_interference_v1, werewolf_owe_unmute_v1, werewolf_owed_unmutes_v1, werewolf_pause_v1,
+    werewolf_ready_v1, werewolf_report_evidence_v1, werewolf_report_v1, werewolf_reports_v1,
+    werewolf_restricted_v1, werewolf_resume_v1, werewolf_set_board_v1,
+    werewolf_set_wolf_channel_v1, werewolf_tables_v1, werewolf_take_day_messages_v1,
+    werewolf_unmuted_v1,
 };
 pub use wordchain::{
     ChainLanguage, WordChainAccepted, WordChainError, WordChainOutcome, WordChainRejection,
