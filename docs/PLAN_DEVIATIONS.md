@@ -4315,12 +4315,18 @@ The word lists were built at first use. For Bomb Party that was inside the trans
 
 `apps/graphite-bot/tests/ecosystem/arcade.rs` adds ten tables of four regulars who know every answer to the ecosystem simulation. They play every Solo, Daily, multiplayer and channel game, send the same answer several times at once, open two rooms at once, try to rule rooms of others and leave in the middle. Invariants: one Daily reward per game and day, no reward faster than the cooldown or above the published income, no reward from games that do not pay, and nobody held by a match they left.
 
-## Economy simulation (observation, no value changed)
+## Economy simulation (values kept)
 
-`crates/graphite-services/tests/economy_sim.rs` (ignored, heavy) plays days with the real services on a shifted database clock. Thirty days, seven habits from 10 minutes to 4 hours a day, one run with seed 1 on 2026-12-24:
+`crates/graphite-services/tests/economy_sim.rs` (ignored, heavy) plays days with the real services on a shifted database clock. Seven habits, from 10 minutes to 4 hours a day, play thirty days with seed 1, once from new accounts and once late in the game (`GRAPHITE_ECO_LATE=1`). They now buy Enchant Books in the Shop and apply them. An earlier run without that reported that sinks take only 17% of what faucets make; that number described the simulation, not the game.
 
-- Created 40.72M, destroyed 7.01M: sinks take 17% of what faucets make, and 15-19% in each of the four full weeks. Supply ends at 33.7M and grows by about 1.1M a day, close to linear.
-- Faucets: catch sales 33%, quests 31%, NPC sales 26%, everything else 10%. The Lottery is neutral within noise.
-- Not played: chat XP, player trade and its fees, armor, enchants, Orbs, clans, rebirth and gear above Iron (one person reached a Diamond rod). The large sinks sit there, such as 1.8M Money for one Graphite forge, so the ratio describes early and middle play only.
+| Thirty days | Created | Destroyed | Share destroyed | Supply at the end |
+| --- | --- | --- | --- | --- |
+| New accounts | 44.34M | 37.97M | 86% | 6.37M |
+| Late game | 41.67M | 25.93M | 62% | 15.74M |
 
-NPC and Shop prices are fixed, so this shows as growing purchasing power, and it can raise Market prices. Changing a faucet or a sink is an owner decision; nothing was changed.
+- New accounts: NPC sales make 40% of the Money, quests 30% and catch sales 21%. The Shop takes 83% of what is destroyed. The person who never spends holds 4.1M of the 6.37M.
+- Late game: catch sales 40%, quests 30%, NPC sales 25%. The Shop takes 82% of what is destroyed. Supply still grows, by 0.4-0.6M a day at the end.
+- The Lottery is neutral within noise in both.
+- Not played: chat XP, player trade and its fees, Orbs, clans and rebirth. One seed each, so small differences mean nothing.
+
+Decision: no price, reward or goal changes. The supply grows, but people who spend stay between about 0.1M and 0.9M in the early run, and the prices are fixed by the specification. The balance rests on people buying books: watch Shop spending after launch, and look at the PROPOSED quest goals first if it stays low.

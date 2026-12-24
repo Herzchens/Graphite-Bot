@@ -5,6 +5,7 @@
 //!
 //! `cargo test --release -p graphite-services --test economy_sim -- --ignored --nocapture` with
 //! `DATABASE_URL`, and optionally `GRAPHITE_ECO_DAYS`, `GRAPHITE_ECO_COPIES`, `GRAPHITE_ECO_SEED`.
+//! `GRAPHITE_ECO_LATE=1` starts everybody at level 200 with the materials of Obsidian gear.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Display;
@@ -12,18 +13,21 @@ use std::fmt::Display;
 use graphite_economy::{BankInterestService, BankService};
 use graphite_items::ItemService;
 use graphite_services::{
-    ALL_MINING_DEPTHS, AutomationPurchase, EquipmentSlot, EquipmentTier, FishingArea, Machine,
-    ManualMiningOutcome, RepairAction, RepairError, SmeltAction, SmeltFuelKind, StorageTrack,
-    UpgradeAttemptAction, UpgradeAttemptError, WordleInput, commit_automation_fuel_request_v1,
-    commit_automation_purchase_v1, commit_automation_start_v1, commit_automation_tool_request_v1,
-    commit_catch_sale_request_v1, commit_forge_claim_request_v1, commit_forge_start_request_v1,
+    ALL_MINING_DEPTHS, AdvancedForgeAction, AdvancedForgeStackRecipe, AutomationPurchase,
+    EquipmentSlot, EquipmentTier, FishingArea, Machine, ManualMiningOutcome, RepairAction,
+    RepairError, SmeltAction, SmeltFuelKind, StorageTrack, UpgradeAttemptAction,
+    UpgradeAttemptError, WordleInput, commit_advanced_forge_request_v1,
+    commit_automation_fuel_request_v1, commit_automation_purchase_v1, commit_automation_start_v1,
+    commit_automation_tool_request_v1, commit_catch_sale_request_v1,
+    commit_enchant_book_request_v1, commit_forge_claim_request_v1, commit_forge_start_request_v1,
     commit_lottery_ticket_request_v1, commit_manual_mining_request_v1, commit_miner_collect_v1,
     commit_nether_portal_request_v1, commit_npc_sale_request_v1, commit_quest_claim_request_v1,
     commit_repair_request_v1, commit_shop_buy_request_v1, commit_smelt_request_v1,
     commit_storage_upgrade_request_v1, commit_supported_manual_fishing_cast_request_v1,
     commit_upgrade_attempt_request_v1, commit_wordle_request_v1, forge_recipe,
     issue_miner_challenge, load_machine, load_quest_boards_v1, lottery_sweep_v1,
-    settle_due_clan_weeks, storage_upgrade_quotes_v1, wallet_room_v1,
+    parse_enchant_name, settle_due_clan_weeks, shop_book_price, storage_upgrade_quotes_v1,
+    wallet_room_v1,
 };
 use graphite_store::{PgStore, TosDocument};
 use sqlx::PgPool;
@@ -86,7 +90,11 @@ struct Person {
     income: [Option<f64>; ARMS],
     closed: [u32; ARMS],
     /// Index into `TIERS` of the next piece for each of `SLOTS`.
-    next: [usize; 3],
+    next: [usize; SLOTS.len()],
+    forged: [bool; SLOTS.len()],
+    /// Starts at the highest level with the materials of Obsidian gear, and promotes it.
+    late: bool,
+    promoted: [u32; 2],
     deaths: u32,
     refusals: BTreeMap<String, u64>,
 }
@@ -99,10 +107,25 @@ macro_rules! run {
     }};
 }
 
-const SLOTS: [EquipmentSlot; 3] = [
+const SLOTS: [EquipmentSlot; 7] = [
     EquipmentSlot::Pickaxe,
     EquipmentSlot::FishingRod,
     EquipmentSlot::Sword,
+    EquipmentSlot::Helmet,
+    EquipmentSlot::Chestplate,
+    EquipmentSlot::Leggings,
+    EquipmentSlot::Boots,
+];
+/// Pickaxe, Rod and Sword: what everybody forges. Armor is forged in late play only.
+const TOOLS: usize = 3;
+/// Inputs of Netherite and Graphite that late players keep instead of selling.
+const RARE: [(&str, i64); 6] = [
+    ("resource.netherite_scrap", 64),
+    ("resource.ingot.gold", 16),
+    ("resource.ingot.titanium", 200),
+    ("resource.ingot.tungsten", 200),
+    ("resource.gem.onyx", 400),
+    ("resource.gem.diamond", 400),
 ];
 const TIERS: [EquipmentTier; 6] = [
     EquipmentTier::Stone,
@@ -168,7 +191,11 @@ impl Person {
         let family = match slot {
             EquipmentSlot::Pickaxe => "equipment.pickaxe.%",
             EquipmentSlot::Sword => "equipment.sword.%",
-            _ => "equipment.rod.%",
+            EquipmentSlot::Helmet => "equipment.armor.%.helmet",
+            EquipmentSlot::Chestplate => "equipment.armor.%.chest",
+            EquipmentSlot::Leggings => "equipment.armor.%.legs",
+            EquipmentSlot::Boots => "equipment.armor.%.boots",
+            EquipmentSlot::FishingRod => "equipment.rod.%",
         };
         sqlx::query_as(
             "SELECT i.id, i.location = 'EQUIPPED', \
@@ -209,10 +236,17 @@ impl Person {
         }
     }
 
-    /// Materials of the next Pickaxe, Sword and Rod, which are not sold.
+    fn slots(&self) -> usize {
+        if self.late { SLOTS.len() } else { TOOLS }
+    }
+
+    /// Materials of the next pieces of gear, which are not sold.
     fn wanted(&self) -> HashMap<&'static str, i64> {
-        let mut wanted = HashMap::from([("resource.coal", 40)]);
-        for (slot, next) in SLOTS.iter().zip(self.next) {
+        let mut wanted = HashMap::from([("resource.coal", if self.late { 800 } else { 40 })]);
+        if self.late {
+            wanted.extend(RARE);
+        }
+        for (slot, next) in SLOTS.iter().zip(self.next).take(self.slots()) {
             if let Some(tier) = TIERS.get(next)
                 && let Ok(recipe) = forge_recipe(*tier, *slot)
             {
@@ -261,7 +295,10 @@ impl Person {
         self.deaths += 1;
         for (at, family) in ["pickaxe", "rod", "sword"].into_iter().enumerate() {
             if self.gear(SLOTS[at]).await.is_empty() {
-                self.next[at] = self.next[at].saturating_sub(1);
+                // Dying again before the new piece is forged loses nothing more.
+                if std::mem::take(&mut self.forged[at]) {
+                    self.next[at] = self.next[at].saturating_sub(1);
+                }
                 self.equip_starter(family).await;
             }
         }
@@ -398,7 +435,7 @@ impl Person {
 
     /// Forges the next Pickaxe, Rod or Sword, buying what is missing when it is cheap enough.
     async fn forge(&mut self, day: u32) {
-        for (at, slot) in SLOTS.into_iter().enumerate() {
+        for (at, slot) in SLOTS.into_iter().enumerate().take(self.slots()) {
             let next = self.next[at];
             let Some(tier) = TIERS.get(next).copied() else {
                 continue;
@@ -435,6 +472,7 @@ impl Person {
                 continue;
             }
             self.next[at] = next + 1;
+            self.forged[at] = true;
             let newest = self.gear(slot).await[0].0;
             self.equip(newest).await;
             for closed in &mut self.closed {
@@ -446,7 +484,7 @@ impl Person {
     async fn repair(&mut self) {
         let items = ItemService::new(self.store.clone());
         let mut waiting = Vec::new();
-        for slot in SLOTS {
+        for slot in SLOTS.into_iter().take(self.slots()) {
             let Some((item, equipped, share)) = self.gear(slot).await.first().copied() else {
                 continue;
             };
@@ -524,7 +562,7 @@ impl Person {
                 }
             }
         }
-        for slot in SLOTS {
+        for slot in SLOTS.into_iter().take(TOOLS) {
             let Some((item, equipped, _)) = self.gear(slot).await.first().copied() else {
                 continue;
             };
@@ -579,6 +617,202 @@ impl Person {
             }
             self.equip(item).await;
         }
+    }
+
+    /// Buys the best Shop books that fit the budget for the tools in use, and applies them.
+    async fn enchant(&mut self) {
+        const WISHES: [(EquipmentSlot, [&str; 3]); TOOLS] = [
+            (
+                EquipmentSlot::Pickaxe,
+                ["efficiency", "fortune", "unbreaking"],
+            ),
+            (
+                EquipmentSlot::FishingRod,
+                ["lure", "luck of the sea", "unbreaking"],
+            ),
+            (
+                EquipmentSlot::Sword,
+                ["sharpness", "sweeping edge", "unbreaking"],
+            ),
+        ];
+        let (wallet, bank) = self.money().await;
+        let mut budget = (wallet + bank) / 100 * self.habit.spends;
+        for (slot, names) in WISHES {
+            let Some((item, ..)) = self.gear(slot).await.first().copied() else {
+                continue;
+            };
+            for name in names {
+                let key = name.replace(' ', "_").to_uppercase();
+                let has: Option<i16> = sqlx::query_scalar(
+                    "SELECT level FROM item_instance_embedded_enchants \
+                      WHERE item_instance_id = $1 AND enchant_key = $2",
+                )
+                .bind(item)
+                .bind(&key)
+                .fetch_optional(self.store.pool())
+                .await
+                .unwrap();
+                let enchant = parse_enchant_name(name).unwrap();
+                let least = u8::try_from(has.unwrap_or(0)).unwrap() + 1;
+                let Some((level, price)) = (least..=5)
+                    .rev()
+                    .filter_map(|level| Some((level, shop_book_price(enchant, level)?)))
+                    .find(|(_, price)| *price <= budget)
+                else {
+                    continue;
+                };
+                if !self.afford(price).await {
+                    continue;
+                }
+                let book = format!("{name} {level}");
+                let book = match run!(self, commit_shop_buy_request_v1, &book, 1) {
+                    Ok(receipt) => receipt.book_id.unwrap(),
+                    Err(error) => {
+                        self.refused("book", &error);
+                        continue;
+                    }
+                };
+                budget -= price;
+                if let Err(error) = run!(self, commit_enchant_book_request_v1, book, item, 0) {
+                    self.refused("enchant", &error);
+                }
+            }
+        }
+    }
+
+    /// Runs one advanced Forge job to its end; false when it cannot start.
+    async fn advanced(&mut self, action: AdvancedForgeAction, hours: f64) -> bool {
+        if let Err(error) = run!(self, commit_advanced_forge_request_v1, action) {
+            self.refused("advanced forge", &error);
+            return false;
+        }
+        self.pass(hours * 3_600.0 + 60.0).await;
+        match run!(
+            self,
+            commit_advanced_forge_request_v1,
+            AdvancedForgeAction::Collect
+        ) {
+            Ok(receipt) => receipt.succeeded,
+            Err(error) => {
+                self.refused("advanced collect", &error);
+                false
+            }
+        }
+    }
+
+    async fn craft(&mut self, recipe: AdvancedForgeStackRecipe, hours: f64) -> bool {
+        let confirmed = true;
+        self.advanced(AdvancedForgeAction::Craft { recipe, confirmed }, hours)
+            .await
+    }
+
+    /// Takes what a purchase needs out of the Bank, whose fee is a sink of its own.
+    async fn afford(&mut self, money: i64) -> bool {
+        let (wallet, bank) = self.money().await;
+        if wallet >= money {
+            return true;
+        }
+        let missing = (money - wallet).max(1_000);
+        if bank < missing * 11 / 10 {
+            return false;
+        }
+        let key = self.key();
+        let service = BankService::new(self.store.clone());
+        if let Err(error) = service
+            .withdraw(self.discord, missing * 11 / 10, &key)
+            .await
+        {
+            self.refused("withdraw", &error);
+        }
+        self.money().await.0 >= money
+    }
+
+    /// Obsidian becomes Netherite, and Netherite becomes Graphite, one step a day.
+    async fn promote(&mut self) {
+        use AdvancedForgeStackRecipe as Recipe;
+        let mut order = Vec::new();
+        for slot in SLOTS {
+            let Some((item, equipped, _)) = self.gear(slot).await.first().copied() else {
+                continue;
+            };
+            let key: String =
+                sqlx::query_scalar("SELECT definition_key FROM item_instances WHERE id = $1")
+                    .bind(item)
+                    .fetch_one(self.store.pool())
+                    .await
+                    .unwrap();
+            if key.contains(".obsidian") {
+                order.push((0, item, equipped));
+            } else if key.contains(".netherite") {
+                order.push((1, item, equipped));
+            }
+        }
+        order.sort_by_key(|(step, ..)| *step);
+        let Some((step, item, equipped)) = order.first().copied() else {
+            return;
+        };
+        let ready = if step == 0 {
+            let scrap = self.held("resource.netherite_scrap").await;
+            if self.held("material.netherite_billet").await > 0 {
+                true
+            } else if scrap >= 4 && self.afford(170_000).await {
+                let gold = 4 - self.held("resource.ingot.gold").await;
+                if gold > 0 {
+                    let _ = run!(
+                        self,
+                        commit_shop_buy_request_v1,
+                        "resource.ingot.gold",
+                        gold
+                    );
+                }
+                self.craft(Recipe::NetheriteBillet, 0.25).await
+            } else {
+                false
+            }
+        } else {
+            self.graphite_billet().await
+        };
+        let price = if step == 0 { 150_000 } else { 1_800_000 };
+        if !ready || !self.afford(price).await {
+            return;
+        }
+        let items = ItemService::new(self.store.clone());
+        let key = self.key();
+        if equipped && let Err(error) = items.unequip(self.discord, item, &key).await {
+            self.refused("unequip", &error);
+            return;
+        }
+        let action = AdvancedForgeAction::Promote {
+            item_id: item,
+            confirmed: true,
+        };
+        if self.advanced(action, 4.0).await {
+            self.promoted[step] += 1;
+        }
+        self.equip(item).await;
+    }
+
+    /// Works towards twenty Graphite Layers and the billet made of them.
+    async fn graphite_billet(&mut self) -> bool {
+        use AdvancedForgeStackRecipe as Recipe;
+        if self.held("material.graphite_billet").await > 0 {
+            return true;
+        }
+        for _ in 0..12 {
+            if self.held("material.graphite_layer").await >= 20 {
+                return self.afford(500_000).await && self.craft(Recipe::GraphiteBillet, 2.0).await;
+            }
+            if !self.afford(20_000).await {
+                return false;
+            }
+            if self.held("material.graphitic_precursor").await == 0
+                && !self.craft(Recipe::GraphitePrecursor, 0.2).await
+            {
+                return false;
+            }
+            self.craft(Recipe::GraphiteLayer, 0.5).await;
+        }
+        false
     }
 
     async fn machine(&mut self) {
@@ -713,7 +947,11 @@ impl Person {
         self.repair().await;
         self.smelt().await;
         self.forge(day).await;
+        if self.late {
+            self.promote().await;
+        }
         self.spend().await;
+        self.enchant().await;
         // What is not needed soon earns interest.
         let wallet = self.money().await.0;
         if wallet > 5_000 {
@@ -791,6 +1029,7 @@ async fn weeks_of_play_and_the_supply_of_money() {
         .await
         .unwrap();
     let admin = store.pool().clone();
+    let late = setting("GRAPHITE_ECO_LATE", 0) == 1;
     let mut people = Vec::new();
     for n in 0..copies * HABITS.len() as u64 {
         let discord = 5_000 + n;
@@ -823,12 +1062,30 @@ async fn weeks_of_play_and_the_supply_of_money() {
             keys: 0,
             income: [None; ARMS],
             closed: [0; ARMS],
-            next: [0; 3],
+            next: [if late { 4 } else { 0 }; SLOTS.len()],
+            forged: [false; SLOTS.len()],
+            late,
+            promoted: [0; 2],
             deaths: 0,
             refusals: BTreeMap::new(),
         });
     }
 
+    if late {
+        // Level 200 and enough Obsidian for one full set; no Money is given.
+        sqlx::raw_sql(
+            "UPDATE players SET created_at = now() - INTERVAL '90 days'; \
+             UPDATE player_progression SET account_xp = 172370, activity_xp_points = 200000; \
+             UPDATE player_storage_profiles SET wallet_level = 40, item_bag_level = 40, \
+                    catch_bag_level = 40; \
+             INSERT INTO item_stacks (player_id, definition_key, definition_version, location, \
+                    quantity) SELECT id, v.key, 1, 'ITEM_BAG', v.units FROM players, (VALUES \
+                    ('resource.obsidian', 120), ('resource.wood.log', 60)) v(key, units)",
+        )
+        .execute(&admin)
+        .await
+        .unwrap();
+    }
     println!(
         "day;supply;created;destroyed;{}",
         HABITS.map(|h| h.name).join(";")
@@ -929,10 +1186,11 @@ async fn weeks_of_play_and_the_supply_of_money() {
             .filter_map(|arm| person.income[arm].map(|income| (arm, income)))
             .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
         println!(
-            "{:<22} money {:?} xp {level} tools {:?} deaths {} best place {best:?}",
+            "{:<22} money {:?} xp {level} next tiers {:?} promoted {:?} deaths {} best place {best:?}",
             person.habit.name,
             person.money().await,
             person.next,
+            person.promoted,
             person.deaths,
         );
     }
