@@ -2061,7 +2061,7 @@ error!(%error, "verification failed inside");
 
     async fn equipment_reply(&self, discord_user_id: u64) -> Reply {
         match self.items.equipment(discord_user_id).await {
-            Ok(items) if items.is_empty() => Reply::public("No equipment is currently equipped."),
+            Ok(items) if items.is_empty() => Reply::private("No equipment is currently equipped."),
             Ok(items) => {
                 let mut content = String::from("Equipped loadout:");
                 for entry in items {
@@ -2077,7 +2077,8 @@ error!(%error, "verification failed inside");
                     )
                     .expect("writing to a String cannot fail");
                 }
-                Reply::public(content)
+                // Durability is not public (Spec §55).
+                Reply::private(content)
             }
             Err(error) => item_error_reply(error),
         }
@@ -2879,10 +2880,9 @@ error!(%error, "verification failed inside");
         )
         .await
         {
-            Ok(receipt) => Reply::public(format!(
-                "You paid <@{recipient}> {} Money. Wallet: {}.",
-                receipt.amount, receipt.sender_wallet_after
-            )),
+            Ok(receipt) => {
+                Reply::public(format!("You paid <@{recipient}> {} Money.", receipt.amount))
+            }
             Err(error) => {
                 debug!(%error, "pay rejected");
                 Reply::private(format!("You cannot pay right now: {error}"))
@@ -4366,12 +4366,11 @@ error!(%error, "verification failed inside");
         .await
         {
             Ok(receipt) => Reply::public(format!(
-                "Bought {} x{} at {} Money each for {} Money. Wallet: {}.{}{}",
+                "Bought {} x{} at {} Money each for {} Money.{}{}",
                 receipt.content_key,
                 receipt.quantity,
                 receipt.unit_price,
                 receipt.total,
-                receipt.wallet_after,
                 receipt
                     .book_id
                     .map(|id| format!(" Book id `{id}`."))
@@ -4425,8 +4424,8 @@ error!(%error, "verification failed inside");
             .await
             {
                 Ok(receipt) => Reply::public(format!(
-                    "Sold {} fish for {} Money. Wallet: {}.",
-                    receipt.fish_sold, receipt.total, receipt.wallet_after
+                    "Sold {} fish for {} Money.",
+                    receipt.fish_sold, receipt.total
                 )),
                 Err(error) => {
                     debug!(%error, "catch sale rejected");
@@ -4451,12 +4450,8 @@ error!(%error, "verification failed inside");
         .await
         {
             Ok(receipt) => Reply::public(format!(
-                "Sold {} x{} at {} Money each for {} Money. Wallet: {}.",
-                receipt.content_key,
-                receipt.quantity,
-                receipt.unit_price,
-                receipt.total,
-                receipt.wallet_after
+                "Sold {} x{} at {} Money each for {} Money.",
+                receipt.content_key, receipt.quantity, receipt.unit_price, receipt.total
             )),
             Err(error) => {
                 debug!(%error, "NPC sale rejected");
@@ -7214,6 +7209,13 @@ impl EventHandler for Handler {
             Some((user, voice_seat(state, bot)?))
         });
         self.werewolf
+        if parsed.id == CommandId::Case && guild.is_some() {
+            let reply = Reply::public(
+                "Cases contain private details: use `/case`, or send `g case` to me in a DM.",
+            );
+            self.reply(&ctx.http, &message, parsed.id, reply).await;
+            return;
+        }
             .hub
             .server_seen(guild.id.get(), ctx.shard.clone(), seats);
     }

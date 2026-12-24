@@ -130,7 +130,7 @@ Book combining is unavailable right now.	Hiện chưa thể ghép sách.
 Book id `{}`.	ID sách `{}`.
 Book id to apply	Id sách cần áp dụng
 Bought a Master I book `{}` for {} Activity EXP.{}	Đã mua một cuốn sách Master I `{}` với giá {} Activity EXP.{}
-Bought {} x{} at {} Money each for {} Money. Wallet: {}.{}{}	Đã mua {} x{}, giá {} Money mỗi cái, tổng {} Money. Wallet: {}.{}{}
+Bought {} x{} at {} Money each for {} Money.{}{}	Đã mua {} x{}, giá {} Money mỗi cái, tổng {} Money.{}{}
 Bought {} x{} from listing #{} for {} Money. Wallet: {}.	Đã mua {} x{} từ tin đăng #{} với giá {} Money. Wallet: {}.
 Browse	Xem
 Browse, list, buy or cancel on the player Market	Xem, đăng bán, mua hoặc hủy trên Market của người chơi
@@ -187,6 +187,7 @@ Co-op: open a public party	Co-op: lập nhóm công khai
 Co-op: show contracts	Co-op: xem hợp đồng
 Co-op: start	Co-op: bắt đầu
 Coast	Bờ biển
+Cases contain private details: use `/case`, or send `g case` to me in a DM.	Vụ việc có thông tin riêng tư: dùng `/case`, hoặc gửi `g case` cho tôi qua tin nhắn riêng.
 Collect	Thu hoạch
 Collect trip	Thu hoạch chuyến đi
 Collected `{}`.	Đã nhận `{}`.
@@ -631,8 +632,8 @@ Smelting failed: {}	Nung thất bại: {}
 Smelting is finished. Collect it with `/smelt`.	Đã nung xong. Nhận bằng `/smelt`.
 Smelting is unavailable right now.	Hiện chưa thể nung.
 Smelting {} x `{}`. Ready <t:{}:R>; then use `smelt claim`.	Đang nung {} x `{}`. Xong <t:{}:R>; khi đó hãy dùng `smelt claim`.
-Sold {} fish for {} Money. Wallet: {}.	Đã bán {} con cá được {} Money. Wallet: {}.
-Sold {} x{} at {} Money each for {} Money. Wallet: {}.	Đã bán {} x{}, giá {} Money mỗi cái, được {} Money. Wallet: {}.
+Sold {} fish for {} Money.	Đã bán {} con cá được {} Money.
+Sold {} x{} at {} Money each for {} Money.	Đã bán {} x{}, giá {} Money mỗi cái, được {} Money.
 Solved! {} Money, {} Activity EXP, {} Account XP.	Giải được rồi! {} Money, {} Activity EXP, {} Account XP.
 Some actions are unavailable on this account while the case is open.	Một số thao tác không dùng được trên tài khoản này khi hồ sơ còn mở.
 SoulBind Money arithmetic exceeded supported integer bounds	phép tính Money của SoulBind vượt quá giới hạn số nguyên được hỗ trợ
@@ -947,7 +948,7 @@ You have no open trade. {}	Bạn không có Trade nào đang mở. {}
 You left the party.	Bạn đã rời nhóm.
 You left the waiting list.	Bạn đã rời danh sách chờ.
 You mined {} block(s): {}. +{} XP, +{} Mining EXP.	Bạn đã đào được {} khối: {}. +{} XP, +{} Mining EXP.
-You paid <@{}> {} Money. Wallet: {}.	Bạn đã chuyển cho <@{}> {} Money. Wallet: {}.
+You paid <@{}> {} Money.	Bạn đã chuyển cho <@{}> {} Money.
 You stopped watching this room.	Bạn đã thôi xem phòng này.
 You used {} Totem(s) to stay alive.	Bạn đã dùng {} Totem để sống sót.
 You won Lottery round #{}!	Bạn đã trúng Lottery vòng #{}!
