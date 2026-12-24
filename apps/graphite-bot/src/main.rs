@@ -7488,14 +7488,17 @@ async fn post_text(http: &serenity::http::Http, channel: u64, text: Option<Strin
         return;
     };
     let text = i18n::translate(i18n::channel_lang(channel), &text);
-    let message = serenity::builder::CreateMessage::new()
-        .content(text)
-        .allowed_mentions(CreateAllowedMentions::new());
-    if let Err(error) = serenity::all::ChannelId::new(channel)
-        .send_message(http, message)
-        .await
-    {
-        warn!(%error, "failed to post a Bomb Party event");
+    for part in surface::messages(&text) {
+        let message = serenity::builder::CreateMessage::new()
+            .content(part)
+            .allowed_mentions(CreateAllowedMentions::new());
+        if let Err(error) = serenity::all::ChannelId::new(channel)
+            .send_message(http, message)
+            .await
+        {
+            warn!(%error, "failed to post a message");
+            return;
+        }
     }
 }
 

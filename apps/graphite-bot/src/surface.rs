@@ -120,6 +120,21 @@ fn shorten(text: &str, limit: usize) -> String {
     short
 }
 
+/// The parts of a long text, each within one message and cut at a line where possible.
+pub(crate) fn messages(text: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut rest = text;
+    while let Some((end, _)) = rest.char_indices().nth(MESSAGE_LIMIT) {
+        let cut = rest[..end].rfind('\n').filter(|at| *at > 0).unwrap_or(end);
+        parts.push(rest[..cut].to_owned());
+        rest = rest[cut..].trim_start_matches('\n');
+    }
+    if !rest.is_empty() {
+        parts.push(rest.to_owned());
+    }
+    parts
+}
+
 pub(crate) struct Surface {
     pub(crate) content: String,
     pub(crate) embed: Option<CreateEmbed>,
@@ -235,6 +250,20 @@ mod tests {
         assert!(matches!(offers.take(key, 2), Taken::SomeoneElses));
         assert!(matches!(offers.take(key, 1), Taken::Yours(_)));
         assert!(matches!(offers.take(key, 1), Taken::Gone));
+    }
+
+    #[test]
+    fn a_long_answer_is_sent_in_parts_that_discord_accepts() {
+        assert_eq!(messages("short"), ["short"]);
+        let line = "ệ".repeat(900);
+        let text = [line.as_str(); 5].join("\n");
+        let parts = messages(&text);
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts.join("\n"), text);
+        let solid = "ệ".repeat(4_500);
+        let parts = messages(&solid);
+        assert!(parts.iter().all(|part| part.chars().count() <= 2_000));
+        assert_eq!(parts.concat(), solid);
     }
 
     #[test]
