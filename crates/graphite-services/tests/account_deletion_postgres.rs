@@ -171,6 +171,39 @@ async fn deletion_waits_for_clan_members_and_open_cases() {
     ));
 }
 
+/// Two confirmations sent at once must not wait for each other: one deletes, one finds nobody.
+#[tokio::test]
+async fn two_deletions_at_once_do_not_deadlock() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (discord, player) = register(&store).await;
+    let identity = blake3::hash(player.as_bytes());
+    // Something else the player started holds the row until both deletions are waiting.
+    let mut busy = store.pool().begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM players WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(player)
+        .execute(&mut *busy)
+        .await
+        .unwrap();
+    let (first, second) = (key(), key());
+    let (one, two, ()) = tokio::join!(
+        delete(&store, discord, &first, identity.as_bytes()),
+        delete(&store, discord, &second, identity.as_bytes()),
+        async {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            busy.commit().await.unwrap();
+        }
+    );
+    for result in [&one, &two] {
+        assert!(
+            !matches!(result, Err(AccountDeletionError::Database(_))),
+            "{result:?}"
+        );
+    }
+    assert!(one.is_ok() != two.is_ok(), "{one:?} {two:?}");
+}
+
 async fn delete(
     store: &PgStore,
     discord: u64,
