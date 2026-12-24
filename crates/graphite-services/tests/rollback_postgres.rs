@@ -64,6 +64,59 @@ async fn a_rolled_back_payment_that_was_spent_becomes_a_debt_and_is_repaid_once(
     assert_eq!(history, 0);
 }
 
+#[tokio::test]
+async fn rolling_back_a_catch_destroys_what_is_still_in_the_catch_bag() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (_, angler) = register(&store).await;
+    let cast = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO operations (id, external_request_key, player_id, kind, state, \
+             policy_version, request_hash, rng_root, committed_at) \
+         VALUES ($1, $2, $3, 'MANUAL_FISHING_CAST', 'COMMITTED', 1, $4, $4, now())",
+    )
+    .bind(cast)
+    .bind(format!("test:cast:{cast}"))
+    .bind(angler)
+    .bind([7_u8; 32].as_slice())
+    .execute(store.pool())
+    .await
+    .unwrap();
+    for (key, location) in [("a", "CATCH_BAG"), ("b", "EXTRACTED")] {
+        sqlx::query(
+            "INSERT INTO catch_lots (id, player_id, operation_id, mutation_key, definition_key, \
+                 definition_version, quantity, weight_grams, location) \
+             VALUES ($1, $2, $3, $4, 'resource.coal', 1, 3, 750, $5)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(angler)
+        .bind(cast)
+        .bind(key)
+        .bind(location)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    }
+    let Ok(RollbackOutcome::Done(done)) =
+        rollback_operation_v1(store.pool(), 1, cast, Some("exploit")).await
+    else {
+        panic!("rollback did not run");
+    };
+    assert_eq!(done.players[0].stacks_taken, ["3 x resource.coal"]);
+    // The extracted lot is somewhere else now, so a person has to look.
+    assert_eq!(done.players[0].needs_review.len(), 1);
+    assert!(done.players[0].case_no.is_some());
+    let left: Vec<String> = sqlx::query_scalar(
+        "SELECT location FROM catch_lots WHERE operation_id = $1 ORDER BY mutation_key",
+    )
+    .bind(cast)
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(left, ["DESTROYED", "EXTRACTED"]);
+}
+
 async fn set_wallet(store: &PgStore, player: Uuid, amount: i64) {
     sqlx::query("UPDATE player_balances SET wallet = $2 WHERE player_id = $1")
         .bind(player)

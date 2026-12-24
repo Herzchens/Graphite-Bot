@@ -1,8 +1,8 @@
 use graphite_services::{
     BombError, ChainLanguage, RetireError, RoomAction, bomb_party_create_v1, bomb_party_join_v1,
     bomb_party_leave_v1, bomb_party_start_v1, content_restore_v1, content_retire_v1,
-    minigames_pause_v1, minigames_resume_v1, room_again_v1, room_code_v1, room_redeem_code_v1,
-    room_view_v1, room_wait_v1, room_watch_v1,
+    minigames_pause_v1, minigames_resume_v1, room_again_v1, room_code_v1, room_fill_v1,
+    room_redeem_code_v1, room_view_v1, room_wait_v1, room_watch_v1,
 };
 use graphite_store::PgStore;
 use uuid::Uuid;
@@ -44,13 +44,13 @@ async fn code_spectator_queue_and_another_round() {
 
     let (_, view) = room_again_v1(pool, channel, a).await.unwrap();
     assert_eq!(view.owner, a);
+    assert_eq!(view.queued, [d]);
+    // The bot fills free seats after every room command.
+    assert_eq!(room_fill_v1(pool, channel).await.unwrap(), [d]);
+    let view = room_view_v1(pool, channel).await.unwrap();
     assert!(view.players.iter().any(|(player, _)| *player == d));
     assert_eq!(view.spectators, [c]);
     assert!(view.queued.is_empty());
-    assert_eq!(
-        room_view_v1(pool, channel).await.unwrap().players,
-        view.players
-    );
     graphite_services::room_action_v1(pool, channel, a, RoomAction::Close)
         .await
         .unwrap();

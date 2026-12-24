@@ -660,7 +660,7 @@ async fn a_room_lives_in_its_own_thread_until_the_match_is_over() {
     // Typed in the channel, the command still finds the room.
     let left = world.say(friend, "g mg bomb leave").await;
     assert!(left.contains(&thread.to_string()), "{left}");
-    sqlx::query("UPDATE minigame_matches SET ended_at = ended_at - interval '2 minutes'")
+    sqlx::query("UPDATE minigame_matches SET ended_at = ended_at - interval '6 minutes'")
         .execute(&world.pool)
         .await
         .unwrap();

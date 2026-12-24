@@ -8,7 +8,7 @@ It follows the Graphite master specification. What is live, partial or still mis
 
 Slash and text commands share the same handlers. Text commands use the `g` or `graphite` prefix, the one a server chose with `/config`, or a mention of the bot.
 
-- Account: `/help`, `/tos`, `/register`, `/profile`, `/stats`, `/level`, `/activity`, `/achievements`, `/leaderboard`, `/rebirth`, `/settings`, `/notifications`, `/case`, `/appeal`
+- Account: `/help`, `/tos`, `/register`, `/profile`, `/stats`, `/level`, `/activity`, `/achievements`, `/title`, `/leaderboard`, `/rebirth`, `/settings`, `/notifications`, `/case`, `/appeal`
 - Server: `/config`, `/chatxp`, `/events`
 - Money: `/balance`, `/bank`, `/transactions`, `/pay`, `/npc`, `/shop`, `/buy`, `/sell`, `/market`, `/trade`, `/lottery`
 - Storage: `/itembag`, `/catchbag`, `/aquarium`, `/pokedex`, `/locker`, `/storage`, `/item`, `/open`, `/discard`, `/trash`
