@@ -131,7 +131,7 @@ async fn a_room_moves_to_its_thread_and_the_thread_is_closed_once() {
     room_action_v1(pool, thread, a, RoomAction::Close)
         .await
         .unwrap();
-    // People keep a minute to read the result.
+    // People keep five minutes to read the result.
     assert!(
         !finished_room_threads_v1(pool)
             .await

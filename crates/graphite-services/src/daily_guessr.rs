@@ -16,6 +16,7 @@ use serde_json::json;
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
+use crate::content_retirement::retired;
 use crate::guessr_solo::GuessrLanguage;
 use crate::guessr_streak::{StreakError, StreakInput, StreakStatus, StreakVerdict};
 use crate::minigame_envelope::{MinigameRewardV1, pay_daily_reward};
@@ -52,7 +53,9 @@ const fn daily_money(correct: i64) -> i64 {
 fn daily_items(seed: &[u8; 32], lang: &str) -> Option<Vec<&'static PackItem>> {
     let mut chosen: Vec<&'static PackItem> = Vec::with_capacity(ROUNDS);
     for (slot, tier) in TIERS.iter().enumerate() {
-        let fresh = |item: &&PackItem| item.lang == lang && !chosen.iter().any(|c| c.id == item.id);
+        let fresh = |item: &&PackItem| {
+            item.lang == lang && !chosen.iter().any(|c| c.id == item.id) && !retired(&item.id)
+        };
         let mut pool: Vec<&'static PackItem> = guessr_items()
             .iter()
             .filter(fresh)

@@ -97,6 +97,7 @@ fn reversible(kind: &str) -> bool {
         "BANK_DEPOSIT"
             | "BANK_WITHDRAW"
             | "ACCOUNT_DELETION"
+            | "CATCH_EXTRACTION"
             | "LIABILITY_REPAYMENT"
             | OPERATION_KIND
     ) && !["MARKET", "TRADE", "LOTTERY"]
@@ -165,7 +166,9 @@ pub async fn rollback_operation_v1(
     .bind(operation_id)
     .bind(format!("rollback:{source}"))
     .bind(operator)
-    .bind(actor_player)
+    // Set at the end: a reference to the player now would take a share lock ahead of the ordered
+    // player locks below.
+    .bind(None::<Uuid>)
     .bind(OPERATION_KIND)
     .bind(POLICY_VERSION)
     .bind(hash.as_bytes().as_slice())
@@ -192,7 +195,8 @@ pub async fn rollback_operation_v1(
         "SELECT DISTINCT player_id FROM asset_events WHERE operation_id = $1 AND event_kind IN \
          ('STACK_DELIVERED', 'STACK_SUBDELIVERY_DELIVERED', 'STACK_SUBDELIVERY_PENDING') \
          UNION SELECT player_id FROM pending_asset_deliveries \
-          WHERE operation_id = $1 AND state = 'PENDING'",
+          WHERE operation_id = $1 AND state = 'PENDING' \
+         UNION SELECT player_id FROM catch_lots WHERE operation_id = $1",
     )
     .bind(source)
     .fetch_all(&mut *tx)
@@ -253,6 +257,7 @@ pub async fn rollback_operation_v1(
         }
     }
     take_stacks(&mut tx, operation_id, source, &gone, &mut players).await?;
+    take_catch_lots(&mut tx, operation_id, source, &gone, &mut players).await?;
 
     let mut receipt = RollbackReceiptV1 {
         operation_id,
@@ -309,11 +314,12 @@ pub async fn rollback_operation_v1(
     .execute(&mut *tx)
     .await?;
     sqlx::query(
-        "UPDATE operations SET state = 'COMMITTED', result = $2, committed_at = clock_timestamp() \
-          WHERE id = $1",
+        "UPDATE operations SET state = 'COMMITTED', result = $2, player_id = $3, \
+                committed_at = clock_timestamp() WHERE id = $1",
     )
     .bind(operation_id)
     .bind(value)
+    .bind(actor_player)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -641,6 +647,52 @@ async fn take_stacks(
         )
         .await?;
         player.stacks_taken.push(format!("{taken} x {key}"));
+    }
+    Ok(())
+}
+
+/// Junk and treasure still in the Catch Bag is destroyed; an extracted lot is somewhere else now.
+async fn take_catch_lots(
+    tx: &mut Transaction<'_, Postgres>,
+    operation_id: Uuid,
+    source: Uuid,
+    gone: &[Uuid],
+    players: &mut BTreeMap<Uuid, RollbackPlayer>,
+) -> Result<(), sqlx::Error> {
+    let lots: Vec<(Uuid, Uuid, String, i64, String)> = sqlx::query_as(
+        "SELECT id, player_id, definition_key, quantity, location FROM catch_lots \
+          WHERE operation_id = $1 ORDER BY id FOR UPDATE",
+    )
+    .bind(source)
+    .fetch_all(&mut **tx)
+    .await?;
+    for (lot, player_id, key, quantity, location) in lots {
+        let Some(player) = players.get_mut(&player_id) else {
+            continue;
+        };
+        if gone.contains(&player_id) {
+            continue;
+        }
+        if location != "CATCH_BAG" {
+            player
+                .needs_review
+                .push(format!("{quantity} x {key} is no longer in the Catch Bag"));
+            continue;
+        }
+        sqlx::query("UPDATE catch_lots SET location = 'DESTROYED' WHERE id = $1")
+            .bind(lot)
+            .execute(&mut **tx)
+            .await?;
+        asset_event(
+            tx,
+            operation_id,
+            player_id,
+            &format!("rollback:lot:{lot}"),
+            "CATCH_LOT_ROLLED_BACK",
+            serde_json::json!({"catch_lot_id": lot, "definition_key": key, "quantity": quantity}),
+        )
+        .await?;
+        player.stacks_taken.push(format!("{quantity} x {key}"));
     }
     Ok(())
 }

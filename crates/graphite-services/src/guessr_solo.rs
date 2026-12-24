@@ -16,6 +16,7 @@ use sqlx::{Postgres, Row, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::content_retirement::retired;
 use crate::minigame_envelope::{
     EnvelopeError, MinigameRewardV1, SoloGame, pay_minigame_reward, solo_game_live, solo_start_wait,
 };
@@ -338,6 +339,7 @@ async fn start(
     let pool: Vec<&'static PackItem> = guessr_items()
         .iter()
         .filter(|item| item.lang == language.code() && item.difficulty == difficulty.code())
+        .filter(|item| !retired(&item.id))
         .collect();
     if pool.is_empty() {
         return Err(GuessrError::EmptyPool);

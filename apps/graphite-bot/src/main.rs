@@ -9,6 +9,7 @@ use std::{
 
 mod account_commands;
 mod i18n;
+mod slash_options;
 mod surface;
 mod voice;
 mod werewolf_host;
@@ -610,12 +611,18 @@ impl App {
     }
 
     async fn operator_command(&self, operator: u64, args: &str) -> String {
-        const USAGE: &str = "`g op case open <user> <automation|chat|economy|exploit|account> <reason>`, `case escalate <n> [signals=N] [objective] [association]`, `case verdict <n> guilty|not_guilty`, `case release <n>`, `case duration <n> 15m|1h|24h|1d|7d|30d|permanent`, `case show <user>`, `rollback <operation id> [confirm <reason>]`, plus `report`, `werewolf [report number]`, `event`, `appeal`, `compensation`, `partner`.";
+        const USAGE: &str = "`g op case open <user> <automation|chat|economy|exploit|account> <reason>`, `case escalate <n> [signals=N] [objective] [association]`, `case verdict <n> guilty|not_guilty`, `case release <n>`, `case duration <n> 15m|1h|24h|1d|7d|30d|permanent`, `case show <user>`, `rollback <operation id> [confirm <reason>]`, plus `minigames pause|resume|status`, `content`, `report`, `werewolf [report number]`, `event`, `appeal`, `compensation`, `partner`.";
         let pool = self.store.pool();
         let mut parts = args.split_whitespace();
         let first = parts.next();
         if first == Some("rollback") {
             return self.operator_rollback(operator, parts.collect()).await;
+        }
+        if first == Some("minigames") {
+            return self.operator_minigames(operator, parts.next()).await;
+        }
+        if first == Some("content") {
+            return self.operator_content(operator, parts.collect()).await;
         }
         if first == Some("detector") {
             return self.operator_detector(parts.collect()).await;
@@ -730,6 +737,70 @@ impl App {
             _ => return format!("Usage: {USAGE}"),
         };
         result.unwrap_or_else(|error| format!("Enforcement: {error}"))
+    }
+
+    async fn operator_minigames(&self, operator: u64, action: Option<&str>) -> String {
+        let pool = self.store.pool();
+        let result = match action {
+            Some("pause") => graphite_services::minigames_pause_v1(pool, operator)
+                .await
+                .map(|changed| {
+                    if changed {
+                        "Minigames paused. Running rounds are frozen until `g op minigames resume`."
+                    } else {
+                        "Minigames are already paused."
+                    }
+                    .to_owned()
+                }),
+            Some("resume") => graphite_services::minigames_resume_v1(pool)
+                .await
+                .map(|lost| match lost {
+                    Some(seconds) => {
+                        format!("Minigames resumed; running rounds got {seconds} s back.")
+                    }
+                    None => "Minigames were not paused.".to_owned(),
+                }),
+            Some("status") => Ok(if graphite_services::minigames_paused() {
+                "Minigames are paused.".to_owned()
+            } else {
+                "Minigames are running.".to_owned()
+            }),
+            _ => return "Usage: `g op minigames pause|resume|status`.".to_owned(),
+        };
+        result.unwrap_or_else(|error| {
+            warn!(%error, "Minigame pause control failed");
+            "Minigames: the database is unavailable.".to_owned()
+        })
+    }
+
+    /// `g op content find <words>|retire <id> <reason>|restore <id>`.
+    async fn operator_content(&self, operator: u64, args: Vec<&str>) -> String {
+        const USAGE: &str = "Usage: `g op content find <words>`, `content retire <id> <reason>`, `content restore <id>`. Ids: a Trivia or Guessr item id, `hangman:<secret_with_underscores>` or `wordle:<word>`.";
+        let pool = self.store.pool();
+        let result = match args.as_slice() {
+            ["find", words @ ..] if !words.is_empty() => {
+                let found = graphite_services::content_find_v1(&words.join(" "));
+                return if found.is_empty() {
+                    "No Trivia or Guessr item matches.".to_owned()
+                } else {
+                    found
+                        .iter()
+                        .map(|(id, prompt, answer)| format!("`{id}` {prompt} = {answer}"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+            }
+            ["retire", id, reason @ ..] => {
+                graphite_services::content_retire_v1(pool, operator, id, &reason.join(" "))
+                    .await
+                    .map(|()| format!("Retired `{id}`; it will not be served again."))
+            }
+            ["restore", id] => graphite_services::content_restore_v1(pool, id)
+                .await
+                .map(|()| format!("Restored `{id}`.")),
+            _ => return USAGE.to_owned(),
+        };
+        result.unwrap_or_else(|error| format!("Content: {error}"))
     }
 
     /// `g op appeal list|resolve <id> upheld|overturned`, `g op compensation list|applied <case>`.
@@ -938,7 +1009,7 @@ impl App {
 
     async fn operator_report(&self, operator: u64, args: Vec<&str>) -> String {
         use graphite_services::ReportOutcome;
-        const USAGE: &str = "`g op report list`, `report show <n>`, `report close <n> actioned|dismissed`, `report hold <n>`, `report unhold <n>`. Closing never sanctions anyone; open an enforcement case for that.";
+        const USAGE: &str = "`g op report list`, `report show <n>`, `report close <n> actioned|dismissed`, `report hold <n>`, `report unhold <n>`, `report retire <n> <reason>` (refuses those statements from now on). Closing never sanctions anyone; open an enforcement case for that.";
         let pool = self.store.pool();
         let number = args.get(1).and_then(|token| token.parse::<i64>().ok());
         let render = |report: &graphite_services::ContentReport| {
@@ -973,6 +1044,25 @@ impl App {
                         }
                     })
             }
+            (Some("retire"), Some(id)) => match graphite_services::report_get_v1(pool, id).await {
+                Ok(report) => {
+                    let reason = args.get(2..).unwrap_or_default().join(" ");
+                    return match graphite_services::content_retire_statements_v1(
+                        pool,
+                        operator,
+                        &report.evidence,
+                        &reason,
+                    )
+                    .await
+                    {
+                        Ok(count) => {
+                            format!("Retired {count} statement(s) of report #{id}.")
+                        }
+                        Err(error) => format!("Content: {error}"),
+                    };
+                }
+                Err(error) => Err(error),
+            },
             (Some("show"), Some(id)) => graphite_services::report_get_v1(pool, id)
                 .await
                 .map(|report| render(&report)),
@@ -3645,6 +3735,9 @@ impl App {
                 Err(error) => internal_error("read your records", error),
             };
         }
+        if graphite_services::minigames_paused() {
+            return Reply::private(PAUSED);
+        }
         let tx = match self.store.pool().begin().await {
             Ok(tx) => tx,
             Err(error) => {
@@ -5192,7 +5285,9 @@ const ROOM_GAMES: [&str; 11] = [
     "werewolf",
 ];
 
-const ROOM_USAGE: &str = "Rooms: `g mg room` shows the players, `g mg room ready|unready`. The owner also has `g mg room lock|unlock|close` and `g mg room invite|kick|ban|unban|transfer @user`, before the match starts.";
+const ROOM_USAGE: &str = "Rooms: `g mg room` shows the players, `g mg room ready|unready|watch|unwatch`, `g mg join <code>` and `g mg watch <code>`. The owner also has `g mg room code|again`, `g mg room lock|unlock|close` and `g mg room invite|spectator|kick|ban|unban|transfer @user`; a running match only lets spectators be changed.";
+
+const PAUSED: &str = "Minigames are paused for a moment; running rounds keep their remaining time.";
 
 /// The stored game of a room word; `room` itself means any game.
 fn room_game(word: &str) -> Option<&'static str> {
@@ -5250,6 +5345,12 @@ fn render_room(view: &graphite_services::RoomView) -> String {
         let mark = if *ready || view.started { "✅" } else { "⏳" };
         lines.push(format!("{mark} <@{player}>"));
     }
+    for spectator in &view.spectators {
+        lines.push(format!("👀 <@{spectator}>"));
+    }
+    for (place, player) in (1..).zip(&view.queued) {
+        lines.push(format!("{place}. <@{player}> is waiting"));
+    }
     lines.join("\n")
 }
 
@@ -5287,6 +5388,35 @@ async fn close_room_threads(app: &App, http: &serenity::http::Http) {
     }
 }
 
+/// Offers "Play again" once under every match that just settled.
+async fn offer_rooms_again(app: &App, http: &serenity::http::Http) {
+    let channels = match graphite_services::rooms_to_offer_again_v1(app.store.pool()).await {
+        Ok(channels) => channels,
+        Err(error) => return warn!(%error, "looking for rooms to play again failed"),
+    };
+    for channel in channels {
+        let lang = i18n::channel_lang(channel);
+        let button = surface::Link {
+            label: "Play again",
+            style: serenity::all::ButtonStyle::Primary,
+            custom_id: format!("mg:{channel}:room again"),
+        };
+        let message = serenity::builder::CreateMessage::new()
+            .content(i18n::translate(
+                lang,
+                "Play again with the same players? The room owner can press the button.",
+            ))
+            .components(vec![surface::link_row(lang, vec![button])])
+            .allowed_mentions(CreateAllowedMentions::new());
+        if let Err(error) = serenity::all::ChannelId::new(channel)
+            .send_message(http, message)
+            .await
+        {
+            warn!(%error, "failed to offer another round");
+        }
+    }
+}
+
 /// Whether plain messages in this channel are moves of a running multiplayer game.
 fn room_game_active(channel: u64) -> bool {
     graphite_services::bomb_party_channel_active(channel)
@@ -5298,7 +5428,7 @@ fn room_game_active(channel: u64) -> bool {
         || graphite_services::math_coop_channel_active(channel)
 }
 
-const MINIGAME_USAGE: &str = "Math Rush: `g mg math [profile]`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle [hard]`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Daily Guessr (once a day, up to 4,000 Money): `g mg daily guessr [en|vi]`, then `g mg daily guess <country>` x5. Guessr Streak: `g mg streak [en|vi]`, then `g mg sguess <country>` until the first miss (10 min cooldown). Guessr flags: `g mg guessr [en|vi] [easy|normal|hard|expert]`, then `g mg guess <country>` (one guess) or `g mg guessr reveal`. Trivia practice (no rewards): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20]`, then `g mg answer <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room), `g mg werewolf` (Voice Werewolf in Vietnamese), `g mg troom` (Trivia Co-op/Room), `g mg groom` (Guessr Co-op/Room); they open a private thread, or play here with `create … here`; `g mg room` manages the lobby. Your records: `g mg records`. No AI, solver or macro in rewarded games.";
+const MINIGAME_USAGE: &str = "Math Rush: `g mg math [profile]`, then `g mg <number>` or `g mg skip`. Wordle: `g mg wordle [hard]`, then `g mg <word>`. Daily Wordle (once a day, 2,500 Money): `g mg daily`, then `g mg daily <word>`. Daily Hangman: `g mg daily hangman`, then `g mg daily hangman <letter|word>`. Hangman: `g mg hangman [easy|hard]`, then `g mg <letter>` or `g mg solve <word>`. Typing Race: `g mg typing [en|vi] [sprint|standard|endurance]`, then `g mg type <text>`. Daily Guessr (once a day, up to 4,000 Money): `g mg daily guessr [en|vi]`, then `g mg daily guess <country>` x5. Guessr Streak: `g mg streak [en|vi]`, then `g mg sguess <country>` until the first miss (10 min cooldown). Guessr flags: `g mg guessr [en|vi] [easy|normal|hard|expert] [flag]`, then `g mg guess <country>` (one guess) or `g mg guessr reveal`. Trivia practice (no rewards): `g mg trivia [en|vi] [easy|normal|hard|expert] [1-20] [topic]`, then `g mg answer <text>`. Bomb Party, Two Truths and a Lie and Typing Race (multiplayer, no rewards): `g mg bomb`, `g mg truths`, `g mg race`, `g mg wroom` (Wordle Co-op/Race), `g mg hroom` (Hangman Co-op/Race), `g mg relay` (Typing Relay), `g mg mrush` (Math Rush Co-op/Room), `g mg werewolf` (Voice Werewolf in Vietnamese), `g mg troom` (Trivia Co-op/Room), `g mg groom` (Guessr Co-op/Room); they open a private thread, or play here with `create … here`; `g mg room` manages the lobby. Your records: `g mg records`. No AI, solver or macro in rewarded games.";
 
 #[derive(Clone, Debug)]
 enum MinigameRequest {
@@ -5320,7 +5450,7 @@ fn parse_minigame(args: &str) -> Option<MinigameRequest> {
     let text = args.trim().to_ascii_lowercase();
     let start = |difficulty| Some(MinigameRequest::Hangman(HangmanInput::Start(difficulty)));
     match text.as_str() {
-        "hangman" => return start(HangmanDifficulty::Normal),
+        "hangman" | "hangman normal" => return start(HangmanDifficulty::Normal),
         "hangman easy" => return start(HangmanDifficulty::Easy),
         "hangman hard" => return start(HangmanDifficulty::Hard),
         _ => {}
@@ -5389,6 +5519,8 @@ fn parse_minigame(args: &str) -> Option<MinigameRequest> {
                 "normal" => difficulty = GuessrDifficulty::Normal,
                 "hard" => difficulty = GuessrDifficulty::Hard,
                 "expert" => difficulty = GuessrDifficulty::Expert,
+                // The only topic the pack holds.
+                "flag" => {}
                 _ => return None,
             }
         }
@@ -5406,6 +5538,7 @@ fn parse_minigame(args: &str) -> Option<MinigameRequest> {
         let mut language = TriviaLanguage::English;
         let mut difficulty = TriviaDifficulty::Normal;
         let mut questions = 5_u8;
+        let mut topic = None;
         if !rest.is_empty() && !rest.starts_with(' ') {
             return None;
         }
@@ -5417,13 +5550,18 @@ fn parse_minigame(args: &str) -> Option<MinigameRequest> {
                 "normal" => difficulty = TriviaDifficulty::Normal,
                 "hard" => difficulty = TriviaDifficulty::Hard,
                 "expert" => difficulty = TriviaDifficulty::Expert,
-                count => questions = count.parse().ok()?,
+                other => match other.parse() {
+                    Ok(count) => questions = count,
+                    Err(_) if topic.is_none() => topic = Some(other.to_owned()),
+                    Err(_) => return None,
+                },
             }
         }
         return Some(MinigameRequest::Trivia(TriviaInput::Start {
             language,
             difficulty,
             questions,
+            topic,
         }));
     }
     if let Some(answer) = args.trim().strip_prefix("answer ") {
@@ -6428,7 +6566,10 @@ impl App {
 
 /// The `input` of a `/minigame` interaction, or of a game's own command.
 fn slash_game_input(command: &serenity::all::CommandInteraction) -> Option<String> {
-    let input = option_words(&command.data.options, &["input"]);
+    let input = option_words(
+        &command.data.options,
+        &["game", "input", "language", "difficulty", "topic"],
+    );
     match GameCommand::from_token(&command.data.name) {
         Some(game) => Some(game_input(game, &input)),
         None => (command.data.name == "minigame").then_some(input),
@@ -6748,6 +6889,11 @@ impl EventHandler for Handler {
             return;
         }
         let Some(parsed) = parsed else {
+            // No move counts while paused, in a room or an open channel game.
+            if graphite_services::minigames_paused() {
+                self.chat_xp_message(&ctx, &message).await;
+                return;
+            }
             if message.guild_id.is_some()
                 && room_game_active(message.channel_id.get())
                 && self
@@ -6881,6 +7027,16 @@ async fn bomb_party_sweeper(
             }
             Ok(None) => {}
             Err(error) => warn!(%error, "Lottery draw failed"),
+        }
+        if let Err(error) = graphite_services::minigames_heartbeat_v1(app.store.pool()).await {
+            warn!(%error, "Minigame heartbeat failed");
+        }
+        // No round times out, and no new one starts, while paused.
+        if graphite_services::minigames_paused() {
+            continue;
+        }
+        if ticks % 3 == 1 {
+            offer_rooms_again(&app, &http).await;
         }
         match graphite_services::relay_sweep_v1(app.store.pool()).await {
             Ok(posts) => {
@@ -8098,9 +8254,10 @@ impl Handler {
                         "normal" => difficulty = graphite_services::GuessrDifficulty::Normal,
                         "hard" => difficulty = graphite_services::GuessrDifficulty::Hard,
                         "expert" => difficulty = graphite_services::GuessrDifficulty::Expert,
+                        "flag" => {}
                         _ => {
                             return Some(Reply::private(
-                                "Usage: `g mg groom create [coop|room] [en|vi] [easy|normal|hard|expert]`.",
+                                "Usage: `g mg groom create [coop|room] [en|vi] [easy|normal|hard|expert] [flag]`. Topics: flag.",
                             ));
                         }
                     }
@@ -8169,6 +8326,8 @@ impl Handler {
                 let mut mode = graphite_services::TriviaRoomMode::CoOp;
                 let mut language = graphite_services::TriviaLanguage::English;
                 let mut difficulty = graphite_services::TriviaDifficulty::Normal;
+                let mut topic = None;
+                let topics = graphite_services::trivia_topics();
                 for word in parts {
                     match word {
                         "coop" => mode = graphite_services::TriviaRoomMode::CoOp,
@@ -8180,10 +8339,12 @@ impl Handler {
                         "normal" => difficulty = graphite_services::TriviaDifficulty::Normal,
                         "hard" => difficulty = graphite_services::TriviaDifficulty::Hard,
                         "expert" => difficulty = graphite_services::TriviaDifficulty::Expert,
+                        _ if topics.iter().any(|known| known == word) => topic = Some(word),
                         _ => {
-                            return Some(Reply::private(
-                                "Usage: `g mg troom create [coop|room|team] [en|vi] [easy|normal|hard|expert]`.",
-                            ));
+                            return Some(Reply::private(format!(
+                                "Usage: `g mg troom create [coop|room|team] [en|vi] [easy|normal|hard|expert] [topic]`. Topics: {}.",
+                                topics.join(", ")
+                            )));
                         }
                     }
                 }
@@ -8193,6 +8354,7 @@ impl Handler {
                     channel,
                     user,
                     (mode, language, difficulty),
+                    topic,
                 )
                 .await
             }
@@ -8201,7 +8363,7 @@ impl Handler {
             Some("leave") => graphite_services::trivia_room_leave_v1(pool, channel, user).await,
             _ => {
                 return Some(Reply::private(
-                    "Trivia multiplayer (2-8 players, no rewards, 5 rounds): `g mg troom create [coop|room|team] [en|vi] [easy|normal|hard|expert]`, `join`, `start` (owner), `leave`. Team needs an even 4-8 players. Post the exact answer as your whole message.",
+                    "Trivia multiplayer (2-8 players, no rewards, 5 rounds): `g mg troom create [coop|room|team] [en|vi] [easy|normal|hard|expert] [topic]`, `join`, `start` (owner), `leave`. Team needs an even 4-8 players. Post the exact answer as your whole message.",
                 ));
             }
         };
@@ -8613,10 +8775,31 @@ impl Handler {
                 .await;
         }
         let game = room_game(word);
-        let room = match graphite_services::find_room_v1(pool, channel, user, game).await {
-            Ok(room) => room.unwrap_or(channel),
+        let found = match graphite_services::find_room_v1(pool, channel, user, game).await {
+            Ok(found) => found,
             Err(error) => return Some(internal_error("find the room", error)),
         };
+        let room = found.unwrap_or(channel);
+        if found.is_some() && word != "room" {
+            if second == "leave" {
+                match graphite_services::room_unqueue_v1(pool, room, user).await {
+                    Ok(false) => {}
+                    Ok(true) => return Some(Reply::private("You left the waiting list.")),
+                    Err(error) => return Some(Reply::private(format!("Room: {error}"))),
+                }
+            }
+            if second == "join" {
+                match graphite_services::room_wait_v1(pool, room, user).await {
+                    Ok(None) | Err(BombError::NoLobby) => {}
+                    Ok(Some(place)) => {
+                        return Some(Reply::private(format!(
+                            "The room is full or playing; you are number {place} on the waiting list."
+                        )));
+                    }
+                    Err(error) => return Some(Reply::private(format!("Room: {error}"))),
+                }
+            }
+        }
         let reply = if word == "room" {
             self.room_authority(http, room, user, &lower).await
         } else {
@@ -8624,18 +8807,19 @@ impl Handler {
                 .await?
         };
         // Someone who joined from outside cannot see a private thread yet.
-        if second == "join"
-            && !reply.ephemeral
-            && matches!(
-                graphite_services::is_room_thread_v1(pool, room).await,
-                Ok(true)
-            )
-        {
-            let added = http
-                .add_thread_channel_member(room.into(), user.into())
-                .await;
-            if let Err(error) = added {
-                warn!(%error, "failed to add a player to a room thread");
+        if second == "join" && !reply.ephemeral {
+            self.add_to_room_thread(http, room, user).await;
+        }
+        // A seat may have come free.
+        if word == "room" || second == "leave" || second == "join" {
+            match graphite_services::room_fill_v1(pool, room).await {
+                Ok(seated) => {
+                    for player in seated {
+                        self.add_to_room_thread(http, room, player).await;
+                        post_text(http, room, Some(format!("<@{player}> took a free seat."))).await;
+                    }
+                }
+                Err(error) => warn!(%error, "filling a room from its waiting list failed"),
             }
         }
         if room == channel || reply.ephemeral {
@@ -8749,6 +8933,39 @@ impl Handler {
         let pool = self.app.store.pool();
         let words: Vec<&str> = lower.split_whitespace().skip(1).collect();
         let target = words.get(1).and_then(|word| parse_user_mention(word));
+        match words.as_slice() {
+            [verb @ ("watch" | "unwatch")] => {
+                let watch = *verb == "watch";
+                return match graphite_services::room_watch_v1(pool, room, user, watch).await {
+                    Ok(()) if watch => {
+                        self.add_to_room_thread(http, room, user).await;
+                        Reply::public(format!("👀 <@{user}> is watching."))
+                    }
+                    Ok(()) => Reply::private("You stopped watching this room."),
+                    Err(error) => Reply::private(format!("Room: {error}")),
+                };
+            }
+            ["code"] => {
+                return match graphite_services::room_code_v1(pool, room, user).await {
+                    Ok(code) => Reply::private(format!(
+                        "Invite code: `{code}`. Others use `g mg join {code}` or `g mg watch {code}`."
+                    )),
+                    Err(error) => Reply::private(format!("Room: {error}")),
+                };
+            }
+            ["again"] => {
+                return match graphite_services::room_again_v1(pool, room, user).await {
+                    Ok((word, view)) => {
+                        let mut reply =
+                            Reply::public(format!("Another round!\n{}", render_room(&view)));
+                        reply.links = lobby_links(word, room);
+                        reply
+                    }
+                    Err(error) => Reply::private(format!("Room: {error}")),
+                };
+            }
+            _ => {}
+        }
         let action = match (words.as_slice(), target) {
             ([], _) => {
                 return match graphite_services::room_view_v1(pool, room).await {
@@ -8763,6 +8980,7 @@ impl Handler {
             (["unlock"], _) => RoomAction::Lock(false),
             (["close"], _) => RoomAction::Close,
             (["invite", _], Some(target)) => RoomAction::Invite(target),
+            (["spectator", _], Some(target)) => RoomAction::Spectator(target),
             (["kick", _], Some(target)) => RoomAction::Kick(target),
             (["ban", _], Some(target)) => RoomAction::Ban(target),
             (["unban", _], Some(target)) => RoomAction::Unban(target),
@@ -8773,6 +8991,9 @@ impl Handler {
             Ok(view) => view,
             Err(error) => return Reply::private(format!("Room: {error}")),
         };
+        if let RoomAction::Spectator(target) = action {
+            self.add_to_room_thread(http, room, target).await;
+        }
         if let RoomAction::Kick(target) | RoomAction::Ban(target) = action
             && matches!(
                 graphite_services::is_room_thread_v1(pool, room).await,
@@ -8792,6 +9013,7 @@ impl Handler {
             RoomAction::Lock(true) => "🔒 The room is locked; only invited people can join.".into(),
             RoomAction::Lock(false) => "🔓 The room is open again.".into(),
             RoomAction::Invite(target) => format!("<@{target}> may join this room."),
+            RoomAction::Spectator(target) => format!("👀 <@{target}> is watching."),
             RoomAction::Kick(target) => format!("<@{target}> was removed from the room."),
             RoomAction::Ban(target) => format!("<@{target}> was banned from the room."),
             RoomAction::Unban(target) => format!("<@{target}> may join again."),
@@ -9050,15 +9272,32 @@ impl Handler {
         input: &str,
     ) -> Option<Reply> {
         let first = input.split_whitespace().next()?.to_ascii_lowercase();
+        // `watch` alone, or with a short word, is still a Wordle guess.
+        let code = match input.split_whitespace().collect::<Vec<_>>().as_slice() {
+            [_, code] if code.len() == 6 && matches!(first.as_str(), "join" | "watch") => {
+                Some((*code).to_owned())
+            }
+            _ => None,
+        };
         // A frozen account cannot play, but it may always give up its seat.
-        if ROOM_GAMES.contains(&first.as_str())
+        if (ROOM_GAMES.contains(&first.as_str()) || code.is_some())
             && !input.trim().to_ascii_lowercase().ends_with(" leave")
-            && let Some(blocked) = self
+        {
+            if graphite_services::minigames_paused() {
+                return Some(Reply::private(PAUSED));
+            }
+            if let Some(blocked) = self
                 .app
                 .gate_reply(user, graphite_services::EnforcementGate::Commands)
                 .await
-        {
-            return Some(blocked);
+            {
+                return Some(blocked);
+            }
+        }
+        if let Some(code) = code {
+            return self
+                .code_command(http, slash, (guild, channel, user), &first, &code)
+                .await;
         }
         if first == "room" || (ROOM_GAMES.contains(&first.as_str()) && first != "werewolf") {
             return self
@@ -9067,6 +9306,52 @@ impl Handler {
         }
         self.game_command(http, slash, guild, channel, user, input)
             .await
+    }
+
+    /// `join <code>` and `watch <code>`: into a room from anywhere in its server.
+    async fn code_command(
+        &self,
+        http: &serenity::http::Http,
+        slash: bool,
+        (guild, channel, user): (u64, u64, u64),
+        verb: &str,
+        code: &str,
+    ) -> Option<Reply> {
+        let pool = self.app.store.pool();
+        let (room, word) =
+            match graphite_services::room_redeem_code_v1(pool, guild, user, code).await {
+                Ok(found) => found,
+                Err(error) => return Some(Reply::private(format!("Room: {error}"))),
+            };
+        i18n::remember_channel(room, guild);
+        if verb == "watch" {
+            if let Err(error) = graphite_services::room_watch_v1(pool, room, user, true).await {
+                return Some(Reply::private(format!("Room: {error}")));
+            }
+            self.add_to_room_thread(http, room, user).await;
+            return Some(Reply::private(format!("You are watching <#{room}>.")));
+        }
+        let input = format!("{word} join");
+        let reply = self
+            .room_command(http, slash, (guild, room, user), word, &input)
+            .await?;
+        if room == channel || reply.ephemeral {
+            return Some(reply);
+        }
+        post_text(http, room, Some(reply.content)).await;
+        Some(Reply::private(format!("Done in <#{room}>.")))
+    }
+
+    /// Lets someone read a private room thread; does nothing for a room played in a channel.
+    async fn add_to_room_thread(&self, http: &serenity::http::Http, room: u64, user: u64) {
+        let thread = graphite_services::is_room_thread_v1(self.app.store.pool(), room).await;
+        if matches!(thread, Ok(true))
+            && let Err(error) = http
+                .add_thread_channel_member(room.into(), user.into())
+                .await
+        {
+            warn!(%error, "failed to add someone to a room thread");
+        }
     }
 
     /// The rules of one game, for a room played in `channel`.
@@ -9620,6 +9905,9 @@ impl Handler {
 }
 
 fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) -> CommandPayload {
+    if let Some(words) = slash_options::typed_words(id, options) {
+        return text_payload(id, &words);
+    }
     match id {
         CommandId::Register => {
             let mut accept = false;
@@ -9745,69 +10033,9 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
             };
             CommandPayload::Automation(parse_automation_request(&args))
         }
-        CommandId::Bind | CommandId::Rebirth => {
-            let request = options
-                .iter()
-                .find_map(|option| match &option.value {
-                    CommandDataOptionValue::String(value) => Some(value.as_str()),
-                    _ => None,
-                })
-                .unwrap_or_default();
-            if id == CommandId::Bind {
-                CommandPayload::Bind(parse_bind_request(request))
-            } else {
-                CommandPayload::Rebirth(request.trim().eq_ignore_ascii_case("confirm"))
-            }
-        }
-        CommandId::Upgrade => {
-            let request = options.iter().find_map(|option| match &option.value {
-                CommandDataOptionValue::String(value) => Some(value.as_str()),
-                _ => None,
-            });
-            CommandPayload::Upgrade(parse_upgrade_request(request.unwrap_or_default()))
-        }
-        CommandId::Smelt => {
-            let request = options.iter().find_map(|option| match &option.value {
-                CommandDataOptionValue::String(value) => Some(value.as_str()),
-                _ => None,
-            });
-            CommandPayload::Smelt(parse_smelt_request(request.unwrap_or_default()))
-        }
-        CommandId::Slot => {
-            let request = options.iter().find_map(|option| match &option.value {
-                CommandDataOptionValue::String(value) => Some(value.as_str()),
-                _ => None,
-            });
-            CommandPayload::Slot(parse_slot_request(request.unwrap_or_default()))
-        }
-        CommandId::Combine => {
-            let request = options.iter().find_map(|option| match &option.value {
-                CommandDataOptionValue::String(value) => Some(value.as_str()),
-                _ => None,
-            });
-            CommandPayload::Combine(parse_combine_request(request.unwrap_or_default()))
-        }
-        CommandId::Enchant => {
-            let request = options.iter().find_map(|option| match &option.value {
-                CommandDataOptionValue::String(value) => Some(value.as_str()),
-                _ => None,
-            });
-            enchant_payload(request.unwrap_or_default())
-        }
-        CommandId::Repair => {
-            let request = options.iter().find_map(|option| match &option.value {
-                CommandDataOptionValue::String(value) => Some(value.as_str()),
-                _ => None,
-            });
-            CommandPayload::Repair(parse_repair_request(request.unwrap_or_default()))
-        }
-        CommandId::Forge => {
-            let request = options.iter().find_map(|option| match &option.value {
-                CommandDataOptionValue::String(value) => Some(value.as_str()),
-                _ => None,
-            });
-            CommandPayload::Forge(parse_forge_request(request.unwrap_or_default()))
-        }
+        CommandId::Rebirth => CommandPayload::Rebirth(
+            option_words(options, &["request"]).eq_ignore_ascii_case("confirm"),
+        ),
         CommandId::Clan => {
             let mut action = "info".to_owned();
             let mut text = String::new();
@@ -10099,6 +10327,16 @@ fn profile_section_option(name: &str, description: &str) -> CreateCommandOption 
     )
 }
 
+fn trivia_command_options() -> Vec<CreateCommandOption> {
+    let mut options = vec![CreateCommandOption::new(
+        CommandOptionType::String,
+        "input",
+        "Your move or option",
+    )];
+    options.extend(slash_options::quiz_options());
+    options
+}
+
 fn item_id_command(name: &str, description: &str) -> CreateCommand {
     CreateCommand::new(name)
         .description(description)
@@ -10182,16 +10420,14 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
             ),
         CreateCommand::new("notifications")
             .description("Read your notifications or choose how they arrive")
-            .add_option(
-                graphite_services::NOTIFICATION_CATEGORIES.iter().fold(
-                    CreateCommandOption::new(
-                        CommandOptionType::String,
-                        "category",
-                        "Which notifications to change",
-                    ),
-                    |option, category| option.add_string_choice(category.to_lowercase(), *category),
+            .add_option(graphite_services::NOTIFICATION_CATEGORIES.iter().fold(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "category",
+                    "Which notifications to change",
                 ),
-            )
+                |option, category| option.add_string_choice(category.to_lowercase(), *category),
+            ))
             .add_option(
                 CreateCommandOption::new(
                     CommandOptionType::String,
@@ -10232,16 +10468,26 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                 .add_string_choice("Everywhere", "everywhere"),
             )
             .add_option(language_option("The language for people who chose none")),
-        game_command("trivia", "Trivia alone, or `room` for a group"),
+        game_command("trivia", "Trivia alone, or `room` for a group")
+            .set_options(trivia_command_options()),
         game_command("wordchain", "Turn WordChain on or off here: en, vi or off"),
         game_command("wordle", "Wordle: a guess, `daily`, or `room` for a group"),
-        game_command("hangman", "Hangman: a letter, `daily`, or `room` for a group"),
+        game_command(
+            "hangman",
+            "Hangman: a letter, `daily`, or `room` for a group",
+        ),
         game_command("typing", "Typing Race: your text, `room` or `relay`"),
         game_command("guessr", "Guess the flag: `daily`, `streak` or `room`"),
         game_command("mathrush", "Math Rush: a number, or `room` for a group"),
         game_command("bombparty", "Bomb Party: create, join, start or leave"),
-        game_command("twotruths", "Two Truths and a Lie: create, join, start or leave"),
-        game_command("werewolf", "Werewolf with a Vietnamese narrator: create opens a table"),
+        game_command(
+            "twotruths",
+            "Two Truths and a Lie: create, join, start or leave",
+        ),
+        game_command(
+            "werewolf",
+            "Werewolf with a Vietnamese narrator: create opens a table",
+        ),
         CreateCommand::new("balance").description("Show your Wallet and Bank balances"),
         CreateCommand::new("bank")
             .description("View Bank or move Money between Wallet and Bank")
@@ -10474,36 +10720,6 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
             "Auto Fisher unlock, upgrades and trips",
             Machine::Fisher,
         ),
-        CreateCommand::new("forge")
-            .description("Forge new equipment or claim finished jobs")
-            .add_option(
-                CreateCommandOption::new(
-                    CommandOptionType::String,
-                    "request",
-                    "`copper rod`, `copper rod confirm <cost>`, `claim`, `alloy bronze 5` or `portal`",
-                )
-                .required(true),
-            ),
-        CreateCommand::new("repair")
-            .description("Repair unequipped equipment, claim or cancel")
-            .add_option(
-                CreateCommandOption::new(
-                    CommandOptionType::String,
-                    "request",
-                    "`<item id>`, `<item id> confirm <cost>`, `claim` or `cancel <item id>`",
-                )
-                .required(true),
-            ),
-        CreateCommand::new("slot")
-            .description("Try to unlock an enchant slot with a Slot Orb")
-            .add_option(
-                CreateCommandOption::new(
-                    CommandOptionType::String,
-                    "request",
-                    "`<gear id> <normal|special> [money]`",
-                )
-                .required(true),
-            ),
         CreateCommand::new("master")
             .description("Master books: buy one, raise it to Master II, or spend a full repair")
             .add_option(
@@ -10534,56 +10750,6 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                 "money",
                 "Confirms the quoted cost",
             )),
-        CreateCommand::new("combine")
-            .description("Combine two Enchanted Books of the same level")
-            .add_option(
-                CreateCommandOption::new(
-                    CommandOptionType::String,
-                    "request",
-                    "`<book id> <book id> [extra <aexp>] [catalyst] [money fee]`",
-                )
-                .required(true),
-            ),
-        CreateCommand::new("enchant")
-            .description("Apply an Enchanted Book to your gear, or remove an enchant")
-            .add_option(
-                CreateCommandOption::new(
-                    CommandOptionType::String,
-                    "request",
-                    "`<book id> <gear id> [top-up]` or `remove <gear id> <enchant> [recover]`",
-                )
-                .required(true),
-            ),
-        CreateCommand::new("smelt")
-            .description("Smelt ore into ingots, claim or stop")
-            .add_option(
-                CreateCommandOption::new(
-                    CommandOptionType::String,
-                    "request",
-                    "`<ore key> <quantity> <coal|wood>`, `claim` or `stop`",
-                )
-                .required(true),
-            ),
-        CreateCommand::new("upgrade")
-            .description("Attempt +N on a Sword or Pickaxe")
-            .add_option(
-                CreateCommandOption::new(
-                    CommandOptionType::String,
-                    "request",
-                    "`<item id>` for a quote, then `<item id> <target> <money>`",
-                )
-                .required(true),
-            ),
-        CreateCommand::new("soulbind")
-            .description("SoulBind Netherite or Graphite equipment")
-            .add_option(
-                CreateCommandOption::new(
-                    CommandOptionType::String,
-                    "request",
-                    "`<item id>` for a quote, then `<item id> <money>`",
-                )
-                .required(true),
-            ),
         CreateCommand::new("rebirth")
             .description("Rebirth at Account Level 200")
             .add_option(CreateCommandOption::new(
@@ -10683,15 +10849,11 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                     .add_string_choice("Hide me", "hide")
                     .add_string_choice("Show me", "show"),
             ),
-        CreateCommand::new("minigame")
-            .description("Math Rush, Wordle and Hangman")
-            .add_option(CreateCommandOption::new(
-                CommandOptionType::String,
-                "input",
-                "math, wordle, hangman, a guess, skip, wordchain en|vi|off or ambient en|vi|off",
-            )),
+        slash_options::minigame_command(),
         CreateCommand::new("quest")
-            .description("Your Daily and Weekly quests, co-op contracts, and the server and world goals")
+            .description(
+                "Your Daily and Weekly quests, co-op contracts, and the server and world goals",
+            )
             .add_option(
                 CreateCommandOption::new(CommandOptionType::String, "action", "Default: view")
                     .add_string_choice("View", "view")
@@ -10730,9 +10892,11 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
             )),
         CreateCommand::new("buy")
             .description("Buy goods from the Shop")
-            .add_option(
-                CreateCommandOption::new(CommandOptionType::String, "item", "Item name; empty lists the Shop"),
-            )
+            .add_option(CreateCommandOption::new(
+                CommandOptionType::String,
+                "item",
+                "Item name; empty lists the Shop",
+            ))
             .add_option(
                 CreateCommandOption::new(
                     CommandOptionType::Integer,
@@ -10766,6 +10930,10 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
         ),
     ];
 
+    let commands: Vec<CreateCommand> = commands
+        .into_iter()
+        .chain(slash_options::typed_commands())
+        .collect();
     let mut commands = serenity::json::to_value(commands)?;
     i18n::localize_commands(&mut commands);
     if let Some(guild_id) = dev_guild_id {
@@ -10946,6 +11114,10 @@ async fn main() -> Result<()> {
     let settings = Settings::from_env()?;
     let store = PgStore::connect(&settings.database_url).await?;
     store.migrate().await?;
+    if let Some(seconds) = graphite_services::minigames_recover_v1(store.pool()).await? {
+        info!(seconds, "gave running Minigame rounds their downtime back");
+    }
+    graphite_services::content_retirement_load_v1(store.pool()).await?;
     if let Some(tos) = &settings.tos_document {
         store.ensure_tos_document(tos).await?;
         info!(version = tos.version, "configured current Terms of Service");

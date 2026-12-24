@@ -49,6 +49,7 @@ mod combat_encounter;
 mod combat_monsters;
 mod combat_rewards;
 mod content_report;
+mod content_retirement;
 mod daily_guessr;
 mod daily_hangman;
 mod daily_wordle;
@@ -140,6 +141,7 @@ mod mending;
 mod minigame_envelope;
 mod minigame_records;
 mod minigame_room;
+mod minigame_system;
 mod mining_aexp;
 mod mining_capability;
 mod mining_death;
@@ -300,6 +302,10 @@ pub use combat_rewards::{
 pub use content_report::{
     ContentReport, ReportCategory, ReportError, ReportOutcome, report_close_v1, report_get_v1,
     report_hold_v1, report_truths_v1, reports_open_v1, reports_purge_v1,
+};
+pub use content_retirement::{
+    RetireError, content_find_v1, content_restore_v1, content_retire_statements_v1,
+    content_retire_v1, content_retirement_load_v1,
 };
 pub use coop_quests::quest_ready_sweep_v1;
 pub use coop_quests::{
@@ -770,7 +776,13 @@ pub use minigame_envelope::{EnvelopeError, MinigameRewardV1};
 pub use minigame_records::{MinigameRecord, minigame_records_v1};
 pub use minigame_room::{
     RoomAction, RoomView, drop_room_v1, find_room_v1, finished_room_threads_v1, is_room_thread_v1,
-    place_room_v1, room_action_v1, room_thread_closed_v1, room_view_v1,
+    place_room_v1, room_action_v1, room_again_v1, room_code_v1, room_fill_v1, room_redeem_code_v1,
+    room_thread_closed_v1, room_unqueue_v1, room_view_v1, room_wait_v1, room_watch_v1,
+    rooms_to_offer_again_v1,
+};
+pub use minigame_system::{
+    minigames_heartbeat_v1, minigames_pause_v1, minigames_paused, minigames_recover_v1,
+    minigames_resume_v1,
 };
 pub use mining_aexp::manual_mining_base_aexp;
 pub use mining_capability::{
@@ -992,7 +1004,7 @@ pub use trivia_room::{
 };
 pub use trivia_solo::{
     TriviaDifficulty, TriviaError, TriviaInput, TriviaLanguage, TriviaReceiptV1, TriviaStatus,
-    commit_trivia_request_v1,
+    commit_trivia_request_v1, trivia_topics,
 };
 pub use two_truths::{
     TruthsEvent, TruthsOutcome, truths_create_v1, truths_join_v1, truths_leave_v1, truths_start_v1,

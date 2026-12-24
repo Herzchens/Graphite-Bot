@@ -12,6 +12,7 @@ use sqlx::{Postgres, Row, Transaction};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::content_retirement::retired;
 use crate::minigame_envelope::solo_game_live;
 use crate::request_operation::{
     RequestOperationError, RequestResolution, finalize_request_operation, lock_request_operation,
@@ -51,12 +52,41 @@ impl TriviaDifficulty {
     }
 }
 
+/// The topics present in the pack, such as `geography-capital`, plus their leading words.
+#[must_use]
+pub fn trivia_topics() -> Vec<String> {
+    let mut topics = std::collections::BTreeSet::new();
+    for item in trivia_items() {
+        let slug = slug(&item.family);
+        if let Some((category, _)) = slug.split_once('-') {
+            topics.insert(category.to_owned());
+        }
+        topics.insert(slug);
+    }
+    topics.into_iter().collect()
+}
+
+fn slug(family: &str) -> String {
+    family.to_ascii_lowercase().replace('_', "-")
+}
+
+/// Whether an item of `family` belongs to the chosen topic; no topic means any.
+pub(crate) fn in_topic(family: &str, topic: Option<&str>) -> bool {
+    topic.is_none_or(|topic| {
+        let slug = slug(family);
+        slug.strip_prefix(topic)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+    })
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TriviaInput {
     Start {
         language: TriviaLanguage,
         difficulty: TriviaDifficulty,
         questions: u8,
+        /// One of `trivia_topics`; any topic when absent.
+        topic: Option<String>,
     },
     Answer(String),
 }
@@ -110,6 +140,8 @@ pub enum TriviaError {
     QuestionCount,
     #[error("the content pack has no questions for that choice")]
     EmptyPool,
+    #[error("unknown topic; choose one of: {0}")]
+    UnknownTopic(String),
     #[error("invalid stored Trivia state")]
     InvalidStoredState,
     #[error(transparent)]
@@ -147,6 +179,7 @@ async fn pick_item(
     lang: &str,
     difficulty: &str,
     used: &[String],
+    topic: Option<&str>,
 ) -> Result<&'static PackItem, TriviaError> {
     let root: Vec<u8> = sqlx::query_scalar("SELECT rng_root FROM operations WHERE id = $1")
         .bind(operation_id)
@@ -156,11 +189,21 @@ async fn pick_item(
         root.try_into()
             .map_err(|_| TriviaError::InvalidStoredState)?,
     );
-    let pool: Vec<&'static PackItem> = trivia_items()
+    let fresh = |item: &&PackItem| {
+        item.lang == lang
+            && !used.contains(&item.id)
+            && !retired(&item.id)
+            && in_topic(&item.family, topic)
+    };
+    let mut pool: Vec<&'static PackItem> = trivia_items()
         .iter()
-        .filter(|item| item.lang == lang && item.difficulty == difficulty)
-        .filter(|item| !used.contains(&item.id))
+        .filter(fresh)
+        .filter(|item| item.difficulty == difficulty)
         .collect();
+    // A narrow topic can run out of one difficulty; it stays on topic.
+    if pool.is_empty() && topic.is_some() {
+        pool = trivia_items().iter().filter(fresh).collect();
+    }
     if pool.is_empty() {
         return Err(TriviaError::EmptyPool);
     }
@@ -189,10 +232,14 @@ pub async fn commit_trivia_request_v1(
             language,
             difficulty,
             questions,
+            topic,
         } => format!(
-            "start:{}:{}:{questions}",
+            "start:{}:{}:{questions}{}",
             language.code(),
-            difficulty.code()
+            difficulty.code(),
+            topic
+                .as_ref()
+                .map_or_else(String::new, |topic| format!(":{topic}"))
         ),
         TriviaInput::Answer(answer) => format!("answer:{answer}"),
     };
@@ -217,7 +264,7 @@ pub async fn commit_trivia_request_v1(
         } => (operation_id, player_id),
     };
     let row = sqlx::query(
-        "SELECT active, lang, difficulty, total, answered, correct, current_id, used, \
+        "SELECT active, lang, difficulty, topic, total, answered, correct, current_id, used, \
          deadline <= clock_timestamp() AS expired, \
          GREATEST(0, CEIL(10 - EXTRACT(EPOCH FROM (clock_timestamp() - started_at))))::BIGINT \
            AS floor_wait \
@@ -241,9 +288,16 @@ pub async fn commit_trivia_request_v1(
                 language,
                 difficulty,
                 questions,
+                topic,
             },
             existing,
         ) => {
+            if let Some(topic) = &topic {
+                let topics = trivia_topics();
+                if !topics.contains(topic) {
+                    return Err(TriviaError::UnknownTopic(topics.join(", ")));
+                }
+            }
             if !(1..=20).contains(&questions) {
                 return Err(TriviaError::QuestionCount);
             }
@@ -265,18 +319,20 @@ pub async fn commit_trivia_request_v1(
                 language.code(),
                 difficulty.code(),
                 &[],
+                topic.as_deref(),
             )
             .await?;
             sqlx::query(
                 "INSERT INTO minigame_trivia_runs \
                  (player_id, active, lang, difficulty, total, current_id, used, deadline, \
-                  started_at) \
+                  started_at, topic) \
                  VALUES ($1, TRUE, $2, $3, $4, $5, ARRAY[$5::text], \
-                         clock_timestamp() + make_interval(secs => $6), clock_timestamp()) \
+                         clock_timestamp() + make_interval(secs => $6), clock_timestamp(), $7) \
                  ON CONFLICT (player_id) DO UPDATE SET active = TRUE, lang = EXCLUDED.lang, \
                  difficulty = EXCLUDED.difficulty, total = EXCLUDED.total, answered = 0, \
                  correct = 0, current_id = EXCLUDED.current_id, used = EXCLUDED.used, \
-                 deadline = EXCLUDED.deadline, started_at = EXCLUDED.started_at",
+                 deadline = EXCLUDED.deadline, started_at = EXCLUDED.started_at, \
+                 topic = EXCLUDED.topic",
             )
             .bind(player_id)
             .bind(language.code())
@@ -284,6 +340,7 @@ pub async fn commit_trivia_request_v1(
             .bind(i16::from(questions))
             .bind(&item.id)
             .bind(f64::from(seconds_for(&item.difficulty)))
+            .bind(topic)
             .execute(&mut *tx)
             .await?;
             receipt.total = i16::from(questions);
@@ -329,7 +386,16 @@ pub async fn commit_trivia_request_v1(
             } else {
                 let lang: String = row.try_get("lang")?;
                 let difficulty: String = row.try_get("difficulty")?;
-                let next = pick_item(&mut tx, operation_id, &lang, &difficulty, &used).await?;
+                let topic: Option<String> = row.try_get("topic")?;
+                let next = pick_item(
+                    &mut tx,
+                    operation_id,
+                    &lang,
+                    &difficulty,
+                    &used,
+                    topic.as_deref(),
+                )
+                .await?;
                 sqlx::query(
                     "UPDATE minigame_trivia_runs SET answered = $2, correct = $3, \
                      current_id = $4, used = array_append(used, $4), \
@@ -362,7 +428,17 @@ pub async fn commit_trivia_request_v1(
 
 #[cfg(test)]
 mod tests {
-    use super::seconds_for;
+    use super::{in_topic, seconds_for, trivia_topics};
+
+    #[test]
+    fn a_topic_covers_its_families_and_only_those() {
+        let topics = trivia_topics();
+        assert!(topics.iter().any(|topic| topic == "chemistry"));
+        assert!(in_topic("CHEMISTRY_NUMBER", Some("chemistry")));
+        assert!(in_topic("CHEMISTRY_NUMBER", Some("chemistry-number")));
+        assert!(!in_topic("CHEMISTRY_NUMBER", Some("chem")));
+        assert!(in_topic("GEOGRAPHY_CAPITAL", None));
+    }
 
     #[test]
     fn deadlines_follow_the_difficulty_band() {

@@ -26,7 +26,8 @@ use uuid::Uuid;
 use crate::bomb_party::{
     BombError, Draw, claim_lease, constraint_of, lock_match, settle, snowflake, unsnowflake,
 };
-use crate::trivia_solo::{TriviaDifficulty, TriviaLanguage};
+use crate::content_retirement::retired;
+use crate::trivia_solo::{TriviaDifficulty, TriviaLanguage, in_topic, trivia_topics};
 
 const GAME: &str = "TRIVIA_ROOM";
 const MAX_PLAYERS: usize = 8;
@@ -171,7 +172,11 @@ pub async fn trivia_room_create_v1(
     channel_id: u64,
     owner: u64,
     (mode, language, difficulty): (TriviaRoomMode, TriviaLanguage, TriviaDifficulty),
+    topic: Option<&str>,
 ) -> Result<Vec<TriviaRoomEvent>, BombError> {
+    if topic.is_some_and(|topic| !trivia_topics().iter().any(|known| known == topic)) {
+        return Err(BombError::BadStatement("unknown topic"));
+    }
     let (guild, channel, owner) = (
         snowflake(guild_id)?,
         snowflake(channel_id)?,
@@ -206,14 +211,15 @@ pub async fn trivia_room_create_v1(
         .execute(&mut *tx)
         .await?;
     sqlx::query(
-        "INSERT INTO minigame_trivia_room (match_id, mode, lang, difficulty, rounds) \
-         VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO minigame_trivia_room (match_id, mode, lang, difficulty, rounds, topic) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
     )
     .bind(id)
     .bind(mode.code())
     .bind(language.code())
     .bind(difficulty.code())
     .bind(ROUNDS)
+    .bind(topic)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -256,6 +262,7 @@ struct Room {
     mode: TriviaRoomMode,
     lang: String,
     difficulty: String,
+    topic: Option<String>,
     rounds: i16,
     round: i16,
     sudden: bool,
@@ -266,7 +273,7 @@ struct Room {
 
 async fn room(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<Room, BombError> {
     let row = sqlx::query(
-        "SELECT mode, lang, difficulty, rounds, round, sudden, item_id, used, \
+        "SELECT mode, lang, difficulty, topic, rounds, round, sudden, item_id, used, \
                 COALESCE(deadline > clock_timestamp(), FALSE) AS open \
            FROM minigame_trivia_room WHERE match_id = $1",
     )
@@ -277,6 +284,7 @@ async fn room(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> Result<Room, Bomb
         mode: TriviaRoomMode::from_code(&row.try_get::<String, _>("mode")?),
         lang: row.try_get("lang")?,
         difficulty: row.try_get("difficulty")?,
+        topic: row.try_get("topic")?,
         rounds: row.try_get("rounds")?,
         round: row.try_get("round")?,
         sudden: row.try_get("sudden")?,
@@ -292,8 +300,18 @@ fn find_item(id: &str) -> Option<&'static PackItem> {
 
 /// A random unused item of the room's language and difficulty, widening to any difficulty when the
 /// tier is used up.
-fn pick(lang: &str, difficulty: &str, used: &[String]) -> Result<&'static PackItem, BombError> {
-    let fresh = |item: &&PackItem| item.lang == lang && !used.contains(&item.id);
+fn pick(
+    lang: &str,
+    difficulty: &str,
+    used: &[String],
+    topic: Option<&str>,
+) -> Result<&'static PackItem, BombError> {
+    let fresh = |item: &&PackItem| {
+        item.lang == lang
+            && !used.contains(&item.id)
+            && !retired(&item.id)
+            && in_topic(&item.family, topic)
+    };
     let mut pool: Vec<&'static PackItem> = trivia_items()
         .iter()
         .filter(fresh)
@@ -314,7 +332,12 @@ async fn ask(
     round: i16,
     sudden: bool,
 ) -> Result<TriviaRoomEvent, BombError> {
-    let item = pick(&current.lang, &current.difficulty, &current.used)?;
+    let item = pick(
+        &current.lang,
+        &current.difficulty,
+        &current.used,
+        current.topic.as_deref(),
+    )?;
     let seconds = window(current.mode, &current.difficulty, sudden);
     let mut used = current.used.clone();
     used.push(item.id.clone());
@@ -795,7 +818,7 @@ mod tests {
     fn the_picker_respects_language_and_never_repeats_inside_a_match() {
         let mut used = Vec::new();
         for _ in 0..10 {
-            let item = pick("vi", "EASY", &used).unwrap();
+            let item = pick("vi", "EASY", &used, None).unwrap();
             assert_eq!(item.lang, "vi");
             assert!(!used.contains(&item.id));
             used.push(item.id.clone());

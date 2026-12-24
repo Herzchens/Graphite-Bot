@@ -109,10 +109,15 @@ pub async fn held_rewards_resolve_v1(pool: &PgPool) -> Result<usize, EnvelopeErr
     .fetch_all(pool)
     .await?;
     let mut settled = 0;
+    let mut failure = None;
     for (held_id, player_id) in due {
-        settled += usize::from(resolve(pool, held_id, player_id).await?);
+        // One reward that cannot be settled must not hold up the others.
+        match resolve(pool, held_id, player_id).await {
+            Ok(done) => settled += usize::from(done),
+            Err(error) => failure = Some(error),
+        }
     }
-    Ok(settled)
+    failure.map_or(Ok(settled), Err)
 }
 
 fn progression(error: impl std::fmt::Display) -> EnvelopeError {
@@ -122,7 +127,7 @@ fn progression(error: impl std::fmt::Display) -> EnvelopeError {
 async fn resolve(pool: &PgPool, held_id: Uuid, player_id: Uuid) -> Result<bool, EnvelopeError> {
     let mut tx = pool.begin().await?;
     // Player and balance first; the held row is checked again under its own lock.
-    sqlx::query("SELECT 1 FROM players WHERE id = $1 FOR NO KEY UPDATE")
+    sqlx::query("SELECT 1 FROM players WHERE id = $1 FOR UPDATE")
         .bind(player_id)
         .execute(&mut *tx)
         .await?;
