@@ -380,6 +380,57 @@ fn prefixed_args<'a>(content: &'a str, word: &str) -> Option<&'a str> {
     None
 }
 
+/// Kept within one Discord message.
+fn render_rollback(outcome: &graphite_services::RollbackOutcome) -> String {
+    use graphite_services::RollbackOutcome;
+    let (heading, receipt) = match outcome {
+        RollbackOutcome::Preview(receipt) => (
+            format!(
+                "Preview only. To perform it: `g op rollback {} confirm <reason>`.",
+                receipt.source_operation_id
+            ),
+            receipt,
+        ),
+        RollbackOutcome::Done(receipt) => ("Rolled back.".to_owned(), receipt),
+        RollbackOutcome::AlreadyDone(receipt) => (
+            "That operation was already rolled back.".to_owned(),
+            receipt,
+        ),
+    };
+    let mut lines = vec![
+        heading,
+        format!("{} `{}`", receipt.source_kind, receipt.source_operation_id),
+    ];
+    for player in &receipt.players {
+        lines.push(format!(
+            "<@{}>: Wallet -{}, Bank -{}, owed {}, refunded {}, Activity EXP -{}",
+            player.discord_user_id,
+            player.wallet_taken,
+            player.bank_taken,
+            player.owed,
+            player.refunded,
+            player.activity_xp_taken
+        ));
+        for (label, list) in [
+            ("Destroyed", &player.items_destroyed),
+            ("Taken", &player.stacks_taken),
+            ("Needs review", &player.needs_review),
+        ] {
+            if !list.is_empty() {
+                lines.push(format!("{label}: {}", list.join(", ")));
+            }
+        }
+        if let Some(case) = player.case_no {
+            lines.push(format!("Case #{case}"));
+        }
+    }
+    let text = lines.join("\n");
+    match text.char_indices().nth(1_900) {
+        Some((end, _)) => format!("{}...", &text[..end]),
+        None => text,
+    }
+}
+
 fn parse_user_id(token: &str) -> Option<u64> {
     token
         .trim_start_matches("<@")
@@ -523,10 +574,13 @@ impl App {
     }
 
     async fn operator_command(&self, operator: u64, args: &str) -> String {
-        const USAGE: &str = "`g op case open <user> <automation|chat|economy|exploit|account> <reason>`, `case escalate <n> [signals=N] [objective] [association]`, `case verdict <n> guilty|not_guilty`, `case release <n>`, `case duration <n> 15m|1h|24h|1d|7d|30d|permanent`, `case show <user>`, plus `report`, `werewolf [report number]`, `event`, `appeal`, `compensation`.";
+        const USAGE: &str = "`g op case open <user> <automation|chat|economy|exploit|account> <reason>`, `case escalate <n> [signals=N] [objective] [association]`, `case verdict <n> guilty|not_guilty`, `case release <n>`, `case duration <n> 15m|1h|24h|1d|7d|30d|permanent`, `case show <user>`, `rollback <operation id> [confirm <reason>]`, plus `report`, `werewolf [report number]`, `event`, `appeal`, `compensation`.";
         let pool = self.store.pool();
         let mut parts = args.split_whitespace();
         let first = parts.next();
+        if first == Some("rollback") {
+            return self.operator_rollback(operator, parts.collect()).await;
+        }
         if first == Some("detector") {
             return self.operator_detector(parts.collect()).await;
         }
@@ -900,15 +954,51 @@ impl App {
         result.unwrap_or_else(|error| format!("Reports: {error}"))
     }
 
+    /// `g op rollback <operation id>` previews; `... confirm <reason>` performs it once.
+    async fn operator_rollback(&self, operator: u64, args: Vec<&str>) -> String {
+        const USAGE: &str =
+            "`g op rollback <operation id>` or `g op rollback <operation id> confirm <reason>`.";
+        let Some(source) = args.first().and_then(|token| parse_single_uuid(token)) else {
+            return format!("Usage: {USAGE}");
+        };
+        let reason = match args.get(1) {
+            None => None,
+            Some(word) if word.eq_ignore_ascii_case("confirm") => Some(args[2..].join(" ")),
+            Some(_) => return format!("Usage: {USAGE}"),
+        };
+        match graphite_services::rollback_operation_v1(
+            self.store.pool(),
+            operator,
+            source,
+            reason.as_deref(),
+        )
+        .await
+        {
+            Ok(outcome) => render_rollback(&outcome),
+            Err(error) => format!("Rollback: {error}."),
+        }
+    }
+
+    /// Takes what a liability is owed from the Wallet (Spec §4.5). On a failure the debt stays and
+    /// the next command or worker tick tries again.
+    async fn repay_liability(&self, user: u64) {
+        if let Err(error) = graphite_services::repay_liability_v1(self.store.pool(), user).await {
+            warn!(%error, "liability repayment failed");
+        }
+    }
+
     async fn execute(&self, request: CommandRequest) -> Reply {
         let (user, key) = (
             request.discord_user_id,
             request.external_request_key.clone(),
         );
-        // Money can also arrive between commands, so the limit holds before and after each one.
+        // Money can also arrive between commands, so both hold before and after each one. A debt is
+        // repaid first, or the overflow would move the income out of its reach.
+        self.repay_liability(user).await;
         self.bank_wallet_overflow(user, &format!("{key}:wallet-before"))
             .await;
         let mut reply = self.run(request).await;
+        self.repay_liability(user).await;
         if self
             .bank_wallet_overflow(user, &format!("{key}:wallet-after"))
             .await
@@ -2229,7 +2319,7 @@ impl App {
         payload: CommandPayload,
     ) -> Reply {
         use graphite_services::{PlayerSettingsError, TotemPolicy};
-        const USAGE: &str = "Usage: `/settings` with one of `language:<vi|en>`, `timezone:<Area/City>`, `totem:<escape|continue>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` or `delete_account`.";
+        const USAGE: &str = "Usage: `/settings` with one of `language:<vi|en>`, `timezone:<Area/City>`, `totem:<escape|continue>`, `auto_pull:<on|off>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` or `delete_account`.";
         let CommandPayload::Words(args) = payload else {
             return Reply::private(USAGE);
         };
@@ -2244,8 +2334,9 @@ impl App {
                         TotemPolicy::Escape => "leave the mine without the trip's loot",
                         TotemPolicy::Continue => "fight on",
                     };
+                    let pull = if settings.auto_pull { "on" } else { "off" };
                     format!(
-                        "Timezone: {} (it is {half} for Day Walker and Night Walker).\nAfter a Totem saves you: {totem}.\n{USAGE}",
+                        "Timezone: {} (it is {half} for Day Walker and Night Walker).\nAfter a Totem saves you: {totem}.\nAuto-pull from the Bank: {pull}.\n{USAGE}",
                         settings.timezone
                     )
                 }),
@@ -2258,6 +2349,23 @@ impl App {
                 graphite_services::set_totem_policy_v1(pool, discord_user_id, policy)
                     .await
                     .map(|()| "Saved.".to_owned())
+            }
+            ["auto_pull", value] => {
+                let enabled = match value.to_ascii_lowercase().as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Reply::private(USAGE),
+                };
+                graphite_services::set_auto_pull_v1(pool, discord_user_id, enabled)
+                    .await
+                    .map(|()| {
+                        if enabled {
+                            "Auto-pull is on: when a cost is more than your Wallet holds, the rest is withdrawn from your Bank with the normal withdrawal fee and minimum, and you get a notification."
+                        } else {
+                            "Auto-pull is off: costs are paid from your Wallet only."
+                        }
+                        .to_owned()
+                    })
             }
             [setting @ ("privacy" | "show" | "hide"), value] => {
                 return self.privacy_reply(discord_user_id, setting, value).await;
@@ -10137,6 +10245,15 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
             .add_option(
                 CreateCommandOption::new(
                     CommandOptionType::String,
+                    "auto_pull",
+                    "Pay what your Wallet lacks from your Bank, with the withdrawal fee",
+                )
+                .add_string_choice("On", "on")
+                .add_string_choice("Off", "off"),
+            )
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
                     "privacy",
                     "What other people see on your profile",
                 )
@@ -10623,6 +10740,9 @@ fn spawn_bank_interest_worker(bank_interest: BankInterestService, store: PgStore
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             interval.tick().await;
+            if let Err(error) = graphite_services::repay_due_liabilities_v1(store.pool()).await {
+                error!(%error, "liability repayment sweep failed");
+            }
             if let Err(error) = graphite_services::expire_trades(store.pool()).await {
                 error!(%error, "trade timeout sweep failed");
             }

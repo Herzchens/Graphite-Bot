@@ -11,6 +11,7 @@
 use blake3::Hasher;
 use graphite_economy::{
     WalletSpendError, WalletSpendRequest, apply_wallet_spend, lock_new_wallet_spend_context,
+    spendable_money,
 };
 use graphite_items::{
     StackConsumptionMutationError, StackConsumptionMutationRequest,
@@ -289,7 +290,7 @@ async fn attempt(
         });
     }
 
-    if wallet < maximum {
+    if wallet < maximum && spendable_money(tx, player_id).await? < maximum {
         return Err(UpgradeAttemptError::InsufficientMoney { needed: maximum });
     }
     let provenance = json!({"item_id": item_id, "target": target});

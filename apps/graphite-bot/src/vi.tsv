@@ -84,6 +84,7 @@ Ambient Trivia is off in this channel.	Ambient Trivia đang tắt trong kênh n�
 Ambient Trivia is on in this channel. A question can appear while people are talking, at most 10 per hour per server.	Ambient Trivia đang bật trong kênh này. Câu hỏi có thể xuất hiện khi mọi người đang trò chuyện, tối đa 10 câu mỗi giờ cho mỗi máy chủ.
 Ambient Trivia is set up inside a server channel.	Ambient Trivia được thiết lập trong một kênh của máy chủ.
 An event started: {}. See `/events`.	Một sự kiện đã bắt đầu: {}. Xem `/events`.
+An operator rolled back a transaction. Money taken: {}, refunded: {}, still owed: {}.	Người vận hành đã hoàn tác một giao dịch. Tiền bị thu lại: {}, được hoàn trả: {}, còn nợ: {}.
 Announce level-ups	Thông báo khi lên cấp
 Answer with `g mg answer <text>`.	Trả lời bằng `g mg answer <text>`.
 Appeal #{} case #{} by <@{}>: {}	Kháng nghị #{} hồ sơ #{} của <@{}>: {}
@@ -101,6 +102,10 @@ Aquarium: {}.	Aquarium: {}.
 Attempt +N on a Sword or Pickaxe	Thử nâng +N cho Sword hoặc Pickaxe
 Auto Fisher unlock, upgrades and trips	Mở khóa, nâng cấp và các chuyến đi của Auto Fisher
 Auto Miner unlock, upgrades and trips	Mở khóa, nâng cấp và các chuyến đi của Auto Miner
+Auto-pull from the Bank: {}.	Tự rút từ Bank: {}.
+Auto-pull is off: costs are paid from your Wallet only.	Đã tắt tự rút: chi phí chỉ được trả bằng tiền trong Wallet.
+Auto-pull is on: when a cost is more than your Wallet holds, the rest is withdrawn from your Bank with the normal withdrawal fee and minimum, and you get a notification.	Đã bật tự rút: khi một khoản phí vượt quá số tiền trong Wallet, phần còn thiếu được rút từ Bank (vẫn tính phí rút và mức rút tối thiểu như thường) và bạn sẽ nhận thông báo.
+Auto-pull took {} Money from your Bank to pay a cost. Withdrawal fee: {} Money.	Tự rút đã lấy {} Money từ Bank để trả chi phí. Phí rút: {} Money.
 Automation is unavailable right now.	Hiện chưa dùng được Automation.
 Automation unavailable: {}	Không dùng được Automation: {}
 Automation: {}	Automation: {}
@@ -430,6 +435,7 @@ Number of the entry to restore	Số thứ tự mục cần khôi phục
 Off	Tắt
 Offer Money	Đưa Money
 Offer item	Đưa item
+On	Bật
 On or off	Bật hoặc tắt
 Open	Mở
 Open sealed fishing bundles, crates, chests and caches	Mở túi, thùng, rương và kho đồ câu cá còn niêm phong
@@ -438,6 +444,7 @@ Operating cost {} Money.	Chi phí vận hành {} Money.
 Out of guesses. The word was `{}`.	Hết lượt đoán. Từ đó là `{}`.
 Out of tries; the word was `{}`.	Hết lượt thử; từ đó là `{}`.
 Partner (open)	Đối tác (khi mở)
+Pay what your Wallet lacks from your Bank, with the withdrawal fee	Trả phần Wallet còn thiếu bằng tiền Bank, có tính phí rút
 Perfect! {} Money, {} Activity EXP, {} Account XP.	Hoàn hảo! {} Money, {} Activity EXP, {} Account XP.
 Phoenix saved you and is used up.	Phoenix đã cứu bạn và đã dùng hết.
 Pickaxe definition is not an ordinary Pickaxe	định nghĩa Pickaxe không phải Pickaxe thường
@@ -751,6 +758,7 @@ Usage: `/notifications` or `/notifications category:<name> delivery:<off|inbox|d
 Usage: `/open item:<bundle, crate, chest or cache> quantity:<1-16>`.	Cách dùng: `/open item:<bundle, crate, chest or cache> quantity:<1-16>`.
 Usage: `/profile` or `/profile user:@someone`.	Cách dùng: `/profile` hoặc `/profile user:@someone`.
 Usage: `/sell <item> [quantity]` or `g sell <item> [quantity|all]`.	Cách dùng: `/sell <item> [quantity]` hoặc `g sell <item> [quantity|all]`.
+Usage: `/settings` with one of `language:<vi|en>`, `timezone:<Area/City>`, `totem:<escape|continue>`, `auto_pull:<on|off>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` or `delete_account`.	Cách dùng: `/settings` kèm một trong `language:<vi|en>`, `timezone:<Area/City>`, `totem:<escape|continue>`, `auto_pull:<on|off>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` hoặc `delete_account`.
 Usage: `/settings` with one of `language:<vi|en>`, `timezone:<Area/City>`, `totem:<escape|continue>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` or `delete_account`.	Cách dùng: `/settings` kèm một trong `language:<vi|en>`, `timezone:<Area/City>`, `totem:<escape|continue>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` hoặc `delete_account`.
 Usage: `/settings` with one of `timezone:<Area/City>`, `totem:<escape|continue>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` or `delete_account`.	Cách dùng: `/settings` với một trong `timezone:<Area/City>`, `totem:<escape|continue>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` hoặc `delete_account`.
 Usage: `/storage`, then `/storage upgrade:<bag> confirm:<exact price>`.	Cách dùng: `/storage`, rồi `/storage upgrade:<bag> confirm:<exact price>`.
@@ -1409,6 +1417,7 @@ your timezone can change again <t:{}:R>	bạn có thể đổi múi giờ lại 
 {} Clan Crate(s) are included.	Đã gồm {} Rương Clan.
 {} Lv {}: {} → {} for {} Money	{} Lv {}: {} → {} với giá {} Money
 {} Market sales worth {} Money before fees.	{} lượt bán trên Market trị giá {} Money chưa trừ phí.
+{} Money from your Wallet went to your liability. See `/balance`.	{} Money trong Wallet đã được dùng để trả nợ. Xem `/balance`.
 {} [{}] — {} caught, best {} kg	{} [{}] — đã bắt {}, lớn nhất {} kg
 {} [{}] — {} kg — `{}`	{} [{}] — {} kg — `{}`
 {} `{}` by <@{}> ({}/6)	{} `{}` của <@{}> ({}/6)

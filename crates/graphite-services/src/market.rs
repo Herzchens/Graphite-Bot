@@ -10,7 +10,7 @@
 
 use blake3::Hasher;
 use graphite_core::{Money, OperationId};
-use graphite_economy::{WalletSpendError, WalletSpendRequest, apply_wallet_spend};
+use graphite_economy::{WalletSpendError, WalletSpendRequest, apply_wallet_spend, spendable_money};
 use graphite_items::{
     StackConsumptionMutationError, StackConsumptionMutationRequest, StackDeliveryMutationError,
     StackDeliveryMutationRequest, apply_stack_consumption_mutation, apply_stack_delivery_mutation,
@@ -216,7 +216,7 @@ async fn charge(
     if amount == 0 {
         return Ok(());
     }
-    if wallet < amount {
+    if wallet < amount && spendable_money(tx, player_id).await? < amount {
         return Err(MarketError::InsufficientWallet {
             available: wallet,
             required: amount,
