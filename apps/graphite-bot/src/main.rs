@@ -5209,7 +5209,7 @@ fn render_machine(machine: Machine, view: &graphite_services::MachineView) -> St
     content
 }
 
-const CLAN_USAGE: &str = "Usage: `g clan`, `create <tag> <name>`, `join <tag>`, `invite|approve|kick|promote|demote|transfer @user`, `mode <open|application|invite>`, `leave`, `disband confirm`, `reroll <1-5>`, `vote <yes|no>`, `escalate <1-5> confirm`.";
+const CLAN_USAGE: &str = "Usage: `g clan`, `create <tag> <name>`, `join <tag>`, `invite|approve|kick|promote|demote|transfer @user`, `mode <open|application|invite>`, `rename <tag> <name> confirm`, `leave`, `disband confirm`, `reroll <1-5>`, `vote <yes|no>`, `escalate <1-5> confirm`.";
 
 fn parse_clan_request(args: &str) -> Option<ClanRequest> {
     let words: Vec<&str> = args.split_ascii_whitespace().collect();
@@ -10359,9 +10359,11 @@ impl Handler {
             language,
         )
         .await;
-        self.chains.remember(channel, language);
-        if language.is_some() {
-            self.ambient.remember(channel, None);
+        if result.is_ok() {
+            self.chains.remember(channel, language);
+            if language.is_some() {
+                self.ambient.remember(channel, None);
+            }
         }
         Some(match result {
             Ok(Some(word)) => Reply::public(format!(
