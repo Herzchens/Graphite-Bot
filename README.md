@@ -29,12 +29,13 @@ Every request that changes something is one idempotent operation: it is keyed by
 
 ## Requirements
 
-The production baseline is deliberately pinned to stable releases that were re-checked on 2026-08-29:
+The production baseline is deliberately pinned to stable releases:
 
-- Rust 1.98.0 with edition 2024.
+- Rust 1.100.1 with edition 2024 (`rust-toolchain.toml`).
 - PostgreSQL 18.6 for CI and the recommended production baseline.
 - A Discord application/bot token.
-- Discord Message Content intent if text-prefix commands are enabled.
+- The Message Content intent, switched on in the Discord Developer Portal. The bot always asks for it, and Discord refuses the connection without it.
+- The bot permissions View Channels, Send Messages, Embed Links, Attach Files (Typing Race pictures), Create Private Threads and Send Messages in Threads (Minigame rooms).
 - For Voice Werewolf, the bot permissions Manage Channels, Manage Messages, Manage Threads, Create Public Threads, Send Messages in Threads, Connect, Speak and Mute Members. View Audit Log and Moderate Members are optional.
 
 Direct Rust dependencies are pinned in the workspace manifest. Upgrade them only after formatting, Clippy, workspace tests, PostgreSQL integration tests, and relevant behavioral regressions pass.
@@ -46,6 +47,8 @@ cp .env.example .env
 # edit .env
 cargo run -p graphite-bot
 ```
+
+Players accept the Terms of Service when they register, so registration stays off until the three `GRAPHITE_TOS_*` values are set. `GRAPHITE_OPERATOR_IDS` names the people who may use `g op`.
 
 The bot automatically runs checked-in SQL migrations on startup.
 
