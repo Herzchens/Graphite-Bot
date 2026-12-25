@@ -66,7 +66,7 @@ pub enum FishingAreaAccessError {
     InvalidOrdinaryRodTierMetadata,
     #[error("non-default Fishing area has no persistence key")]
     InvalidAreaPersistenceMapping,
-    #[error("Fishing area first-unlock requirements are not satisfied")]
+    #[error("{}", preview.policy.requirements())]
     FirstUnlockRequirementsNotMet {
         preview: FishingAreaFirstUnlockPreview,
     },

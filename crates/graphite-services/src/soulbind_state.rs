@@ -39,7 +39,7 @@ pub enum OrdinaryEquipmentSoulBindStateError {
     Policy(#[from] SoulBindPolicyError),
     #[error("database error: {0}")]
     Database(Box<sqlx::Error>),
-    #[error("the ItemInstance is already SoulBound")]
+    #[error("the item is already SoulBound")]
     AlreadySoulBound,
     #[error(
         "the ItemInstance cannot be rebound before {rebind_not_before}; database time is {evaluated_at}"
@@ -48,7 +48,7 @@ pub enum OrdinaryEquipmentSoulBindStateError {
         rebind_not_before: DateTime<Utc>,
         evaluated_at: DateTime<Utc>,
     },
-    #[error("the ItemInstance is not currently SoulBound")]
+    #[error("the item is not SoulBound")]
     NotSoulBound,
     #[error("the locked SoulBind state changed unexpectedly before the resolved transition write")]
     LockedStateMismatch,

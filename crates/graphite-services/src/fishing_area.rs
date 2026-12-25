@@ -59,6 +59,25 @@ pub enum FishingAreaPolicyError {
     StarterLeatherIsNotRodTier,
 }
 
+impl FishingAreaFirstUnlockPolicy {
+    /// What a player still outside the area is told.
+    #[must_use]
+    pub(crate) fn requirements(&self) -> String {
+        let mut needs = Vec::new();
+        if let Some(level) = self.minimum_account_level {
+            needs.push(format!("Level {level}"));
+        }
+        if let Some(rebirth) = self.minimum_rebirth {
+            needs.push(format!("Rebirth {rebirth}"));
+        }
+        if let Some(tier) = self.minimum_ordinary_rod_tier {
+            needs.push(format!("an equipped {tier:?} Fishing Rod or better"));
+        }
+        let area = crate::spaced(self.area);
+        format!("{area} first opens with {}", needs.join(" and "))
+    }
+}
+
 #[must_use]
 pub const fn fishing_area_first_unlock_policy(area: FishingArea) -> FishingAreaFirstUnlockPolicy {
     match area {

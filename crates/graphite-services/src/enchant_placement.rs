@@ -25,6 +25,14 @@ pub enum EnchantSlotFamily {
 
 impl EnchantSlotFamily {
     #[must_use]
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::NormalClass => "normal",
+            Self::SpecialUniversal => "special",
+        }
+    }
+
+    #[must_use]
     pub const fn native_slot_count(self) -> u8 {
         match self {
             Self::NormalClass => NORMAL_CLASS_NATIVE_SLOTS,

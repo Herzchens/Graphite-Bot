@@ -35,7 +35,7 @@ async fn creation_costs_are_atomic_and_membership_follows_roles_and_cooldowns() 
     assert!(matches!(
         act(&store, owner, create.clone()).await,
         Err(ClanError::Insufficient {
-            resource: "Money",
+            resource: "Money in your Wallet",
             ..
         })
     ));

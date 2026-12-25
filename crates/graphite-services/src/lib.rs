@@ -9,6 +9,7 @@ mod catch_lots;
 mod chat_xp;
 mod coop_quests;
 mod enchant_remove;
+mod gear_details;
 mod guessr_room;
 mod guessr_solo;
 mod guessr_streak;
@@ -691,6 +692,7 @@ pub use forge_jobs::{
     ForgeClaimReceiptV1, ForgeError, ForgeRecipe, ForgeStartReceiptV1, ForgedItemV1,
     commit_forge_claim_request_v1, commit_forge_start_request_v1, forge_material_key, forge_recipe,
 };
+pub use gear_details::{GearDetailsV1, gear_details_v1};
 pub use graphite_core::{CanonicalEnchant, EnchantConflictScope, canonical_enchant_conflict_scope};
 pub use grinding::{
     GRINDING_MAX_LEVEL, GRINDING_MAX_REDUCTION_BPS, GRINDING_REDUCTION_BPS_PER_LEVEL,
@@ -730,7 +732,8 @@ pub use integrity_policy::{
     EscalationEvidence, RiskDimension, VERDICT_FLAVOR_LINE, Verdict, render_verdict_lines,
     validate_escalation, verdict_label, verify_challenge,
 };
-pub use item_names::item_name;
+pub(crate) use item_names::seconds;
+pub use item_names::{item_name, spaced};
 pub use lottery::{
     LOTTERY_PRIZE, LOTTERY_SLOTS, LOTTERY_TICKET_PRICE, LOTTERY_TICKETS_PER_PLAYER, LotteryError,
     LotteryResult, LotteryTicketReceiptV1, LotteryView, commit_lottery_ticket_request_v1,

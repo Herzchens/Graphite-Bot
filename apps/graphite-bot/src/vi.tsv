@@ -1139,9 +1139,9 @@ hourly limit of 30 successful pays reached	đã đạt giới hạn 30 lần pay
 idempotency key was reused with different bank input	idempotency key bị dùng lại với dữ liệu bank khác
 idempotency key was reused with different item input	idempotency key bị dùng lại với dữ liệu item khác
 idempotency key was reused with different request input	idempotency key bị dùng lại với dữ liệu yêu cầu khác
-incoming enchant {} cannot be placed on equipment slot {}	enchant mới {} không thể đặt vào ô trang bị {}
-incoming enchant {} conflicts with existing enchant {} at scope {}	enchant mới {} xung đột với enchant hiện có {} ở phạm vi {}
-incoming {} level {} must be greater than existing level {}	cấp {} mới là {} phải cao hơn cấp hiện có {}
+a {} book does not work on {}	sách {} không dùng được cho {}
+{} cannot be combined with {}, which is already there	{} không thể đi cùng {} đang có sẵn
+the item already has {}, and only a higher level can replace it	item đã có sẵn {}, chỉ cấp cao hơn mới thay được
 insufficient Wallet: available {}, requested {}	Wallet không đủ: có {}, cần {}
 insufficient money	không đủ Money
 invalid account id	id tài khoản không hợp lệ
@@ -1188,7 +1188,7 @@ load your level	tải cấp độ của bạn
 load your statistics	tải thống kê của bạn
 manual action cooldown must be positive and fit the supported range	thời gian hồi của thao tác thủ công phải là số dương và nằm trong phạm vi hỗ trợ
 manual action cooldown storage failed	lưu thời gian hồi của thao tác thủ công thất bại
-manual action is on cooldown for another {} ms	thao tác thủ công đang hồi chiêu, còn {} ms
+wait another {} s	hãy đợi thêm {} giây
 manual mining requires an equipped {}	đào thủ công cần trang bị {}
 math, wordle, hangman, a guess, skip, wordchain en|vi|off or ambient en|vi|off	math, wordle, hangman, đáp án đoán, skip, wordchain en|vi|off hoặc ambient en|vi|off
 maximum Pickaxe durability must be positive	độ bền Pickaxe tối đa phải là số dương
@@ -1210,7 +1210,8 @@ no eligible resource remains for the equipped Pickaxe	không còn tài nguyên n
 no finished Forge job to claim	không có việc Forge nào hoàn thành để nhận
 no finished advanced Forge job	chưa có việc Forge nâng cao nào hoàn thành
 no finished repair to claim	không có đồ sửa xong nào để nhận
-no free {} enchant slot: occupied {} of {} unlocked slots	không còn ô enchant {} trống: đã dùng {} trên {} ô đã mở khóa
+no free normal enchant slot: {} of {} are in use	không còn ô enchant thường trống: đã dùng {} trên {} ô
+no free special enchant slot: {} of {} are in use	không còn ô enchant đặc biệt trống: đã dùng {} trên {} ô
 no matching smelting job	không có việc nung nào phù hợp
 no more reveals	không còn lượt hé lộ
 no open Trivia run	không có lượt Trivia nào đang mở
@@ -1228,7 +1229,8 @@ old maximum durability must be positive	độ bền tối đa cũ phải là s�
 one of you already has an open trade	một trong hai bạn đã có một trade đang mở
 only an ordinary Obsidian or Netherite item in the Tool Locker can be promoted	chỉ item Obsidian hoặc Netherite thường trong Tool Locker mới thăng cấp được
 only ordinary gear in the Tool Locker can be upgraded	chỉ trang bị thường trong Tool Locker mới nâng cấp được
-only ordinary non-Gold gear with a currently supported enchant can be enchanted	chỉ trang bị thường không phải Gold, có enchant đang được hỗ trợ, mới enchant được
+only gear you own, other than Gold gear, can be enchanted	chỉ gắn enchant được cho trang bị của bạn, trừ đồ Gold
+a {} book does not work on that kind of gear	sách {} không dùng được cho loại trang bị đó
 only the party's creator can start it	chỉ người tạo nhóm mới bắt đầu được
 only the room owner can do that	chỉ chủ phòng mới làm được việc đó
 only {} tickets are left in this round	vòng này chỉ còn {} vé
@@ -1243,7 +1245,6 @@ owning operation cannot accept a new Wallet spend in state {}	thao tác chủ qu
 owning operation does not exist	thao tác chủ quản không tồn tại
 owning operation targets a different player	thao tác chủ quản thuộc về người chơi khác
 pack size must be 1..=3	số quái trong bầy phải là 1..=3
-pay cooldown active for another {} ms	lệnh pay còn hồi chiêu {} ms
 pick an unfinished quest from 1 to 5	hãy chọn một quest chưa xong từ 1 đến 5
 pick at most 3 different achievements.	chỉ chọn tối đa 3 thành tựu khác nhau.
 pick contract 1, 2 or 3	chọn hợp đồng 1, 2 hoặc 3
@@ -1417,7 +1418,6 @@ there is no trip to collect	không có chuyến nào để thu
 there is nothing to restore under that number; it may have expired	không có gì để khôi phục dưới số đó; có thể đã hết hạn
 this Pickaxe (Gold, enchanted or +N) is not supported by Mining yet	Pickaxe này (Gold, có enchant hoặc +N) chưa dùng được khi đào mỏ
 this Rod cannot carry that many active baits; turn some off first	Rod này không dùng được nhiều mồi cùng lúc đến vậy; hãy tắt bớt trước
-this SoulBound Rod owes a {} Money top-up; add `{}` to confirm	Rod SoulBound này còn phải trả thêm {} Money; thêm `{}` để xác nhận
 this SoulBound item owes a {} Money top-up; add `{}` to confirm	item SoulBound này còn phải trả thêm {} Money; thêm `{}` để xác nhận
 this Sword (Gold, enchanted or +N) is not supported by Mining yet	Sword này (Gold, có enchant hoặc +N) chưa dùng được khi đào mỏ
 this attempt costs {} Money and {} Activity EXP with {}% success; repeat with the Money fee to confirm	lần thử này tốn {} Money và {} Activity EXP, tỉ lệ thành công {}%; chạy lại kèm phí Money để xác nhận
@@ -1500,6 +1500,7 @@ you need a Blank Enchant Book: {}	bạn cần một Blank Enchant Book: {}
 you need {} Money in your Wallet	bạn cần {} Money trong Wallet
 you need {} Money in your Wallet but have {}	bạn cần {} Money trong Wallet nhưng chỉ có {}
 you need {} actions in this server this week	tuần này bạn cần {} thao tác trong server này
+you need {} Money in your Wallet for that	bạn cần {} Money trong Wallet để làm việc đó
 you need {} {} for that	bạn cần {} {} để làm việc đó
 your DeepSeek level does not reach that depth	cấp DeepSeek của bạn chưa tới độ sâu đó
 your Item Bag is full and earlier items still wait for space; sell something, or get more slots with `/storage`	Túi đồ của bạn đã đầy và vẫn còn món đang chờ chỗ; hãy bán bớt, hoặc mua thêm ô bằng `/storage`
@@ -1613,3 +1614,13 @@ Your level-ups are announced where they happen.	Thông báo lên cấp sẽ hi�
 Where to tell you about a new level	Báo lên cấp cho bạn ở đâu
 In the channel	Trong kênh
 Only in my notifications	Chỉ trong thông báo của tôi
+{} first opens with Level {} and an equipped {} Fishing Rod or better	{} chỉ mở lần đầu khi bạn đạt Level {} và trang bị cần câu {} trở lên
+{} first opens with Rebirth {} and an equipped {} Fishing Rod or better	{} chỉ mở lần đầu khi bạn đạt Rebirth {} và trang bị cần câu {} trở lên
+the item is not enchantable	item này không thể gắn enchant
+the item is already SoulBound	item này đã SoulBound rồi
+the item is not SoulBound	item này không được SoulBound
+you do not have that item	bạn không có item đó
+Upgrade: +{} | Stat roll: {}% | SoulBound: {}	Nâng cấp: +{} | Chỉ số roll: {}% | SoulBound: {}
+Enchant slots: {}/{} normal, {}/{} special	Ô enchant: {}/{} thường, {}/{} đặc biệt
+Enchants: {}	Enchant: {}
+Enchants: none	Enchant: chưa có

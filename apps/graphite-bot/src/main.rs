@@ -1814,8 +1814,11 @@ error!(%error, "verification failed inside");
                     use std::fmt::Write as _;
                     writeln!(
                         content,
-                        "{} | {} | {:+} | {}",
-                        line.transaction_id, line.kind, line.amount, line.created_at
+                        "<t:{}:f> {:+} {} — `{}`",
+                        line.created_at.timestamp(),
+                        line.amount,
+                        sentence(&line.kind),
+                        line.transaction_id
                     )
                     .expect("writing to a String cannot fail");
                 }
@@ -1862,7 +1865,7 @@ error!(%error, "verification failed inside");
                     append_item_line(&mut content, item);
                     if let Some((enchant, level)) = snapshot.books.get(&item.item_instance_id) {
                         use std::fmt::Write as _;
-                        write!(content, " — {enchant} {level}")
+                        write!(content, " — {} {level}", enchant_name(enchant))
                             .expect("writing to a String cannot fail");
                     }
                 }
@@ -2070,9 +2073,15 @@ error!(%error, "verification failed inside");
         match self.items.locker(discord_user_id, page).await {
             Ok(locker) if locker.items.is_empty() => Reply::private("Tool Locker is empty."),
             Ok(locker) => {
+                let ids: Vec<Uuid> = locker.items.iter().map(|i| i.item_instance_id).collect();
+                let gear = match graphite_services::gear_details_v1(self.store.pool(), &ids).await {
+                    Ok(gear) => gear,
+                    Err(error) => return internal_error("open your Tool Locker", error),
+                };
                 let mut content = String::from("Tool Locker:");
                 for item in &locker.items {
                     append_item_line(&mut content, item);
+                    content.push_str(&gear_suffix(gear.get(&item.item_instance_id)));
                 }
                 append_page_line(&mut content, "locker", locker.page, locker.pages);
                 Reply::private(content)
@@ -2085,17 +2094,23 @@ error!(%error, "verification failed inside");
         match self.items.equipment(discord_user_id).await {
             Ok(items) if items.is_empty() => Reply::private("No equipment is currently equipped."),
             Ok(items) => {
+                let ids: Vec<Uuid> = items.iter().map(|i| i.item.item_instance_id).collect();
+                let gear = match graphite_services::gear_details_v1(self.store.pool(), &ids).await {
+                    Ok(gear) => gear,
+                    Err(error) => return internal_error("read your equipment", error),
+                };
                 let mut content = String::from("Equipped loadout:");
                 for entry in items {
                     use std::fmt::Write as _;
                     write!(
                         content,
-                        "\n{} — {} [{}] — `{}`{}",
+                        "\n{} — {} [{}] — `{}`{}{}",
                         entry.slot,
                         entry.item.definition_key,
                         entry.item.rarity,
                         entry.item.item_instance_id,
-                        durability_suffix(&entry.item)
+                        durability_suffix(&entry.item),
+                        gear_suffix(gear.get(&entry.item.item_instance_id))
                     )
                     .expect("writing to a String cannot fail");
                 }
@@ -2139,25 +2154,33 @@ error!(%error, "verification failed inside");
             };
         }
         match self.items.item(discord_user_id, item_id).await {
-            Ok(item) => Reply::private(format!(
-                "Item `{}`\nDefinition: {} v{}\nCategory: {} | Rarity: {}\nLocation: {}\nStarter: {} | Bound: {} | Tradeable: {} | Sellable: {} | Discardable: {}\nEnchantable: {} | Upgradeable: {} | Unbreakable: {} | Repairable: {}{}",
-                item.item_instance_id,
-                item.definition_key,
-                item.definition_version,
-                item.category,
-                item.rarity,
-                item.location,
-                item.is_starter,
-                item.is_account_bound,
-                item.is_tradeable,
-                item.is_sellable,
-                item.is_discardable,
-                item.is_enchantable,
-                item.is_upgradeable,
-                item.is_unbreakable,
-                item.is_repairable,
-                durability_suffix(&item)
-            )),
+            Ok(item) => {
+                let gear =
+                    match graphite_services::gear_details_v1(self.store.pool(), &[item_id]).await {
+                        Ok(gear) => gear,
+                        Err(error) => return internal_error("read that item", error),
+                    };
+                Reply::private(format!(
+                    "Item `{}`\nDefinition: {} v{}\nCategory: {} | Rarity: {}\nLocation: {}\nStarter: {} | Bound: {} | Tradeable: {} | Sellable: {} | Discardable: {}\nEnchantable: {} | Upgradeable: {} | Unbreakable: {} | Repairable: {}{}{}",
+                    item.item_instance_id,
+                    item.definition_key,
+                    item.definition_version,
+                    item.category,
+                    item.rarity,
+                    item.location,
+                    item.is_starter,
+                    item.is_account_bound,
+                    item.is_tradeable,
+                    item.is_sellable,
+                    item.is_discardable,
+                    item.is_enchantable,
+                    item.is_upgradeable,
+                    item.is_unbreakable,
+                    item.is_repairable,
+                    durability_suffix(&item),
+                    gear.get(&item_id).map(gear_page).unwrap_or_default()
+                ))
+            }
             Err(error) => item_error_reply(error),
         }
     }
@@ -2714,7 +2737,9 @@ error!(%error, "verification failed inside");
                 };
                 Reply::private(format!(
                     "Removed {} {} for {} Money.{book}",
-                    receipt.enchant_key, receipt.level, receipt.money_fee
+                    enchant_name(&receipt.enchant_key),
+                    receipt.level,
+                    receipt.money_fee
                 ))
             }
             // A preview confirms 0, which never matches a fee, so nothing is committed.
@@ -3579,7 +3604,8 @@ error!(%error, "verification failed inside");
             Ok(receipt) => Reply::private(match receipt.result_book_id {
                 Some(id) => format!(
                     "Success: {} {} book `{id}`.",
-                    receipt.enchant_key, receipt.target_level
+                    enchant_name(&receipt.enchant_key),
+                    receipt.target_level
                 ),
                 None => format!(
                     "The combine failed and destroyed {} book(s). Fees are not refunded.",
@@ -3637,7 +3663,8 @@ error!(%error, "verification failed inside");
         {
             Ok(receipt) => Reply::private(format!(
                 "Applied {} {} to the item. The book was consumed.",
-                receipt.enchant_key, receipt.level
+                enchant_name(&receipt.enchant_key),
+                receipt.level
             )),
             Err(error @ graphite_services::EnchantBookError::TopUpRequired { money }) => {
                 Reply::private(format!("Enchant: {error}."))
@@ -5104,10 +5131,10 @@ fn automation_target_name(machine: Machine, index: u8) -> String {
     match machine {
         Machine::Miner => graphite_services::ALL_MINING_DEPTHS
             .get(index)
-            .map(|depth| format!("{depth:?}")),
+            .map(graphite_services::spaced),
         Machine::Fisher => graphite_services::ALL_FISHING_AREAS
             .get(index)
-            .map(|area| format!("{area:?}")),
+            .map(graphite_services::spaced),
     }
     .unwrap_or_default()
 }
@@ -6350,6 +6377,20 @@ fn named_options(options: &[serenity::all::CommandDataOption]) -> String {
 }
 
 /// "Giant Grouper" from `fishing.fish.giant_grouper`.
+/// "SHOP_BUY" as "Shop buy".
+fn sentence(code: &str) -> String {
+    let text = code.replace('_', " ").to_ascii_lowercase();
+    let mut letters = text.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_ascii_uppercase().to_string() + letters.as_str()
+    })
+}
+
+/// "LUCK_OF_THE_SEA" as "Luck Of The Sea".
+fn enchant_name(key: &str) -> String {
+    fish_name(&key.to_ascii_lowercase())
+}
+
 fn fish_name(definition_key: &str) -> String {
     definition_key
         .rsplit('.')
@@ -6456,14 +6497,8 @@ fn mining_depth_option() -> CreateCommandOption {
         CreateCommandOption::new(CommandOptionType::String, "depth", "Mining depth")
             .required(false),
         |option, depth| {
+            let label = graphite_services::spaced(depth);
             let name = format!("{depth:?}");
-            let mut label = String::new();
-            for (index, ch) in name.chars().enumerate() {
-                if index > 0 && ch.is_ascii_uppercase() {
-                    label.push(' ');
-                }
-                label.push(ch);
-            }
             option.add_string_choice(label, name.to_ascii_lowercase())
         },
     )
@@ -6511,7 +6546,7 @@ fn parse_fishing_area(token: &str) -> Option<FishingArea> {
 
 fn render_fish_summary(summary: &ManualFishingCastSummaryV1) -> String {
     use std::fmt::Write as _;
-    let mut content = format!("Cast in {:?}: ", summary.area);
+    let mut content = format!("Cast in {}: ", graphite_services::spaced(summary.area));
     match &summary.outcome {
         ManualFishingCastSummaryOutcomeV1::Fish(fish) => {
             let rows = fish
@@ -6614,6 +6649,50 @@ fn append_item_line(content: &mut String, item: &ItemView) {
         durability_suffix(item)
     )
     .expect("writing to a String cannot fail");
+}
+
+/// What sets a piece of gear apart from another of its kind; `/item` has the rest.
+fn gear_suffix(gear: Option<&graphite_services::GearDetailsV1>) -> String {
+    let Some(gear) = gear else {
+        return String::new();
+    };
+    let mut text = String::new();
+    if gear.upgrade_level > 0 {
+        text.push_str(&format!(" — +{}", gear.upgrade_level));
+    }
+    if !gear.enchants.is_empty() {
+        text.push_str(&format!(" — {} enchant(s)", gear.enchants.len()));
+    }
+    if gear.is_soulbound {
+        text.push_str(" — SoulBound");
+    }
+    text
+}
+
+fn gear_page(gear: &graphite_services::GearDetailsV1) -> String {
+    use graphite_services::EnchantSlotFamily as Family;
+    let enchants = gear
+        .enchants
+        .iter()
+        .map(|(enchant, level)| format!("{} {level}", graphite_services::spaced(enchant)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "\nUpgrade: +{} | Stat roll: {}.{:02}% | SoulBound: {}\nEnchant slots: {}/{} normal, {}/{} special\nEnchants: {}",
+        gear.upgrade_level,
+        gear.creation_roll_bp / 100,
+        gear.creation_roll_bp % 100,
+        gear.is_soulbound,
+        gear.occupied(Family::NormalClass),
+        gear.normal_slots,
+        gear.occupied(Family::SpecialUniversal),
+        gear.special_slots,
+        if enchants.is_empty() {
+            "none"
+        } else {
+            &enchants
+        }
+    )
 }
 
 fn durability_suffix(item: &ItemView) -> String {
@@ -10776,6 +10855,16 @@ fn text_payload(id: CommandId, args: &str) -> CommandPayload {
         }
         CommandId::Leaderboard => CommandPayload::Leaderboard(parse_leaderboard_request(args)),
         CommandId::Buy => match parse_text_sell(args) {
+            // "efficiency 2" is a level II book, not two of something.
+            CommandPayload::Sell {
+                item,
+                quantity: Some(level @ 1..=5),
+            } if graphite_services::parse_enchant_name(&item.to_ascii_lowercase()).is_some() => {
+                CommandPayload::Buy {
+                    item: format!("{item} {level}"),
+                    quantity: None,
+                }
+            }
             CommandPayload::Sell { item, quantity } => CommandPayload::Buy { item, quantity },
             other => other,
         },
@@ -12015,6 +12104,25 @@ mod fish_tests {
         for bad in ["disband", "create GR", "mode closed", "kick x"] {
             assert_eq!(parse_clan_request(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_number_after_an_enchant_is_the_level_of_its_book() {
+        let parse = |text: &str| match super::text_payload(CommandId::Buy, text) {
+            CommandPayload::Buy { item, quantity } => (item, quantity),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(parse("efficiency 2"), ("efficiency 2".to_owned(), None));
+        assert_eq!(
+            parse("Luck of the Sea 3"),
+            ("Luck of the Sea 3".to_owned(), None)
+        );
+        assert_eq!(
+            parse("efficiency 2 1"),
+            ("efficiency 2".to_owned(), Some(1))
+        );
+        assert_eq!(parse("coal 2"), ("coal".to_owned(), Some(2)));
+        assert_eq!(parse("efficiency II"), ("efficiency II".to_owned(), None));
     }
 
     #[test]

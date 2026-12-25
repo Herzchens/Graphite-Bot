@@ -23,7 +23,7 @@ const SWITCH_MILLIS: u32 = 10_000;
 
 #[derive(Debug, Error)]
 pub enum ManualActionCooldownError {
-    #[error("manual action is on cooldown for another {remaining_millis} ms")]
+    #[error("wait another {} s", crate::seconds(*remaining_millis))]
     Active { remaining_millis: u64 },
     #[error("manual action cooldown must be positive and fit the supported range")]
     InvalidCooldown,

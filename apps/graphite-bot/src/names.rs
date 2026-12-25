@@ -5,8 +5,32 @@ use std::borrow::Cow;
 
 use graphite_services::item_name;
 
-/// Replaces every item key in a text by its name.
+/// Places and slots, stored as codes.
+const PLACES: [(&str, &str); 8] = [
+    ("ARMOR_HELMET", "Helmet"),
+    ("ARMOR_CHEST", "Chestplate"),
+    ("ARMOR_LEGS", "Leggings"),
+    ("ARMOR_BOOTS", "Boots"),
+    ("FISHING_ROD", "Fishing Rod"),
+    ("TOOL_LOCKER", "Tool Locker"),
+    ("ITEM_BAG", "Item Bag"),
+    ("CATCH_BAG", "Catch Bag"),
+];
+
+/// Replaces every item key and place in a text by its name.
 pub(crate) fn readable(text: &str) -> Cow<'_, str> {
+    let mut named = keys(text);
+    if named.contains('_') {
+        for (code, name) in PLACES {
+            if named.contains(code) {
+                named = Cow::Owned(named.replace(code, name));
+            }
+        }
+    }
+    named
+}
+
+fn keys(text: &str) -> Cow<'_, str> {
     let key_char = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '.';
     let mut out = String::new();
     let (mut done, mut at) = (0, 0);
@@ -58,6 +82,10 @@ mod tests {
                 "Starter Leather Chestplate, Wood Fishing Rod",
             ),
             ("Đã bán resource.gem.jade", "Đã bán Jade"),
+            (
+                "Equipped equipment.sword.iron in ARMOR_HELMET.",
+                "Equipped Iron Sword in Helmet.",
+            ),
         ] {
             assert_eq!(readable(text), wanted);
         }

@@ -53,7 +53,27 @@ pub fn item_name(key: &str) -> Option<String> {
     })
 }
 
+/// A variant's name as players read it: `DeepSea` becomes "Deep Sea".
+#[must_use]
+pub fn spaced(name: impl std::fmt::Debug) -> String {
+    let name = format!("{name:?}");
+    let mut out = String::with_capacity(name.len() + 4);
+    for letter in name.chars() {
+        if letter.is_ascii_uppercase() && !out.is_empty() {
+            out.push(' ');
+        }
+        out.push(letter);
+    }
+    out
+}
+
 /// "Iron Ore" from `iron` and `ore`, "Giant Grouper" from `giant_grouper`.
+/// Milliseconds as the seconds a player waits, rounded up to a tenth.
+pub(crate) fn seconds(millis: u64) -> String {
+    let tenths = millis.div_ceil(100);
+    format!("{}.{}", tenths / 10, tenths % 10)
+}
+
 fn words(parts: &[&str]) -> String {
     let mut name = String::new();
     for word in parts.iter().flat_map(|part| part.split('_')) {

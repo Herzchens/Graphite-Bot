@@ -125,7 +125,7 @@ async fn waiting_deliveries_reach_the_bag_and_books_show_their_id() {
     let bag = bag.content;
     assert!(bag.contains("Coal") && bag.contains("70"), "{bag}");
     assert!(
-        bag.contains("00000000-0000-4000-8000-000000000001") && bag.contains("efficiency 3"),
+        bag.contains("00000000-0000-4000-8000-000000000001") && bag.contains("Efficiency 3"),
         "{bag}"
     );
     assert!(!bag.contains("pending"), "{bag}");
@@ -559,6 +559,38 @@ async fn the_shop_lists_and_sells_books_that_can_be_applied_and_removed() {
         .dm(user, &format!("g enchant remove {book} lure"))
         .await;
     assert!(nothing.contains("no such enchant"), "{nothing}");
+    // Every page that lists gear tells what has been done to it.
+    let rod: String = sqlx::query_scalar(
+        "WITH rod AS (INSERT INTO item_instances (id, definition_key, definition_version, \
+            owner_player_id, created_by_operation_id, location, current_durability, max_durability) \
+         SELECT gen_random_uuid(), d.key, d.version, p.id, \
+                (SELECT id FROM operations o WHERE o.player_id = p.id LIMIT 1), 'TOOL_LOCKER', x.m, x.m \
+           FROM players p, item_definition_versions d CROSS JOIN LATERAL \
+                (SELECT (d.data->>'ordinary_durability')::BIGINT AS m) x \
+          WHERE d.key = 'equipment.rod.iron' RETURNING id) \
+         INSERT INTO item_instance_equipment_structural_state (item_instance_id, \
+            creation_roll_numerator, creation_roll_denominator, upgrade_level) \
+         SELECT id, 3, 4, 7 FROM rod RETURNING item_instance_id::TEXT",
+    )
+    .fetch_one(&world.pool)
+    .await
+    .unwrap();
+    let applied = world.dm(user, &format!("g enchant {book} {rod}")).await;
+    assert!(applied.starts_with("Applied Lure 2"), "{applied}");
+    // Stay under the rate limit.
+    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+    let page = world.dm(user, &format!("g item {rod}")).await;
+    assert!(
+        page.contains("Upgrade: +7 | Stat roll: 75.00% | SoulBound: false")
+            && page.contains("Enchant slots: 1/4 normal, 0/3 special")
+            && page.contains("Enchants: Lure 2"),
+        "{page}"
+    );
+    let locker = world.dm(user, "g locker").await;
+    assert!(locker.contains(" — +7 — 1 enchant(s)"), "{locker}");
+    world.dm(user, &format!("g equip {rod}")).await;
+    let worn = world.dm(user, "g equipment").await;
+    assert!(worn.contains(" — +7 — 1 enchant(s)"), "{worn}");
     let alloy = world.dm(user, "g forge alloy bronze").await;
     assert!(alloy.starts_with("That did not work"), "{alloy}");
     let open = world.dm(user, "g open sunken cache").await;

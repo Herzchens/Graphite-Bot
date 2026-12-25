@@ -62,7 +62,7 @@ pub enum PayError {
     InsufficientWallet { available: i64, requested: i64 },
     #[error("outbound payments require a 72h-old account at Account Level 10 (or one Rebirth)")]
     FreshAccountGate,
-    #[error("pay cooldown active for another {remaining_millis} ms")]
+    #[error("wait another {} s", crate::seconds(u64::try_from(*remaining_millis).unwrap_or(0)))]
     Cooldown { remaining_millis: i64 },
     #[error("hourly limit of 30 successful pays reached")]
     HourlyLimit,

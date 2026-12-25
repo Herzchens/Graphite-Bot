@@ -30,9 +30,11 @@ use crate::{
 pub enum EnchantBookError {
     #[error("that Enchant Book is not in your Item Bag, or it is favorite/protected")]
     BookUnavailable,
-    #[error("only ordinary non-Gold gear with a currently supported enchant can be enchanted")]
+    #[error("only gear you own, other than Gold gear, can be enchanted")]
     TargetUnsupported,
-    #[error("this SoulBound Rod owes a {money} Money top-up; add `{money}` to confirm")]
+    #[error("a {0} book does not work on that kind of gear")]
+    WrongGear(String),
+    #[error("this SoulBound item owes a {money} Money top-up; add `{money}` to confirm")]
     TopUpRequired { money: i64 },
     #[error(transparent)]
     Appraisal(#[from] OrdinaryEquipmentEnhancedResolverError),
@@ -232,7 +234,7 @@ pub async fn commit_enchant_book_request_v1(
     .fetch_one(&mut *tx)
     .await?;
     if !enchant_is_composed(&category, enchant) {
-        return Err(EnchantBookError::TargetUnsupported);
+        return Err(EnchantBookError::WrongGear(crate::spaced(enchant)));
     }
     let level = u8::try_from(stored_level).map_err(|_| EnchantBookError::BookUnavailable)?;
     let before = lock_owned_ordinary_equipment_enhanced_appraisal(&mut tx, player_id, item_id)
