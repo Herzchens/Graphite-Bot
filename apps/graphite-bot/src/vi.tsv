@@ -827,7 +827,7 @@ Usage: `/notifications` or `/notifications category:<name> delivery:<off|inbox|d
 Usage: `/open item:<bundle, crate, chest or cache> quantity:<1-16>`.	Cách dùng: `/open item:<bundle, crate, chest or cache> quantity:<1-16>`.
 Usage: `/profile` or `/profile user:@someone`.	Cách dùng: `/profile` hoặc `/profile user:@someone`.
 Usage: `/sell <item> [quantity]` or `g sell <item> [quantity|all]`.	Cách dùng: `/sell <item> [quantity]` hoặc `g sell <item> [quantity|all]`.
-Usage: `/settings` with one of `language:<vi|en>`, `timezone:<Area/City>`, `totem:<escape|continue>`, `auto_pull:<on|off>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` or `delete_account`.	Cách dùng: `/settings` kèm một trong `language:<vi|en>`, `timezone:<Area/City>`, `totem:<escape|continue>`, `auto_pull:<on|off>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` hoặc `delete_account`.
+Usage: `/settings` with one of `language:<vi|en>`, `timezone:<Area/City>`, `totem:<escape|continue>`, `auto_pull:<on|off>`, `level_messages:<public|private>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` or `delete_account`.	Cách dùng: `/settings` kèm một trong `language:<vi|en>`, `timezone:<Area/City>`, `totem:<escape|continue>`, `auto_pull:<on|off>`, `level_messages:<public|private>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` hoặc `delete_account`.
 Usage: `/settings` with one of `language:<vi|en>`, `timezone:<Area/City>`, `totem:<escape|continue>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` or `delete_account`.	Cách dùng: `/settings` kèm một trong `language:<vi|en>`, `timezone:<Area/City>`, `totem:<escape|continue>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` hoặc `delete_account`.
 Usage: `/settings` with one of `timezone:<Area/City>`, `totem:<escape|continue>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` or `delete_account`.	Cách dùng: `/settings` với một trong `timezone:<Area/City>`, `totem:<escape|continue>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` hoặc `delete_account`.
 Usage: `/storage`, then `/storage upgrade:<bag> confirm:<exact price>`.	Cách dùng: `/storage`, rồi `/storage upgrade:<bag> confirm:<exact price>`.
@@ -1608,3 +1608,8 @@ Which page to show	Trang muốn xem
 🔒 The room is locked; only invited people can join.	🔒 Phòng đã khóa; chỉ người được mời mới vào được.
 🔒 locked	🔒 đã khóa
 🔓 The room is open again.	🔓 Phòng đã mở lại.
+Your level-ups now go to `/notifications` only.	Từ giờ thông báo lên cấp chỉ gửi vào `/notifications`.
+Your level-ups are announced where they happen.	Thông báo lên cấp sẽ hiện ở kênh nơi bạn lên cấp.
+Where to tell you about a new level	Báo lên cấp cho bạn ở đâu
+In the channel	Trong kênh
+Only in my notifications	Chỉ trong thông báo của tôi

@@ -399,6 +399,44 @@ async fn chat_levels_a_player_up_except_where_a_channel_is_blocked() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_level_up_is_announced_unless_the_player_or_the_server_wants_it_quiet() {
+    let Some(world) = World::start("levels").await else {
+        return;
+    };
+    let (open, shy, muted) = (player(1), player(2), player(3));
+    register(&world, &[open, shy, muted]).await;
+    sqlx::query("UPDATE player_progression SET account_xp = $1")
+        .bind(graphite_progression::account_total_xp_for_level(2).unwrap() - 1)
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let mined = world.slash(open, "mine", json!([])).await;
+    assert!(mined.content.contains("Level 2! +"), "{}", mined.content);
+    assert!(!mined.ephemeral);
+
+    let quiet = json!([{"name": "level_messages", "type": 3, "value": "private"}]);
+    let saved = world.slash(shy, "settings", quiet).await.content;
+    assert!(saved.contains("/notifications"), "{saved}");
+    let mined = world.slash(shy, "mine", json!([])).await.content;
+    assert!(!mined.contains("Level 2!"), "{mined}");
+    let inbox = world.slash(shy, "notifications", json!([])).await.content;
+    assert!(inbox.contains("Level 2! +"), "{inbox}");
+
+    sqlx::query(
+        "INSERT INTO guild_settings (guild_id, level_messages, changed_by) VALUES ($1, FALSE, 1) \
+         ON CONFLICT (guild_id) DO UPDATE SET level_messages = FALSE",
+    )
+    .bind(i64::try_from(support::GUILD).unwrap())
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    let mined = world.slash(muted, "mine", json!([])).await.content;
+    assert!(!mined.contains("Level 2!"), "{mined}");
+    let inbox = world.slash(muted, "notifications", json!([])).await.content;
+    assert!(inbox.contains("Level 2! +"), "{inbox}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn storage_is_bought_and_a_discarded_item_comes_back() {
     let Some(world) = World::start("storage").await else {
         return;

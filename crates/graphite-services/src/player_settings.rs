@@ -33,6 +33,8 @@ pub struct PlayerSettings {
     pub is_day: bool,
     pub totem_policy: TotemPolicy,
     pub auto_pull: bool,
+    /// Level-ups go to the inbox instead of the channel.
+    pub private_levels: bool,
 }
 
 /// The sections of a profile that can be shown to other people (Spec §67).
@@ -82,18 +84,20 @@ pub(crate) async fn player_settings(
     tx: &mut Transaction<'_, Postgres>,
     player_id: Uuid,
 ) -> Result<PlayerSettings, sqlx::Error> {
-    let (timezone, is_day, policy, auto_pull): (String, bool, String, bool) = sqlx::query_as(
-        "SELECT z.timezone, EXTRACT(HOUR FROM now() AT TIME ZONE z.timezone) BETWEEN 6 AND 17, \
-                z.totem_policy, z.auto_pull \
+    let (timezone, is_day, policy, auto_pull, private_levels): (String, bool, String, bool, bool) =
+        sqlx::query_as(
+            "SELECT z.timezone, EXTRACT(HOUR FROM now() AT TIME ZONE z.timezone) BETWEEN 6 AND 17, \
+                z.totem_policy, z.auto_pull, z.private_levels \
            FROM (SELECT COALESCE(s.timezone, 'Asia/Bangkok') AS timezone, \
                         COALESCE(s.totem_policy, 'ESCAPE') AS totem_policy, \
-                        COALESCE(s.auto_pull, FALSE) AS auto_pull \
+                        COALESCE(s.auto_pull, FALSE) AS auto_pull, \
+                        COALESCE(s.private_levels, FALSE) AS private_levels \
                    FROM players p LEFT JOIN player_settings s ON s.player_id = p.id \
                   WHERE p.id = $1) z",
-    )
-    .bind(player_id)
-    .fetch_one(&mut **tx)
-    .await?;
+        )
+        .bind(player_id)
+        .fetch_one(&mut **tx)
+        .await?;
     Ok(PlayerSettings {
         timezone,
         is_day,
@@ -103,6 +107,7 @@ pub(crate) async fn player_settings(
             TotemPolicy::Escape
         },
         auto_pull,
+        private_levels,
     })
 }
 
@@ -159,6 +164,26 @@ pub async fn set_auto_pull_v1(
     sqlx::query(
         "INSERT INTO player_settings (player_id, auto_pull) VALUES ($1, $2) \
          ON CONFLICT (player_id) DO UPDATE SET auto_pull = EXCLUDED.auto_pull",
+    )
+    .bind(player_id)
+    .bind(enabled)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Sends level-ups to the inbox instead of the channel where they happen.
+pub async fn set_private_levels_v1(
+    pool: &PgPool,
+    discord_user_id: u64,
+    enabled: bool,
+) -> Result<(), PlayerSettingsError> {
+    let mut tx = pool.begin().await?;
+    let player_id = player(&mut tx, discord_user_id).await?;
+    sqlx::query(
+        "INSERT INTO player_settings (player_id, private_levels) VALUES ($1, $2) \
+         ON CONFLICT (player_id) DO UPDATE SET private_levels = EXCLUDED.private_levels",
     )
     .bind(player_id)
     .bind(enabled)

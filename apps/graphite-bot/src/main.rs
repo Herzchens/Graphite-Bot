@@ -1146,7 +1146,16 @@ error!(%error, "verification failed inside");
         self.repay_liability(user).await;
         self.bank_wallet_overflow(user, &format!("{key}:wallet-before"))
             .await;
+        let guild = request.guild_id;
+        let earns_xp = matches!(
+            request.id,
+            CommandId::Mine | CommandId::Fish | CommandId::Minigame | CommandId::Quests
+        );
         let mut reply = self.run(request).await;
+        if earns_xp && let Some(line) = self.level_up_line(user, &key, guild).await {
+            reply.content.push('\n');
+            reply.content.push_str(&line);
+        }
         self.repay_liability(user).await;
         if self
             .bank_wallet_overflow(user, &format!("{key}:wallet-after"))
@@ -1157,6 +1166,18 @@ error!(%error, "verification failed inside");
                 .push_str("\nYour Wallet is full; what did not fit went to your Bank.");
         }
         reply
+    }
+
+    /// What to say about the level a request brought, or `None` when there is none to announce.
+    async fn level_up_line(&self, user: u64, key: &str, guild: Option<u64>) -> Option<String> {
+        match graphite_services::level_up_to_announce_v1(self.store.pool(), user, key, guild).await
+        {
+            Ok(up) => up.map(|up| format!("Level {}! +{} Money.", up.level, up.money)),
+            Err(error) => {
+                warn!(%error, "looking for a level-up failed");
+                None
+            }
+        }
     }
 
     /// Moves Money above the Wallet capacity to the Bank (Spec §77.2). True if any moved. On a
@@ -2495,7 +2516,7 @@ error!(%error, "verification failed inside");
         payload: CommandPayload,
     ) -> Reply {
         use graphite_services::{PlayerSettingsError, TotemPolicy};
-        const USAGE: &str = "Usage: `/settings` with one of `language:<vi|en>`, `timezone:<Area/City>`, `totem:<escape|continue>`, `auto_pull:<on|off>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` or `delete_account`.";
+        const USAGE: &str = "Usage: `/settings` with one of `language:<vi|en>`, `timezone:<Area/City>`, `totem:<escape|continue>`, `auto_pull:<on|off>`, `level_messages:<public|private>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` or `delete_account`.";
         let CommandPayload::Words(args) = payload else {
             return Reply::private(USAGE);
         };
@@ -2511,8 +2532,9 @@ error!(%error, "verification failed inside");
                         TotemPolicy::Continue => "fight on",
                     };
                     let pull = if settings.auto_pull { "on" } else { "off" };
+                    let levels = if settings.private_levels { "private" } else { "public" };
                     format!(
-                        "Timezone: {} (it is {half} for Day Walker and Night Walker).\nAfter a Totem saves you: {totem}.\nAuto-pull from the Bank: {pull}.\n{USAGE}",
+                        "Timezone: {} (it is {half} for Day Walker and Night Walker).\nAfter a Totem saves you: {totem}.\nAuto-pull from the Bank: {pull}.\nLevel-up messages: {levels}\n{USAGE}",
                         settings.timezone
                     )
                 }),
@@ -2539,6 +2561,23 @@ error!(%error, "verification failed inside");
                             "Auto-pull is on: when a cost is more than your Wallet holds, the rest is withdrawn from your Bank with the normal withdrawal fee and minimum, and you get a notification."
                         } else {
                             "Auto-pull is off: costs are paid from your Wallet only."
+                        }
+                        .to_owned()
+                    })
+            }
+            ["level_messages", value] => {
+                let private = match value.to_ascii_lowercase().as_str() {
+                    "private" => true,
+                    "public" => false,
+                    _ => return Reply::private(USAGE),
+                };
+                graphite_services::set_private_levels_v1(pool, discord_user_id, private)
+                    .await
+                    .map(|()| {
+                        if private {
+                            "Your level-ups now go to `/notifications` only."
+                        } else {
+                            "Your level-ups are announced where they happen."
                         }
                         .to_owned()
                     })
@@ -10306,20 +10345,14 @@ impl Handler {
         drop(turn);
         match award {
             Ok(Some(receipt)) if receipt.level_after > receipt.level_before => {
-                let announce = match message.guild_id {
-                    Some(guild) => self
-                        .guild_settings(guild.get())
-                        .await
-                        .is_none_or(|settings| settings.level_messages),
-                    None => true,
-                };
-                if !announce {
+                let key = format!("chat-xp:{}", message.id.get());
+                let Some(text) = self
+                    .app
+                    .level_up_line(author, &key, Some(guild.get()))
+                    .await
+                else {
                     return;
-                }
-                let text = format!(
-                    "Level {}! +{} Money.",
-                    receipt.level_after, receipt.level_money_reward
-                );
+                };
                 self.reply(&ctx.http, message, CommandId::Minigame, Reply::public(text))
                     .await;
             }
@@ -11114,6 +11147,15 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                 )
                 .add_string_choice("On", "on")
                 .add_string_choice("Off", "off"),
+            )
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "level_messages",
+                    "Where to tell you about a new level",
+                )
+                .add_string_choice("In the channel", "public")
+                .add_string_choice("Only in my notifications", "private"),
             )
             .add_option(
                 CreateCommandOption::new(

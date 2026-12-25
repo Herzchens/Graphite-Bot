@@ -4401,3 +4401,11 @@ Specification sections 55 and 67 keep the exact Wallet and durability private. T
 ## Starting an automation trip
 
 Section 43 asks for a preview and a remembered target. `start` now checks the depth, tool, Coal and any trip that is out before it asks the verification question, and shows the most the trip can use: cycles, minutes, Coal and durability, with the DeepSeek limit, Pickaxe class and ore density for the Auto Miner. Storage or the Experience Pool can end a trip earlier. Without a depth it uses the last started one (migration 0113), Surface or the Starter Pool at first. Depths and areas can be given by name.
+
+## Telling people about a new level
+
+Evidence: spec §49 wants a compact public message by default, a private choice for the player and an off switch for the server. Only chat XP announced a level before; mining, fishing, Minigames and quest claims did not, and players had no choice. The line now follows the answer of the command that brought the level. `/settings level_messages:private` and the server switch both move it to the inbox, so the news is never lost. PROPOSED: the inbox category is ACHIEVEMENT, and levels from WordChain moves and Ambient Trivia are not announced. Not smoke-tested on real Discord.
+
+## Sending notifications
+
+Evidence: one round took the 25 oldest due rows every five seconds, inbox-only rows included, so more than five new rows a second made every direct message later and later. Inbox-only rows are now closed in bulk, and only messages count towards the 25. Direct messages and closing room threads run apart from the clock of the games, which they could hold up.

@@ -13,9 +13,11 @@ mod guessr_room;
 mod guessr_solo;
 mod guessr_streak;
 mod item_names;
+mod level_up;
 mod liability;
 mod lottery;
 mod rollback;
+pub use level_up::{LevelUpV1, level_up_to_announce_v1};
 pub use liability::{LiabilityError, repay_due_liabilities_v1, repay_liability_v1};
 pub use rollback::{
     RollbackError, RollbackOutcome, RollbackPlayer, RollbackReceiptV1, rollback_operation_v1,
@@ -881,7 +883,7 @@ pub use pending_claim::{PendingClaimError, claim_pending_deliveries_v1};
 pub use player_settings::{
     PROFILE_FIELDS, PlayerSettings, PlayerSettingsError, PrivacyChange, TIMEZONE_COOLDOWN_DAYS,
     TotemPolicy, change_privacy_v1, player_locale_v1, player_settings_v1, public_profile_fields_v1,
-    set_auto_pull_v1, set_locale_v1, set_timezone_v1, set_totem_policy_v1,
+    set_auto_pull_v1, set_locale_v1, set_private_levels_v1, set_timezone_v1, set_totem_policy_v1,
 };
 pub use player_stats::{
     LEADERBOARD_SIZE, Leaderboard, LeaderboardEntry, LeaderboardSnapshot, PlayerStats,
