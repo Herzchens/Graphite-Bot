@@ -573,7 +573,11 @@ pub async fn commit_manual_mining_request_v1(
             json!({"depth": combat_depth.index()}),
         )
         .await?;
-        chest_items.push(format!("{key} {level} `{}`", book.item_instance_id));
+        chest_items.push(format!(
+            "{} {level} `{}`",
+            crate::spaced(enchant),
+            book.item_instance_id
+        ));
     }
     for (definition_key, roll) in &rewards.gear {
         let item_id = issue_equipment(

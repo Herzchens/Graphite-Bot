@@ -52,7 +52,7 @@ fn fish_rows(
         deliveries
             .iter()
             .map(|delivery| ManualFishingCastSummaryFishV1 {
-                species: format!("{:?}", delivery.species),
+                species: crate::spaced(delivery.species),
                 rarity: format!("{:?}", delivery.rarity),
                 weight_grams: delivery.catch_weight_grams,
             })
@@ -76,12 +76,7 @@ fn book_rows(books: &[FishingDirectBookDeliveryReceiptV1]) -> ManualFishingCastS
     ManualFishingCastSummaryOutcomeV1::Books(
         books
             .iter()
-            .map(|book| {
-                (
-                    format!("{:?}", book.candidate.enchant),
-                    book.candidate.level,
-                )
-            })
+            .map(|book| (crate::spaced(book.candidate.enchant), book.candidate.level))
             .collect(),
     )
 }

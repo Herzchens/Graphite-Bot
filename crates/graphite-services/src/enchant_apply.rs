@@ -125,7 +125,11 @@ pub enum EnchantApplyError {
         enchant: CanonicalEnchant,
         slot: EquipmentSlot,
     },
-    #[error("incoming enchant {enchant:?} cannot be placed on equipment slot {slot:?}")]
+    #[error(
+        "a {} book does not work on {}",
+        crate::spaced(enchant),
+        crate::spaced(slot)
+    )]
     IncomingEnchantWrongEquipmentSlot {
         enchant: CanonicalEnchant,
         slot: EquipmentSlot,
@@ -147,7 +151,9 @@ pub enum EnchantApplyError {
         scope: EnchantConflictScope,
     },
     #[error(
-        "incoming enchant {incoming:?} conflicts with existing enchant {existing:?} at scope {scope:?}"
+        "{} cannot be combined with {}, which is already there",
+        crate::spaced(incoming),
+        crate::spaced(existing)
     )]
     IncomingConflict {
         incoming: CanonicalEnchant,
@@ -155,14 +161,15 @@ pub enum EnchantApplyError {
         scope: EnchantConflictScope,
     },
     #[error(
-        "incoming {enchant:?} level {incoming_level} must be greater than existing level {existing_level}"
+        "the item already has {} {existing_level}, and only a higher level can replace it",
+        crate::spaced(enchant)
     )]
     LowerOrEqualReplacement {
         enchant: CanonicalEnchant,
         existing_level: u8,
         incoming_level: u8,
     },
-    #[error("no free {family:?} enchant slot: occupied {occupied} of {unlocked} unlocked slots")]
+    #[error("no free {} enchant slot: {occupied} of {unlocked} are in use", family.label())]
     NoFreeSlot {
         family: EnchantSlotFamily,
         occupied: u8,

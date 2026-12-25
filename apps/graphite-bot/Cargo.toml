@@ -19,6 +19,10 @@ name = "ecosystem"
 required-features = ["e2e"]
 
 [[test]]
+name = "endgame"
+required-features = ["e2e"]
+
+[[test]]
 name = "load"
 required-features = ["e2e"]
 

@@ -45,6 +45,7 @@ pub struct PlayerProfile {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TransactionLine {
     pub transaction_id: Uuid,
+    /// What the Money was for, as an internal code.
     pub kind: String,
     pub amount: i64,
     pub created_at: DateTime<Utc>,
@@ -484,7 +485,9 @@ impl PgStore {
         // was away.
         let rows = sqlx::query(
             r#"
-            SELECT lt.id, lt.kind, lp.amount, lt.created_at
+            SELECT lt.id, lp.amount, lt.created_at,
+                   CASE lt.kind WHEN 'WALLET_SPEND' THEN COALESCE(lt.provenance->>'source', lt.kind)
+                        ELSE lt.kind END AS kind
               FROM (SELECT transaction_id, sequence, amount
                       FROM ledger_postings
                      WHERE player_id = (SELECT id FROM players WHERE discord_user_id = $1)

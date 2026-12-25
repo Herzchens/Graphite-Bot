@@ -30,7 +30,7 @@ pub enum OrdinarySoulBindUnbindPreflightError {
     Policy(#[from] SoulBindPolicyError),
     #[error(transparent)]
     Wallet(#[from] WalletSpendError),
-    #[error("the ItemInstance is not currently SoulBound")]
+    #[error("the item is not SoulBound")]
     NotSoulBound,
     #[error(
         "SoulBind removal requires Favorite and Protected to be cleared; is_favorite={is_favorite}, is_protected={is_protected}"

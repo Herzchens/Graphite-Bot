@@ -132,7 +132,7 @@ async fn a_rod_refuses_enchants_that_would_stop_it_from_fishing() {
     };
     assert!(matches!(
         apply("EFFICIENCY").await,
-        Err(EnchantBookError::TargetUnsupported)
+        Err(EnchantBookError::WrongGear(_))
     ));
     // The special family works on any gear, and a Rod that carries it still fishes.
     apply("GRINDING").await.unwrap();

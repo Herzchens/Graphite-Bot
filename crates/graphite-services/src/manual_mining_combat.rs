@@ -522,7 +522,7 @@ pub fn run_expedition_combat(
                 .iter()
                 .map(|(monster, loadout)| {
                     let elite = if loadout.is_elite() { "Elite " } else { "" };
-                    format!("{elite}{monster:?}")
+                    format!("{elite}{}", crate::spaced(monster))
                 })
                 .collect(),
             kills: killed,

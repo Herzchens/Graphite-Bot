@@ -30,7 +30,7 @@ async fn a_book_enchants_a_rod_once_and_other_targets_are_refused() {
     };
     assert!(matches!(
         apply(key(), pickaxe).await,
-        Err(EnchantBookError::TargetUnsupported)
+        Err(EnchantBookError::WrongGear(_))
     ));
     let request = key();
     let applied = apply(request.clone(), rod).await.unwrap();

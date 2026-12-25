@@ -44,7 +44,7 @@ pub enum EquippedArmorEnchantLoadoutError {
     Database(Box<sqlx::Error>),
     #[error("player was not found while locking the equipped armor loadout")]
     PlayerNotFound,
-    #[error("target ItemInstance was not found for this player")]
+    #[error("you do not have that item")]
     TargetItemNotFound,
     #[error("equipped armor state is internally inconsistent for ItemInstance {0}")]
     EquipmentIntegrityMismatch(Uuid),
@@ -109,7 +109,7 @@ pub enum OrdinaryEnchantApplyPreflightResolverError {
     Enhanced(#[from] OrdinaryEquipmentEnhancedResolverError),
     #[error("starter equipment cannot receive enchant books")]
     StarterEquipment,
-    #[error("the ItemInstance is not enchantable")]
+    #[error("the item is not enchantable")]
     ItemNotEnchantable,
     #[error(transparent)]
     Apply(#[from] EnchantApplyError),

@@ -54,9 +54,12 @@ pub struct EnchantRemovalReceiptV1 {
 pub enum EnchantRemovalError {
     #[error("that gear is not in your Tool Locker or equipped, or it has no such enchant")]
     NotFound,
-    #[error("removing {enchant} {level} costs {money} Money; add `confirm {money}`")]
+    #[error(
+        "removing {} {level} costs {money} Money; add `confirm {money}`",
+        crate::spaced(enchant)
+    )]
     Quote {
-        enchant: &'static str,
+        enchant: CanonicalEnchant,
         level: u8,
         money: i64,
     },
@@ -158,7 +161,7 @@ pub async fn commit_enchant_removal_request_v1(
     let money_fee = enchant_removal_fee(enchant, level)?;
     if confirmed_fee != money_fee {
         return Err(EnchantRemovalError::Quote {
-            enchant: enchant_key,
+            enchant,
             level,
             money: money_fee,
         });

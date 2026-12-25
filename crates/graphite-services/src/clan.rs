@@ -447,7 +447,7 @@ async fn rename(
     claim_names(tx, me.clan_id, tag, name).await?;
     if wallet < CLAN_RENAME_MONEY && spendable_money(tx, player_id).await? < CLAN_RENAME_MONEY {
         return Err(ClanError::Insufficient {
-            resource: "Money",
+            resource: "Money in your Wallet",
             required: CLAN_RENAME_MONEY,
         });
     }
@@ -509,7 +509,7 @@ async fn create(
     }
     if wallet < CLAN_CREATE_MONEY && spendable_money(tx, player_id).await? < CLAN_CREATE_MONEY {
         return Err(ClanError::Insufficient {
-            resource: "Money",
+            resource: "Money in your Wallet",
             required: CLAN_CREATE_MONEY,
         });
     }
