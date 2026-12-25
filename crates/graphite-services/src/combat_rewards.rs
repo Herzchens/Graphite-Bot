@@ -178,9 +178,9 @@ pub fn chest_chance_ppm(monster: Monster, pack_size: u8) -> Result<u32, KillRewa
     }
     let budget = pack_budget_hundredths(pack_size).ok_or(KillRewardError::InvalidPack)?;
     let mult = u64::from(monster_reward_multiplier_hundredths(monster));
-    // sqrt in hundredths: sqrt(m / 100) * 100 = isqrt(m * 100).
-    let factor = (mult * 100).isqrt().clamp(85, 125);
-    let ppm = 80_000 * factor * u64::from(budget) / (10_000 * u64::from(pack_size));
+    // sqrt in ppm: sqrt(m / 100) * 10^6 = isqrt(m * 10^10).
+    let factor = (mult * 10_000_000_000).isqrt().clamp(850_000, 1_250_000);
+    let ppm = 8 * factor * u64::from(budget) / (10_000 * u64::from(pack_size));
     Ok(u32::try_from(ppm.min(120_000)).expect("bounded by 120_000"))
 }
 
@@ -378,8 +378,8 @@ mod tests {
         assert_eq!(chest_chance_ppm(Monster::Zombie, 3).unwrap(), 38_666);
         // Witch x2.00: sqrt 1.41 clamps to 1.25 -> 10%.
         assert_eq!(chest_chance_ppm(Monster::Witch, 1).unwrap(), 100_000);
-        // Silverfish x0.75: sqrt 0.866 -> 0.86 factor.
-        assert_eq!(chest_chance_ppm(Monster::Silverfish, 1).unwrap(), 68_800);
+        // Silverfish x0.75: sqrt 0.866 stays above the 0.85 floor.
+        assert_eq!(chest_chance_ppm(Monster::Silverfish, 1).unwrap(), 69_282);
         assert!(chest_chance_ppm(Monster::Zombie, 4).is_err());
     }
 

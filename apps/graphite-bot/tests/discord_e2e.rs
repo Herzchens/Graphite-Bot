@@ -298,6 +298,59 @@ async fn a_public_profile_never_shows_money() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn public_answers_do_not_show_what_somebody_owns() {
+    let Some(world) = World::start("quiet").await else {
+        return;
+    };
+    let (payer, friend) = (player(1), player(2));
+    register(&world, &[payer, friend]).await;
+    sqlx::query("UPDATE player_balances SET wallet = 918273")
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    let bought = world.say(payer, "g buy coal 1").await;
+    let paid = world.say(payer, &format!("g pay <@{friend}> 100")).await;
+    for answer in [&bought, &paid] {
+        assert!(!answer.contains("Wallet"), "{answer}");
+    }
+    let typed = world.say(payer, "g case").await;
+    assert!(typed.contains("private details"), "{typed}");
+    let own = world.dm(payer, "g case").await;
+    assert!(!own.contains("private details"), "{own}");
+    let loadout = world.slash(payer, "equipment", json!([])).await;
+    assert!(loadout.ephemeral, "{}", loadout.content);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trip_that_cannot_leave_is_refused_before_the_question() {
+    let Some(world) = World::start("trips").await else {
+        return;
+    };
+    let user = player(1);
+    register(&world, &[user]).await;
+    let refused = world.say(user, "g am start").await;
+    assert!(refused.contains("not unlocked"), "{refused}");
+    sqlx::query(
+        "INSERT INTO automation_machines (player_id, machine, fuel_coal) SELECT id, 'MINER', 2 FROM players",
+    )
+    .execute(&world.pool)
+    .await
+    .unwrap();
+    let status = world.slash(user, "autominer", json!([])).await;
+    assert!(
+        status.content.contains("No trip is out"),
+        "{}",
+        status.content
+    );
+    let refused = world.press(user, &status, "Start").await;
+    assert!(
+        refused.content.contains("no tool installed"),
+        "{}",
+        refused.content
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_flood_of_commands_is_refused_for_that_person_only() {
     let Some(world) = World::start("flood").await else {
         return;

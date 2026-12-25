@@ -188,8 +188,9 @@ enum ClanRequest {
 enum AutomationRequest {
     Status,
     /// Without an answer a new challenge is issued.
+    /// Without a depth the machine's last target is used.
     Start {
-        depth: u8,
+        depth: Option<u8>,
         answer: Option<i32>,
     },
     Collect,
@@ -2061,7 +2062,7 @@ error!(%error, "verification failed inside");
 
     async fn equipment_reply(&self, discord_user_id: u64) -> Reply {
         match self.items.equipment(discord_user_id).await {
-            Ok(items) if items.is_empty() => Reply::public("No equipment is currently equipped."),
+            Ok(items) if items.is_empty() => Reply::private("No equipment is currently equipped."),
             Ok(items) => {
                 let mut content = String::from("Equipped loadout:");
                 for entry in items {
@@ -2077,7 +2078,8 @@ error!(%error, "verification failed inside");
                     )
                     .expect("writing to a String cannot fail");
                 }
-                Reply::public(content)
+                // Durability is not public (Spec §55).
+                Reply::private(content)
             }
             Err(error) => item_error_reply(error),
         }
@@ -2879,10 +2881,9 @@ error!(%error, "verification failed inside");
         )
         .await
         {
-            Ok(receipt) => Reply::public(format!(
-                "You paid <@{recipient}> {} Money. Wallet: {}.",
-                receipt.amount, receipt.sender_wallet_after
-            )),
+            Ok(receipt) => {
+                Reply::public(format!("You paid <@{recipient}> {} Money.", receipt.amount))
+            }
             Err(error) => {
                 debug!(%error, "pay rejected");
                 Reply::private(format!("You cannot pay right now: {error}"))
@@ -2903,20 +2904,38 @@ error!(%error, "verification failed inside");
         } else {
             "af"
         };
+        let depth = match request {
+            AutomationRequest::Start {
+                depth: None,
+                answer,
+            } => match graphite_services::automation_target_v1(
+                pool,
+                discord_user_id,
+                machine,
+                answer.is_some(),
+            )
+            .await
+            {
+                Ok(depth) => depth,
+                Err(error) => return Reply::private(format!("Automation: {error}")),
+            },
+            AutomationRequest::Start { depth, .. } => depth.unwrap_or(0),
+            _ => 0,
+        };
         let outcome = match request {
-            AutomationRequest::Start {
-                depth,
-                answer: None,
-            } => graphite_services::issue_miner_challenge(pool, discord_user_id, depth)
+            AutomationRequest::Start { answer: None, .. } => {
+                graphite_services::preview_automation_start_v1(
+                    pool,
+                    discord_user_id,
+                    machine,
+                    depth,
+                )
                 .await
-                .map(|(left, right)| {
-                    format!(
-                        "Verification: reply `g {command} start {depth} <{left} + {right}>` within 2 minutes."
-                    )
-                }),
+                .map(|preview| render_automation_start(machine, command, &preview))
+            }
             AutomationRequest::Start {
-                depth,
                 answer: Some(answer),
+                ..
             } => graphite_services::commit_automation_start_v1(
                 pool,
                 discord_user_id,
@@ -3049,8 +3068,14 @@ error!(%error, "verification failed inside");
                     let reply = Reply::private(render_machine(machine, &view));
                     let next = |request| CommandPayload::Automation(Some(request));
                     let style = serenity::all::ButtonStyle::Primary;
-                    if view.unlocked {
+                    if view.trip.is_some() {
                         reply.choice("Collect", style, next(AutomationRequest::Collect))
+                    } else if view.unlocked {
+                        let start = AutomationRequest::Start {
+                            depth: None,
+                            answer: None,
+                        };
+                        reply.choice("Start", style, next(start))
                     } else {
                         let unlock = AutomationRequest::Buy {
                             purchase: AutomationPurchase::Unlock,
@@ -4366,12 +4391,11 @@ error!(%error, "verification failed inside");
         .await
         {
             Ok(receipt) => Reply::public(format!(
-                "Bought {} x{} at {} Money each for {} Money. Wallet: {}.{}{}",
+                "Bought {} x{} at {} Money each for {} Money.{}{}",
                 receipt.content_key,
                 receipt.quantity,
                 receipt.unit_price,
                 receipt.total,
-                receipt.wallet_after,
                 receipt
                     .book_id
                     .map(|id| format!(" Book id `{id}`."))
@@ -4425,8 +4449,8 @@ error!(%error, "verification failed inside");
             .await
             {
                 Ok(receipt) => Reply::public(format!(
-                    "Sold {} fish for {} Money. Wallet: {}.",
-                    receipt.fish_sold, receipt.total, receipt.wallet_after
+                    "Sold {} fish for {} Money.",
+                    receipt.fish_sold, receipt.total
                 )),
                 Err(error) => {
                     debug!(%error, "catch sale rejected");
@@ -4451,12 +4475,8 @@ error!(%error, "verification failed inside");
         .await
         {
             Ok(receipt) => Reply::public(format!(
-                "Sold {} x{} at {} Money each for {} Money. Wallet: {}.",
-                receipt.content_key,
-                receipt.quantity,
-                receipt.unit_price,
-                receipt.total,
-                receipt.wallet_after
+                "Sold {} x{} at {} Money each for {} Money.",
+                receipt.content_key, receipt.quantity, receipt.unit_price, receipt.total
             )),
             Err(error) => {
                 debug!(%error, "NPC sale rejected");
@@ -4714,7 +4734,7 @@ fn render_stats(stats: &graphite_services::PlayerStats) -> String {
     )
 }
 
-const AUTOMATION_USAGE: &str = "Usage: `g am` / `g af`, `unlock [confirm <price>]`, `up <trait> [levels|all] [confirm <price>]`, `fuel <n>`, `tool <id>`, `start <depth 0-10> [answer]`, `collect`.";
+const AUTOMATION_USAGE: &str = "Usage: `g am` / `g af`, `unlock [confirm <price>]`, `up <trait> [levels|all] [confirm <price>]`, `fuel <n>`, `tool <id>`, `start [depth] [answer]`, `collect`.";
 
 const BIND_USAGE: &str = "Usage: `g bind <item id>` for a quote, then `g bind <item id> <money>`.";
 
@@ -5023,6 +5043,66 @@ fn render_forge_preview(recipe: &graphite_services::ForgeRecipe) -> String {
     )
 }
 
+/// A Mining depth or a fishing area, by number or by name.
+fn parse_automation_target(token: &str) -> Option<u8> {
+    if let Ok(index) = token.parse::<u8>() {
+        return (index <= 10).then_some(index);
+    }
+    parse_mining_depth(token)
+        .map(|depth| depth.index())
+        .filter(|index| *index <= 10)
+        .or_else(|| {
+            let area = parse_fishing_area(token)?;
+            let index = graphite_services::ALL_FISHING_AREAS
+                .iter()
+                .position(|other| *other == area)?;
+            u8::try_from(index).ok()
+        })
+}
+
+fn automation_target_name(machine: Machine, index: u8) -> String {
+    let index = usize::from(index);
+    match machine {
+        Machine::Miner => graphite_services::ALL_MINING_DEPTHS
+            .get(index)
+            .map(|depth| format!("{depth:?}")),
+        Machine::Fisher => graphite_services::ALL_FISHING_AREAS
+            .get(index)
+            .map(|area| format!("{area:?}")),
+    }
+    .unwrap_or_default()
+}
+
+fn render_automation_start(
+    machine: Machine,
+    command: &str,
+    preview: &graphite_services::AutomationStartPreviewV1,
+) -> String {
+    let target = automation_target_name(machine, preview.target);
+    let minutes = (preview.runtime_seconds + 59) / 60;
+    let wear = preview
+        .wear
+        .map_or_else(|| "0".to_owned(), |wear| wear.to_string());
+    let mut content = format!(
+        "**{target}**: at most {} cycles in {minutes} minutes, {} Coal and {wear} durability.",
+        preview.cycles, preview.coal
+    );
+    if let Some(mine) = &preview.mine {
+        content.push_str(&format!(
+            "\nDeepSeek reaches {}. Pickaxe class: {:?}. Ore left here: {}%.",
+            automation_target_name(machine, mine.deepest),
+            mine.capability,
+            mine.density_percent
+        ));
+    }
+    let (left, right) = preview.challenge;
+    content.push_str(&format!(
+        "\nVerification: reply `g {command} start {} <{left} + {right}>` within 2 minutes.",
+        preview.target
+    ));
+    content
+}
+
 fn parse_automation_request(args: &str) -> Option<AutomationRequest> {
     let lower = args.to_ascii_lowercase();
     let mut words: Vec<&str> = lower.split_ascii_whitespace().collect();
@@ -5045,9 +5125,19 @@ fn parse_automation_request(args: &str) -> Option<AutomationRequest> {
         }
         ["tool", "remove"] if confirm.is_none() => return Some(AutomationRequest::Tool(None)),
         ["collect"] if confirm.is_none() => return Some(AutomationRequest::Collect),
+        ["start"] if confirm.is_none() => {
+            return Some(AutomationRequest::Start {
+                depth: None,
+                answer: None,
+            });
+        }
         ["start", depth, answer @ ..] if confirm.is_none() && answer.len() <= 1 => {
             return Some(AutomationRequest::Start {
-                depth: depth.parse().ok().filter(|depth| *depth <= 10)?,
+                // What the slash command sends when no depth was chosen.
+                depth: match *depth {
+                    "last" => None,
+                    depth => Some(parse_automation_target(depth)?),
+                },
                 answer: match answer.first() {
                     Some(answer) => Some(answer.parse().ok()?),
                     None => None,
@@ -5109,7 +5199,13 @@ fn render_machine(machine: Machine, view: &graphite_services::MachineView) -> St
             track.curve().0
         ));
     }
-    content.push_str("\nTrips are not available yet.");
+    match view.trip {
+        Some((target, ends_at)) => content.push_str(&format!(
+            "\nTrip to {}: back <t:{ends_at}:R>, then collect it.",
+            automation_target_name(machine, target)
+        )),
+        None => content.push_str("\nNo trip is out."),
+    }
     content
 }
 
@@ -6286,7 +6382,7 @@ fn automation_command(name: &str, description: &str, machine: Machine) -> Create
             CreateCommandOption::new(
                 CommandOptionType::Integer,
                 "depth",
-                "Mine depth 0-10 or fishing area 0-5",
+                "Mine depth 0-10 or fishing area 0-5; default: the last one",
             )
             .min_int_value(0)
             .max_int_value(10),
@@ -7113,6 +7209,13 @@ impl Handler {
             }
             return;
         };
+        if parsed.id == CommandId::Case && guild.is_some() {
+            let reply = Reply::public(
+                "Cases contain private details: use `/case`, or send `g case` to me in a DM.",
+            );
+            self.reply(&ctx.http, &message, parsed.id, reply).await;
+            return;
+        }
         let Some(mut turn) = self.commands.take().await else {
             self.too_busy(&ctx.http, &message).await;
             return;
@@ -7488,14 +7591,17 @@ async fn post_text(http: &serenity::http::Http, channel: u64, text: Option<Strin
         return;
     };
     let text = i18n::translate(i18n::channel_lang(channel), &text);
-    let message = serenity::builder::CreateMessage::new()
-        .content(text)
-        .allowed_mentions(CreateAllowedMentions::new());
-    if let Err(error) = serenity::all::ChannelId::new(channel)
-        .send_message(http, message)
-        .await
-    {
-        warn!(%error, "failed to post a Bomb Party event");
+    for part in surface::messages(&text) {
+        let message = serenity::builder::CreateMessage::new()
+            .content(part)
+            .allowed_mentions(CreateAllowedMentions::new());
+        if let Err(error) = serenity::all::ChannelId::new(channel)
+            .send_message(http, message)
+            .await
+        {
+            warn!(%error, "failed to post a message");
+            return;
+        }
     }
 }
 
@@ -10349,10 +10455,12 @@ fn slash_payload(id: CommandId, options: &[serenity::all::CommandDataOption]) ->
             let mut upgrade = String::new();
             let mut item = "remove".to_owned();
             let (mut levels, mut confirm) = (None, None);
-            let (mut depth, mut answer) = (0, None);
+            let (mut depth, mut answer) = ("last".to_owned(), None);
             for option in options {
                 match (option.name.as_str(), &option.value) {
-                    ("depth", CommandDataOptionValue::Integer(value)) => depth = *value,
+                    ("depth", CommandDataOptionValue::Integer(value)) => {
+                        depth = value.to_string();
+                    }
                     ("answer", CommandDataOptionValue::Integer(value)) => answer = Some(*value),
                     ("action", CommandDataOptionValue::String(value)) => action.clone_from(value),
                     ("trait", CommandDataOptionValue::String(value)) => upgrade.clone_from(value),
@@ -11782,13 +11890,39 @@ mod fish_tests {
             })
         );
         assert_eq!(
+            parse_automation_request("start upper_cavern 57"),
+            Some(AutomationRequest::Start {
+                depth: Some(2),
+                answer: Some(57)
+            })
+        );
+        for (text, depth) in [
+            ("start", None),
+            ("start last", None),
+            ("start river", Some(1)),
+        ] {
+            assert_eq!(
+                parse_automation_request(text),
+                Some(AutomationRequest::Start {
+                    depth,
+                    answer: None
+                })
+            );
+        }
+        assert_eq!(
             parse_automation_request("unlock"),
             Some(AutomationRequest::Buy {
                 purchase: AutomationPurchase::Unlock,
                 confirm: None
             })
         );
-        for bad in ["up", "up wheels", "unlock confirm 0", "start"] {
+        for bad in [
+            "up",
+            "up wheels",
+            "unlock confirm 0",
+            "start 11",
+            "start nowhere",
+        ] {
             assert_eq!(parse_automation_request(bad), None, "{bad}");
         }
     }

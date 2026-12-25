@@ -130,7 +130,7 @@ Book combining is unavailable right now.	Hiện chưa thể ghép sách.
 Book id `{}`.	ID sách `{}`.
 Book id to apply	Id sách cần áp dụng
 Bought a Master I book `{}` for {} Activity EXP.{}	Đã mua một cuốn sách Master I `{}` với giá {} Activity EXP.{}
-Bought {} x{} at {} Money each for {} Money. Wallet: {}.{}{}	Đã mua {} x{}, giá {} Money mỗi cái, tổng {} Money. Wallet: {}.{}{}
+Bought {} x{} at {} Money each for {} Money.{}{}	Đã mua {} x{}, giá {} Money mỗi cái, tổng {} Money.{}{}
 Bought {} x{} from listing #{} for {} Money. Wallet: {}.	Đã mua {} x{} từ tin đăng #{} với giá {} Money. Wallet: {}.
 Browse	Xem
 Browse, list, buy or cancel on the player Market	Xem, đăng bán, mua hoặc hủy trên Market của người chơi
@@ -187,6 +187,7 @@ Co-op: open a public party	Co-op: lập nhóm công khai
 Co-op: show contracts	Co-op: xem hợp đồng
 Co-op: start	Co-op: bắt đầu
 Coast	Bờ biển
+Cases contain private details: use `/case`, or send `g case` to me in a DM.	Vụ việc có thông tin riêng tư: dùng `/case`, hoặc gửi `g case` cho tôi qua tin nhắn riêng.
 Collect	Thu hoạch
 Collect trip	Thu hoạch chuyến đi
 Collected `{}`.	Đã nhận `{}`.
@@ -397,7 +398,7 @@ Mending spent {} of the Mining EXP on your gear.	Mending đã dùng {} Mining EX
 Messages in this channel earn Account XP again.	Tin nhắn trong kênh này lại được tính Account XP.
 Messages in this channel no longer earn Account XP.	Tin nhắn trong kênh này không còn được tính Account XP.
 Mine blocks	Đào khối
-Mine depth 0-10 or fishing area 0-5	Độ sâu mỏ 0-10 hoặc khu vực câu 0-5
+Mine depth 0-10 or fishing area 0-5; default: the last one	Độ sâu mỏ 0-10 hoặc khu vực câu 0-5; mặc định: lần trước
 Mine with your equipped kit	Đào bằng bộ đồ đang trang bị
 Minigame pause control failed	Điều khiển tạm dừng Minigame bị lỗi
 Minigames are already paused.	Minigame đang tạm dừng sẵn rồi.
@@ -631,8 +632,8 @@ Smelting failed: {}	Nung thất bại: {}
 Smelting is finished. Collect it with `/smelt`.	Đã nung xong. Nhận bằng `/smelt`.
 Smelting is unavailable right now.	Hiện chưa thể nung.
 Smelting {} x `{}`. Ready <t:{}:R>; then use `smelt claim`.	Đang nung {} x `{}`. Xong <t:{}:R>; khi đó hãy dùng `smelt claim`.
-Sold {} fish for {} Money. Wallet: {}.	Đã bán {} con cá được {} Money. Wallet: {}.
-Sold {} x{} at {} Money each for {} Money. Wallet: {}.	Đã bán {} x{}, giá {} Money mỗi cái, được {} Money. Wallet: {}.
+Sold {} fish for {} Money.	Đã bán {} con cá được {} Money.
+Sold {} x{} at {} Money each for {} Money.	Đã bán {} x{}, giá {} Money mỗi cái, được {} Money.
 Solved! {} Money, {} Activity EXP, {} Account XP.	Giải được rồi! {} Money, {} Activity EXP, {} Account XP.
 Some actions are unavailable on this account while the case is open.	Một số thao tác không dùng được trên tài khoản này khi hồ sơ còn mở.
 SoulBind Money arithmetic exceeded supported integer bounds	phép tính Money của SoulBind vượt quá giới hạn số nguyên được hỗ trợ
@@ -745,7 +746,10 @@ Trade request failed: {}	Yêu cầu Trade thất bại: {}
 Trade updated.	Đã cập nhật Trade.
 Trading is unavailable right now.	Hiện chưa thể giao dịch.
 Trench opened {} more blocks.	Trench đã mở thêm {} khối.
-Trips are not available yet.	Chưa thể thực hiện chuyến đi.
+Trip to {}: back <t:{}:R>, then collect it.	Chuyến đi đến {}: về <t:{}:R>, sau đó hãy thu hoạch.
+No trip is out.	Không có chuyến đi nào đang chạy.
+**{}**: at most {} cycles in {} minutes, {} Coal and {} durability.	**{}**: tối đa {} chu kỳ trong {} phút, tốn {} Coal và {} độ bền.
+DeepSeek reaches {}. Pickaxe class: {}. Ore left here: {}%.	DeepSeek xuống được tới {}. Hạng Pickaxe: {}. Quặng còn lại ở đây: {}%.
 Trivia alone, or `room` for a group	Trivia một mình, hoặc `room` để chơi nhóm
 Trivia finished: {}/{}. Practice only: no rewards.	Đã xong Trivia: {}/{}. Chỉ là luyện tập: không có thưởng.
 Trivia multiplayer (2-8 players, no rewards, 5 rounds): `g mg troom create [coop|room|team] [en|vi] [easy|normal|hard|expert] [topic]`, `join`, `start` (owner), `leave`. Team needs an even 4-8 players. Post the exact answer as your whole message.	Trivia nhiều người (2-8 người chơi, không có thưởng, 5 vòng): `g mg troom create [coop|room|team] [en|vi] [easy|normal|hard|expert] [topic]`, `join`, `start` (chủ phòng), `leave`. Team cần số người chẵn, từ 4 đến 8. Gửi đáp án chính xác thành toàn bộ tin nhắn của bạn.
@@ -829,7 +833,7 @@ Usage: `/settings` with one of `timezone:<Area/City>`, `totem:<escape|continue>`
 Usage: `/storage`, then `/storage upgrade:<bag> confirm:<exact price>`.	Cách dùng: `/storage`, rồi `/storage upgrade:<bag> confirm:<exact price>`.
 Usage: `/trash`, or `/trash restore:<number>`.	Cách dùng: `/trash`, hoặc `/trash restore:<number>`.
 Usage: `g ach` or `g ach select <up to 3 names, separated by commas | none>`.	Cách dùng: `g ach` hoặc `g ach select <tối đa 3 tên, cách nhau bằng dấu phẩy | none>`.
-Usage: `g am` / `g af`, `unlock [confirm <price>]`, `up <trait> [levels|all] [confirm <price>]`, `fuel <n>`, `tool <id>`, `start <depth 0-10> [answer]`, `collect`.	Cách dùng: `g am` / `g af`, `unlock [confirm <price>]`, `up <trait> [levels|all] [confirm <price>]`, `fuel <n>`, `tool <id>`, `start <depth 0-10> [answer]`, `collect`.
+Usage: `g am` / `g af`, `unlock [confirm <price>]`, `up <trait> [levels|all] [confirm <price>]`, `fuel <n>`, `tool <id>`, `start [depth] [answer]`, `collect`.	Cách dùng: `g am` / `g af`, `unlock [confirm <price>]`, `up <trait> [levels|all] [confirm <price>]`, `fuel <n>`, `tool <id>`, `start [depth] [answer]`, `collect`.
 Usage: `g appeal <case number> <your statement>` (within 30 days of a guilty verdict).	Cách dùng: `g appeal <case number> <your statement>` (trong vòng 30 ngày kể từ khi bị kết luận vi phạm).
 Usage: `g bind <item id>` for a quote, then `g bind <item id> <money>`.	Cách dùng: `g bind <item id>` để xem giá, rồi `g bind <item id> <money>`.
 Usage: `g clan`, `create <tag> <name>`, `join <tag>`, `invite|approve|kick|promote|demote|transfer @user`, `mode <open|application|invite>`, `leave`, `disband confirm`, `reroll <1-5>`, `vote <yes|no>`, `escalate <1-5> confirm`.	Cách dùng: `g clan`, `create <tag> <name>`, `join <tag>`, `invite|approve|kick|promote|demote|transfer @user`, `mode <open|application|invite>`, `leave`, `disband confirm`, `reroll <1-5>`, `vote <yes|no>`, `escalate <1-5> confirm`.
@@ -947,7 +951,7 @@ You have no open trade. {}	Bạn không có Trade nào đang mở. {}
 You left the party.	Bạn đã rời nhóm.
 You left the waiting list.	Bạn đã rời danh sách chờ.
 You mined {} block(s): {}. +{} XP, +{} Mining EXP.	Bạn đã đào được {} khối: {}. +{} XP, +{} Mining EXP.
-You paid <@{}> {} Money. Wallet: {}.	Bạn đã chuyển cho <@{}> {} Money. Wallet: {}.
+You paid <@{}> {} Money.	Bạn đã chuyển cho <@{}> {} Money.
 You stopped watching this room.	Bạn đã thôi xem phòng này.
 You used {} Totem(s) to stay alive.	Bạn đã dùng {} Totem để sống sót.
 You won Lottery round #{}!	Bạn đã trúng Lottery vòng #{}!
