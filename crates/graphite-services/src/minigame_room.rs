@@ -506,48 +506,54 @@ async fn try_seat(
 
 /// Seats waiting people in the free seats of the lobby in `channel_id`; returns who got one.
 pub async fn room_fill_v1(pool: &PgPool, channel_id: u64) -> Result<Vec<u64>, BombError> {
+    let channel = snowflake(channel_id)?;
+    let mut filled = Vec::new();
+    // One transaction each: they come in queue order, and two rooms that hold the seat locks of
+    // several people could wait for each other.
+    loop {
+        match seat_next(pool, channel).await {
+            Ok(Some((user, true))) => filled.push(unsnowflake(user)?),
+            Ok(Some((_, false))) => {}
+            // Whoever has a seat already is announced; the next room command goes on from here.
+            Err(error) if filled.is_empty() => return Err(error),
+            Ok(None) | Err(_) => return Ok(filled),
+        }
+    }
+}
+
+/// Takes the first person off the waiting list if there is a free seat: who, and whether they got
+/// it.
+async fn seat_next(pool: &PgPool, channel: i64) -> Result<Option<(i64, bool)>, BombError> {
     let mut tx = pool.begin().await?;
     let found: Option<(Uuid, String)> = sqlx::query_as(
         "SELECT id, game FROM minigame_matches \
           WHERE channel_id = $1 AND state = 'LOBBY' AND game <> 'WEREWOLF' FOR UPDATE",
     )
-    .bind(snowflake(channel_id)?)
+    .bind(channel)
     .fetch_optional(&mut *tx)
     .await?;
     let Some((id, game)) = found else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
-    let mut seated: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM minigame_match_players WHERE match_id = $1")
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await?;
-    let mut filled = Vec::new();
-    while seated < capacity(&game) {
-        let next: Option<i64> = sqlx::query_scalar(
-            "SELECT discord_user_id FROM minigame_match_queue \
-              WHERE match_id = $1 ORDER BY queued_at, discord_user_id LIMIT 1",
-        )
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let Some(user) = next else {
-            break;
-        };
-        if try_seat(&mut tx, id, user, seated).await? {
-            seated += 1;
-            filled.push(unsnowflake(user)?);
-        }
-        sqlx::query(
-            "DELETE FROM minigame_match_queue WHERE match_id = $1 AND discord_user_id = $2",
-        )
+    let (seated, next): (i64, Option<i64>) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM minigame_match_players WHERE match_id = $1), \
+                (SELECT discord_user_id FROM minigame_match_queue \
+                  WHERE match_id = $1 ORDER BY queued_at, discord_user_id LIMIT 1)",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let Some(user) = next.filter(|_| seated < capacity(&game)) else {
+        return Ok(None);
+    };
+    let got_it = try_seat(&mut tx, id, user, seated).await?;
+    sqlx::query("DELETE FROM minigame_match_queue WHERE match_id = $1 AND discord_user_id = $2")
         .bind(id)
         .bind(user)
         .execute(&mut *tx)
         .await?;
-    }
     tx.commit().await?;
-    Ok(filled)
+    Ok(Some((user, got_it)))
 }
 
 /// The room's invite code, made on the owner's first request.
@@ -668,7 +674,6 @@ pub async fn room_again_v1(
           WHERE m.id = $2 AND m.locked ON CONFLICT DO NOTHING",
         "INSERT INTO minigame_match_spectators (match_id, discord_user_id) \
          SELECT $2, discord_user_id FROM minigame_match_spectators WHERE match_id = $1",
-        "UPDATE minigame_match_queue SET match_id = $2 WHERE match_id = $1",
     ] {
         sqlx::query(statement)
             .bind(last)
@@ -694,6 +699,12 @@ pub async fn room_again_v1(
             return Err(BombError::AlreadyPlaying);
         }
     }
+    // After the seats: taking one waits for the queue places of the same person.
+    sqlx::query("UPDATE minigame_match_queue SET match_id = $2 WHERE match_id = $1")
+        .bind(last)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     let view = load(&mut tx, id).await?;
     tx.commit().await?;
     Ok((word_of(&game)?, view))

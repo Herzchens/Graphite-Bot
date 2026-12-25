@@ -3,7 +3,8 @@
 //!
 //! PROPOSED: while paused every Minigame move is refused and no round starts or times out; rounds are
 //! always extended, never cancelled, since their state is in PostgreSQL. A restart counts as a pause
-//! once the last heartbeat is more than 5 s old, and so does a database that was away. Start cooldowns and daily dates do not move.
+//! once the last heartbeat is more than 5 s old, and so does a database that was away. Start
+//! cooldowns and daily dates do not move.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -125,7 +126,8 @@ async fn state(
     .await
 }
 
-/// Called at startup, before any Minigame input, and after a failed heartbeat: returns the downtime given back, in seconds.
+/// Called at startup, before any Minigame input, and after a failed heartbeat: returns the downtime
+/// given back, in seconds.
 pub async fn minigames_recover_v1(pool: &PgPool) -> Result<Option<i64>, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let (paused, _, beat, gap) = state(&mut tx).await?;
