@@ -447,3 +447,200 @@ async fn a_polite_stop_finishes_the_commands_in_progress() {
     assert!(paid > 0, "nothing was in progress");
     assert_eq!(usize::try_from(paid).unwrap(), answered);
 }
+
+/// Copies what the veterans really did, backwards over two years, until each has `$COPIES` operations.
+const YEARS_OF_PLAY: &str = r"
+BEGIN;
+SET LOCAL session_replication_role = replica;
+SET LOCAL statement_timeout = 0;
+CREATE TEMP TABLE veteran ON COMMIT DROP AS
+    SELECT id, discord_user_id, row_number() OVER (ORDER BY discord_user_id) AS n
+      FROM players WHERE discord_user_id NOT IN (NEWCOMER);
+CREATE TEMP TABLE sample ON COMMIT DROP AS
+    SELECT id, row_number() OVER (ORDER BY id) - 1 AS n FROM operations
+     WHERE state = 'COMMITTED' AND kind NOT IN ('ACCOUNT_REGISTER', 'BANK_INTEREST');
+CREATE TEMP TABLE copy ON COMMIT DROP AS
+    SELECT uuidv7(-(k * INTERVAL '63072000 s' / COPIES + INTERVAL '2 minutes')) AS id, s.id AS source,
+           v.id AS player_id, v.discord_user_id,
+           now() - (k * INTERVAL '63072000 s' / COPIES + INTERVAL '2 minutes') AS at
+      FROM veteran v CROSS JOIN generate_series(1, COPIES) k
+      JOIN sample s ON s.n = (k * 31 + v.n) % (SELECT count(*) FROM sample);
+CREATE INDEX ON copy (source);
+INSERT INTO operations SELECT r.* FROM copy c JOIN operations o ON o.id = c.source
+    CROSS JOIN LATERAL jsonb_populate_record(o, jsonb_build_object('id', c.id,
+        'external_request_key', 'old:' || c.id, 'player_id', c.player_id,
+        'actor_discord_user_id', c.discord_user_id, 'created_at', c.at, 'committed_at', c.at)) r;
+INSERT INTO progression_events SELECT r.* FROM copy c JOIN progression_events e ON e.operation_id = c.source
+    CROSS JOIN LATERAL jsonb_populate_record(e, jsonb_build_object('id', gen_random_uuid(),
+        'operation_id', c.id, 'player_id', c.player_id, 'created_at', c.at)) r;
+INSERT INTO asset_events SELECT r.* FROM copy c JOIN asset_events e ON e.operation_id = c.source
+    CROSS JOIN LATERAL jsonb_populate_record(e, jsonb_build_object('id', gen_random_uuid(),
+        'operation_id', c.id, 'player_id', c.player_id, 'created_at', c.at)) r;
+CREATE TEMP TABLE ledger ON COMMIT DROP AS
+    SELECT uuidv7(c.at - now()) AS id, t.id AS source, c.id AS operation_id, c.player_id, c.at
+      FROM copy c JOIN ledger_transactions t ON t.operation_id = c.source;
+INSERT INTO ledger_transactions SELECT r.* FROM ledger l JOIN ledger_transactions t ON t.id = l.source
+    CROSS JOIN LATERAL jsonb_populate_record(t, jsonb_build_object('id', l.id,
+        'operation_id', l.operation_id, 'created_at', l.at)) r;
+INSERT INTO ledger_postings (transaction_id, sequence, player_id, account_kind, amount)
+    SELECT l.id, p.sequence, CASE WHEN p.player_id IS NOT NULL THEN l.player_id END, p.account_kind, p.amount
+      FROM ledger l JOIN ledger_postings p ON p.transaction_id = l.source;
+INSERT INTO item_instances SELECT r.* FROM veteran v CROSS JOIN generate_series(1, COPIES / 2) k
+    CROSS JOIN LATERAL (SELECT * FROM item_instances WHERE catch_weight_grams IS NOT NULL LIMIT 1) i
+    CROSS JOIN LATERAL jsonb_populate_record(i::item_instances, jsonb_build_object('id', gen_random_uuid(),
+        'owner_player_id', v.id, 'location', 'DESTROYED', 'created_at', now() - k * INTERVAL '20 minutes')) r;
+INSERT INTO notifications (player_id, category, kind, event_key, params)
+    SELECT v.id, 'SYSTEM', 'ROLLBACK', 'old:' || k, '{}' FROM veteran v, generate_series(1, COPIES / 20) k;
+INSERT INTO bank_lots (id, player_id, principal_remaining, deposited_at, created_by_operation_id)
+    SELECT gen_random_uuid(), c.player_id, 1, c.at, c.id FROM copy c JOIN operations o ON o.id = c.source
+     WHERE o.kind = 'BANK_DEPOSIT';
+UPDATE player_balances b SET bank = (SELECT COALESCE(sum(principal_remaining), 0) FROM bank_lots l
+     WHERE l.player_id = b.player_id);
+COMMIT;
+ANALYZE;
+";
+
+/// Slow enough for the limit on commands per person.
+const PACE: Duration = Duration::from_millis(1_500);
+
+/// What a player who has been here for years waits for, next to a newcomer.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "heavy: writes years of play for a dozen accounts"]
+async fn an_old_account_is_as_quick_as_a_new_one() {
+    let Some(world) = World::start_with("veteran", 32).await else {
+        return;
+    };
+    let (veteran, newcomer) = (player(1), player(99));
+    let clan: Vec<u64> = (1..=12).map(player).collect();
+    for user in clan.iter().chain([&newcomer]) {
+        world.dm(*user, "g register accept 1").await;
+    }
+    for sql in [
+        "UPDATE player_balances SET wallet = 100000000",
+        "UPDATE player_progression SET account_xp = 160000, activity_xp_points = 10000000",
+        "UPDATE players SET created_at = now() - INTERVAL '2 years'",
+    ] {
+        sqlx::query(sql).execute(&world.pool).await.unwrap();
+    }
+    // A new Wallet is too small for the price of a clan.
+    world.say(veteran, "g settings auto_pull on").await;
+    println!(
+        "{}",
+        world.say(veteran, "g clan create OLD Old hands").await
+    );
+    println!("{}", world.say(veteran, "g clan mode open").await);
+    for user in &clan[1..] {
+        println!("{}", world.say(*user, "g clan join OLD").await);
+    }
+    let partner = clan[1];
+    for user in [veteran, partner, newcomer] {
+        for round in 0..3 {
+            for text in [
+                "g mine",
+                "g fish",
+                "g sell catch",
+                "g bank deposit 100",
+                "g bank withdraw 500",
+                "g buy item:coal quantity:1",
+                "g mg wordle",
+                "g mg math",
+                "g mg trivia",
+            ] {
+                world.say(user, text).await;
+                tokio::time::sleep(PACE).await;
+            }
+            world
+                .say(user, &format!("g pay <@{}> {}", clan[5], 10 + round))
+                .await;
+            tokio::time::sleep(PACE).await;
+        }
+    }
+    let copies = setting("GRAPHITE_LOAD_OLD_OPERATIONS", "60000");
+    let sql = YEARS_OF_PLAY
+        .replace("COPIES", &copies)
+        .replace("NEWCOMER", &newcomer.to_string());
+    let began = Instant::now();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .execute(&world.pool)
+        .await
+        .unwrap();
+    println!("history added in {} s", began.elapsed().as_secs());
+    let mut slow = Vec::new();
+    for text in [
+        "g profile",
+        "g stats",
+        "g level",
+        "g activity",
+        "g achievements",
+        "g title",
+        "g notifications",
+        "g balance",
+        "g bank",
+        "g bank deposit 100",
+        "g bank withdraw 500",
+        "g transactions",
+        "g itembag",
+        "g catchbag",
+        "g aquarium",
+        "g pokedex",
+        "g locker",
+        "g equipment",
+        "g storage",
+        "g trash",
+        "g lottery",
+        "g settings",
+        "g fish",
+        "g mine",
+        "g bait",
+        "g quest",
+        "g quest coop",
+        "g quest world",
+        "g leaderboard",
+        "g leaderboard money",
+        "g leaderboard activity",
+        "g market",
+        "g market history",
+        "g trade",
+        "g autominer",
+        "g autofisher",
+        "g clan",
+        "g mg wordle",
+        "g mg math",
+        "g mg trivia",
+        "g mg daily hangman",
+        "g mg guessr",
+        "g events",
+        "g case",
+        "g forge",
+        "g smelt",
+        "g upgrade",
+        "g rebirth",
+        "g shop",
+        "g npc",
+        "g sell catch",
+        "g pay <@100000000000000006> 11",
+    ] {
+        let mut took = Vec::new();
+        for user in [veteran, newcomer] {
+            let at = Instant::now();
+            let answer = world.say(user, text).await;
+            took.push(at.elapsed());
+            if user == veteran {
+                println!("{text}: {}", answer.lines().next().unwrap_or_default());
+            }
+        }
+        println!(
+            "OLD {:>6} ms, new {:>6} ms  {text}",
+            took[0].as_millis(),
+            took[1].as_millis()
+        );
+        tokio::time::sleep(PACE).await;
+        if took[0] > Duration::from_millis(500) && took[0] > took[1] * 3 {
+            slow.push(format!("{text}: {} ms", took[0].as_millis()));
+        }
+    }
+    // The background work of a minute.
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(world.bot_running());
+    assert!(slow.is_empty(), "slow for old accounts: {slow:#?}");
+}
