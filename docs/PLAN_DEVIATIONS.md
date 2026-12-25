@@ -4392,6 +4392,8 @@ Each of these was fine for a new player and slower every month:
 - Each cast locked every fish in the Catch Bag to add up its weight. The sum is now taken without locks, under the player's own lock.
 - An English WordChain never runs out of words, so the list of used words, written back whole after every move, only grew: 540 KB of write-ahead log and 115 ms per move at 50,000 words. Migration 0111 keeps one row per word.
 - The account lookup behind most commands read every item the player had ever owned, sold fish included, to count seven starter items: 8.8 ms with 30,000 items, 0.1 ms now.
+- `/transactions` of a player who was away read everybody's newer ledger lines first: 8.7 s with two million of them, 0.2 ms now that the player's own lines are picked first.
+- A clan's weekly contribution read everything its members had ever earned: 0.5 to 1.2 s for seven members with a year of play, 0.1 s with migration 0115, which starts from the week's operations.
 - The clan sweep opened a transaction for every clan every few minutes. It now asks only for clans with a finished week.
 
 ## What a public answer shows
@@ -4401,3 +4403,11 @@ Specification sections 55 and 67 keep the exact Wallet and durability private. T
 ## Starting an automation trip
 
 Section 43 asks for a preview and a remembered target. `start` now checks the depth, tool, Coal and any trip that is out before it asks the verification question, and shows the most the trip can use: cycles, minutes, Coal and durability, with the DeepSeek limit, Pickaxe class and ore density for the Auto Miner. Storage or the Experience Pool can end a trip earlier. Without a depth it uses the last started one (migration 0113), Surface or the Starter Pool at first. Depths and areas can be given by name.
+
+## Telling people about a new level
+
+Evidence: spec §49 wants a compact public message by default, a private choice for the player and an off switch for the server. Only chat XP announced a level before; mining, fishing, Minigames and quest claims did not, and players had no choice. The line now follows the answer of the command that brought the level. `/settings level_messages:private` and the server switch both move it to the inbox, so the news is never lost. PROPOSED: the inbox category is ACHIEVEMENT, and levels from WordChain moves and Ambient Trivia are not announced. Not smoke-tested on real Discord.
+
+## Sending notifications
+
+Evidence: one round took the 25 oldest due rows every five seconds, inbox-only rows included, so more than five new rows a second made every direct message later and later. Inbox-only rows are now closed in bulk, and only messages count towards the 25. Direct messages and closing room threads run apart from the clock of the games, which they could hold up.

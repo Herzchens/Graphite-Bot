@@ -357,36 +357,19 @@ impl PgStore {
             )
         };
 
-        let player_row = sqlx::query(
-            "SELECT id, created_at FROM players WHERE discord_user_id = $1 AND status <> 'DELETED' FOR NO KEY UPDATE",
+        let new_player_id = PlayerId::new().as_uuid();
+        // Waits for a registration of the same user at the same moment, then finds its account.
+        let created: Option<DateTime<Utc>> = sqlx::query_scalar(
+            "INSERT INTO players (id, discord_user_id) VALUES ($1, $2) \
+             ON CONFLICT (discord_user_id) DO NOTHING RETURNING created_at",
         )
+        .bind(new_player_id)
         .bind(discord_user_id)
         .fetch_optional(&mut *tx)
         .await?;
 
-        let (player_id, created_at, starter_item_count) = if let Some(row) = player_row {
-            let player_id: Uuid = row.try_get("id")?;
-            let created_at: DateTime<Utc> = row.try_get("created_at")?;
-            sqlx::query(
-                "INSERT INTO tos_acceptances (player_id, tos_version) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-            )
-            .bind(player_id)
-            .bind(policy_version)
-            .execute(&mut *tx)
-            .await?;
-            let starter_count = count_starter_items(&mut tx, player_id).await?;
-            (player_id, created_at, starter_count)
-        } else {
-            let player_id = PlayerId::new().as_uuid();
-            let created_at: DateTime<Utc> = sqlx::query(
-                "INSERT INTO players (id, discord_user_id) VALUES ($1, $2) RETURNING created_at",
-            )
-            .bind(player_id)
-            .bind(discord_user_id)
-            .fetch_one(&mut *tx)
-            .await?
-            .try_get("created_at")?;
-
+        let (player_id, created_at, starter_item_count) = if let Some(created_at) = created {
+            let player_id = new_player_id;
             sqlx::query("INSERT INTO player_balances (player_id) VALUES ($1)")
                 .bind(player_id)
                 .execute(&mut *tx)
@@ -399,6 +382,24 @@ impl PgStore {
 
             create_starter_loadout(&mut tx, player_id, operation_id).await?;
             (player_id, created_at, 7)
+        } else {
+            let row = sqlx::query(
+                "SELECT id, created_at FROM players WHERE discord_user_id = $1 AND status <> 'DELETED' FOR NO KEY UPDATE",
+            )
+            .bind(discord_user_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            let player_id: Uuid = row.try_get("id")?;
+            let created_at: DateTime<Utc> = row.try_get("created_at")?;
+            sqlx::query(
+                "INSERT INTO tos_acceptances (player_id, tos_version) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+            )
+            .bind(player_id)
+            .bind(policy_version)
+            .execute(&mut *tx)
+            .await?;
+            let starter_count = count_starter_items(&mut tx, player_id).await?;
+            (player_id, created_at, starter_count)
         };
 
         let receipt = RegistrationReceipt {
@@ -478,15 +479,19 @@ impl PgStore {
     ) -> Result<Vec<TransactionLine>, StoreError> {
         let discord_user_id = snowflake_to_i64(discord_user_id)?;
         let limit = limit.clamp(1, 50);
+        // The player's own lines are picked first, by the time inside their ids. Sorted by
+        // `created_at`, the database may read everybody's newer lines to find those of a player who
+        // was away.
         let rows = sqlx::query(
             r#"
             SELECT lt.id, lt.kind, lp.amount, lt.created_at
-              FROM players p
-              JOIN ledger_postings lp ON lp.player_id = p.id
+              FROM (SELECT transaction_id, sequence, amount
+                      FROM ledger_postings
+                     WHERE player_id = (SELECT id FROM players WHERE discord_user_id = $1)
+                     ORDER BY transaction_id DESC, sequence ASC
+                     LIMIT $2) lp
               JOIN ledger_transactions lt ON lt.id = lp.transaction_id
-             WHERE p.discord_user_id = $1
-             ORDER BY lt.created_at DESC, lp.sequence ASC
-             LIMIT $2
+             ORDER BY lp.transaction_id DESC, lp.sequence ASC
             "#,
         )
         .bind(discord_user_id)

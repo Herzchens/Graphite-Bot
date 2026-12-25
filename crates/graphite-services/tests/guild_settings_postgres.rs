@@ -211,6 +211,18 @@ async fn due_rows_are_handed_out_once_to_the_chosen_place() {
         .unwrap();
     notify(&store, player, "MARKET", "sale:1", 1, false).await;
     notify(&store, player, "ECONOMY", "pay:1", 2, false).await;
+    // More quiet rows than one round sends must not hold up the message behind them.
+    for number in 2..40 {
+        notify(
+            &store,
+            player,
+            "ECONOMY",
+            &format!("pay:{number}"),
+            2,
+            false,
+        )
+        .await;
+    }
     notify(&store, player, "SECURITY", "case:1", 3, false).await;
     // Oldest first, ahead of rows other tests left behind.
     sqlx::query(

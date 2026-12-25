@@ -827,7 +827,7 @@ Usage: `/notifications` or `/notifications category:<name> delivery:<off|inbox|d
 Usage: `/open item:<bundle, crate, chest or cache> quantity:<1-16>`.	Cách dùng: `/open item:<bundle, crate, chest or cache> quantity:<1-16>`.
 Usage: `/profile` or `/profile user:@someone`.	Cách dùng: `/profile` hoặc `/profile user:@someone`.
 Usage: `/sell <item> [quantity]` or `g sell <item> [quantity|all]`.	Cách dùng: `/sell <item> [quantity]` hoặc `g sell <item> [quantity|all]`.
-Usage: `/settings` with one of `language:<vi|en>`, `timezone:<Area/City>`, `totem:<escape|continue>`, `auto_pull:<on|off>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` or `delete_account`.	Cách dùng: `/settings` kèm một trong `language:<vi|en>`, `timezone:<Area/City>`, `totem:<escape|continue>`, `auto_pull:<on|off>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` hoặc `delete_account`.
+Usage: `/settings` with one of `language:<vi|en>`, `timezone:<Area/City>`, `totem:<escape|continue>`, `auto_pull:<on|off>`, `level_messages:<public|private>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` or `delete_account`.	Cách dùng: `/settings` kèm một trong `language:<vi|en>`, `timezone:<Area/City>`, `totem:<escape|continue>`, `auto_pull:<on|off>`, `level_messages:<public|private>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` hoặc `delete_account`.
 Usage: `/settings` with one of `language:<vi|en>`, `timezone:<Area/City>`, `totem:<escape|continue>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` or `delete_account`.	Cách dùng: `/settings` kèm một trong `language:<vi|en>`, `timezone:<Area/City>`, `totem:<escape|continue>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` hoặc `delete_account`.
 Usage: `/settings` with one of `timezone:<Area/City>`, `totem:<escape|continue>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` or `delete_account`.	Cách dùng: `/settings` với một trong `timezone:<Area/City>`, `totem:<escape|continue>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` hoặc `delete_account`.
 Usage: `/storage`, then `/storage upgrade:<bag> confirm:<exact price>`.	Cách dùng: `/storage`, rồi `/storage upgrade:<bag> confirm:<exact price>`.
@@ -836,7 +836,7 @@ Usage: `g ach` or `g ach select <up to 3 names, separated by commas | none>`.	C�
 Usage: `g am` / `g af`, `unlock [confirm <price>]`, `up <trait> [levels|all] [confirm <price>]`, `fuel <n>`, `tool <id>`, `start [depth] [answer]`, `collect`.	Cách dùng: `g am` / `g af`, `unlock [confirm <price>]`, `up <trait> [levels|all] [confirm <price>]`, `fuel <n>`, `tool <id>`, `start [depth] [answer]`, `collect`.
 Usage: `g appeal <case number> <your statement>` (within 30 days of a guilty verdict).	Cách dùng: `g appeal <case number> <your statement>` (trong vòng 30 ngày kể từ khi bị kết luận vi phạm).
 Usage: `g bind <item id>` for a quote, then `g bind <item id> <money>`.	Cách dùng: `g bind <item id>` để xem giá, rồi `g bind <item id> <money>`.
-Usage: `g clan`, `create <tag> <name>`, `join <tag>`, `invite|approve|kick|promote|demote|transfer @user`, `mode <open|application|invite>`, `leave`, `disband confirm`, `reroll <1-5>`, `vote <yes|no>`, `escalate <1-5> confirm`.	Cách dùng: `g clan`, `create <tag> <name>`, `join <tag>`, `invite|approve|kick|promote|demote|transfer @user`, `mode <open|application|invite>`, `leave`, `disband confirm`, `reroll <1-5>`, `vote <yes|no>`, `escalate <1-5> confirm`.
+Usage: `g clan`, `create <tag> <name>`, `join <tag>`, `invite|approve|kick|promote|demote|transfer @user`, `mode <open|application|invite>`, `rename <tag> <name> confirm`, `leave`, `disband confirm`, `reroll <1-5>`, `vote <yes|no>`, `escalate <1-5> confirm`.	Cách dùng: `g clan`, `create <tag> <name>`, `join <tag>`, `invite|approve|kick|promote|demote|transfer @user`, `mode <open|application|invite>`, `rename <tag> <name> confirm`, `leave`, `disband confirm`, `reroll <1-5>`, `vote <yes|no>`, `escalate <1-5> confirm`.
 Usage: `g combine <book id> <book id> [extra <activity exp>] [catalyst] [money fee]`. Extra Activity EXP and an Enchant Catalyst Orb raise the chance. A Day Walker and a Night Walker book of one level make a Shadow Walker book.	Cách dùng: `g combine <book id> <book id> [extra <activity exp>] [catalyst] [money fee]`. Thêm Activity EXP và một Enchant Catalyst Orb sẽ tăng tỉ lệ. Một sách Day Walker và một sách Night Walker cùng cấp tạo thành sách Shadow Walker.
 Usage: `g enchant <book id> <gear id> [top-up]` or `g enchant remove <gear id> <enchant> [recover] [confirm <fee>]`.	Cách dùng: `g enchant <book id> <gear id> [top-up]` hoặc `g enchant remove <gear id> <enchant> [recover] [confirm <fee>]`.
 Usage: `g forge <wood|stone|copper|gold|iron|diamond|obsidian> <pickaxe|sword|rod|helmet|chest|legs|boots> [confirm <cost>]` or `g forge claim`. Alloys: `g forge alloy <bronze|brass|invar|electrum> [batches]`. Orbs from fishing fragments: `g forge orb <catalyst|normal|special> [count]`. Nether: `g forge portal [confirm]`. Advanced: `g forge <netherite-billet|graphite-precursor|graphite-layer|graphite-billet> [confirm]`, `g forge promote <item id> [confirm]`, `g forge collect`.	Cách dùng: `g forge <wood|stone|copper|gold|iron|diamond|obsidian> <pickaxe|sword|rod|helmet|chest|legs|boots> [confirm <cost>]` hoặc `g forge claim`. Hợp kim: `g forge alloy <bronze|brass|invar|electrum> [batches]`. Orb từ mảnh câu được: `g forge orb <catalyst|normal|special> [count]`. Nether: `g forge portal [confirm]`. Nâng cao: `g forge <netherite-billet|graphite-precursor|graphite-layer|graphite-billet> [confirm]`, `g forge promote <item id> [confirm]`, `g forge collect`.
@@ -1129,12 +1129,12 @@ two teams need at least four players	hai đội cần ít nhất bốn người 
 finish your other game first	hãy chơi xong trò kia trước
 fish delivery failed: {}	giao cá thất bại: {}
 forge that	rèn món đó
-found {} Enchant Book(s).	đã tìm thấy {} Enchant Book.
+found Enchant Books: {}.	tìm thấy sách phù phép: {}.
 fuel kind {} appears more than once in the fuel priority list	loại nhiên liệu {} xuất hiện nhiều lần trong danh sách ưu tiên nhiên liệu
 g, graphite, {}	g, graphite, {}
 give a country name	hãy nhập tên quốc gia
 give a reason of at most 300 characters	hãy ghi lý do tối đa 300 ký tự
-hauled up {} item payload(s).	đã kéo lên {} gói item.
+hauled up {}.	đã kéo lên {}.
 hourly limit of 30 successful pays reached	đã đạt giới hạn 30 lần pay thành công mỗi giờ
 idempotency key was reused with different bank input	idempotency key bị dùng lại với dữ liệu bank khác
 idempotency key was reused with different item input	idempotency key bị dùng lại với dữ liệu item khác
@@ -1608,3 +1608,8 @@ Which page to show	Trang muốn xem
 🔒 The room is locked; only invited people can join.	🔒 Phòng đã khóa; chỉ người được mời mới vào được.
 🔒 locked	🔒 đã khóa
 🔓 The room is open again.	🔓 Phòng đã mở lại.
+Your level-ups now go to `/notifications` only.	Từ giờ thông báo lên cấp chỉ gửi vào `/notifications`.
+Your level-ups are announced where they happen.	Thông báo lên cấp sẽ hiện ở kênh nơi bạn lên cấp.
+Where to tell you about a new level	Báo lên cấp cho bạn ở đâu
+In the channel	Trong kênh
+Only in my notifications	Chỉ trong thông báo của tôi

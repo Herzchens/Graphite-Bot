@@ -1146,7 +1146,16 @@ error!(%error, "verification failed inside");
         self.repay_liability(user).await;
         self.bank_wallet_overflow(user, &format!("{key}:wallet-before"))
             .await;
+        let guild = request.guild_id;
+        let earns_xp = matches!(
+            request.id,
+            CommandId::Mine | CommandId::Fish | CommandId::Minigame | CommandId::Quests
+        );
         let mut reply = self.run(request).await;
+        if earns_xp && let Some(line) = self.level_up_line(user, &key, guild).await {
+            reply.content.push('\n');
+            reply.content.push_str(&line);
+        }
         self.repay_liability(user).await;
         if self
             .bank_wallet_overflow(user, &format!("{key}:wallet-after"))
@@ -1157,6 +1166,18 @@ error!(%error, "verification failed inside");
                 .push_str("\nYour Wallet is full; what did not fit went to your Bank.");
         }
         reply
+    }
+
+    /// What to say about the level a request brought, or `None` when there is none to announce.
+    async fn level_up_line(&self, user: u64, key: &str, guild: Option<u64>) -> Option<String> {
+        match graphite_services::level_up_to_announce_v1(self.store.pool(), user, key, guild).await
+        {
+            Ok(up) => up.map(|up| format!("Level {}! +{} Money.", up.level, up.money)),
+            Err(error) => {
+                warn!(%error, "looking for a level-up failed");
+                None
+            }
+        }
     }
 
     /// Moves Money above the Wallet capacity to the Bank (Spec §77.2). True if any moved. On a
@@ -2495,7 +2516,7 @@ error!(%error, "verification failed inside");
         payload: CommandPayload,
     ) -> Reply {
         use graphite_services::{PlayerSettingsError, TotemPolicy};
-        const USAGE: &str = "Usage: `/settings` with one of `language:<vi|en>`, `timezone:<Area/City>`, `totem:<escape|continue>`, `auto_pull:<on|off>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` or `delete_account`.";
+        const USAGE: &str = "Usage: `/settings` with one of `language:<vi|en>`, `timezone:<Area/City>`, `totem:<escape|continue>`, `auto_pull:<on|off>`, `level_messages:<public|private>`, `privacy:<public|limited|private>`, `show:<section>`, `hide:<section>` or `delete_account`.";
         let CommandPayload::Words(args) = payload else {
             return Reply::private(USAGE);
         };
@@ -2511,8 +2532,9 @@ error!(%error, "verification failed inside");
                         TotemPolicy::Continue => "fight on",
                     };
                     let pull = if settings.auto_pull { "on" } else { "off" };
+                    let levels = if settings.private_levels { "private" } else { "public" };
                     format!(
-                        "Timezone: {} (it is {half} for Day Walker and Night Walker).\nAfter a Totem saves you: {totem}.\nAuto-pull from the Bank: {pull}.\n{USAGE}",
+                        "Timezone: {} (it is {half} for Day Walker and Night Walker).\nAfter a Totem saves you: {totem}.\nAuto-pull from the Bank: {pull}.\nLevel-up messages: {levels}\n{USAGE}",
                         settings.timezone
                     )
                 }),
@@ -2539,6 +2561,23 @@ error!(%error, "verification failed inside");
                             "Auto-pull is on: when a cost is more than your Wallet holds, the rest is withdrawn from your Bank with the normal withdrawal fee and minimum, and you get a notification."
                         } else {
                             "Auto-pull is off: costs are paid from your Wallet only."
+                        }
+                        .to_owned()
+                    })
+            }
+            ["level_messages", value] => {
+                let private = match value.to_ascii_lowercase().as_str() {
+                    "private" => true,
+                    "public" => false,
+                    _ => return Reply::private(USAGE),
+                };
+                graphite_services::set_private_levels_v1(pool, discord_user_id, private)
+                    .await
+                    .map(|()| {
+                        if private {
+                            "Your level-ups now go to `/notifications` only."
+                        } else {
+                            "Your level-ups are announced where they happen."
                         }
                         .to_owned()
                     })
@@ -5209,7 +5248,7 @@ fn render_machine(machine: Machine, view: &graphite_services::MachineView) -> St
     content
 }
 
-const CLAN_USAGE: &str = "Usage: `g clan`, `create <tag> <name>`, `join <tag>`, `invite|approve|kick|promote|demote|transfer @user`, `mode <open|application|invite>`, `leave`, `disband confirm`, `reroll <1-5>`, `vote <yes|no>`, `escalate <1-5> confirm`.";
+const CLAN_USAGE: &str = "Usage: `g clan`, `create <tag> <name>`, `join <tag>`, `invite|approve|kick|promote|demote|transfer @user`, `mode <open|application|invite>`, `rename <tag> <name> confirm`, `leave`, `disband confirm`, `reroll <1-5>`, `vote <yes|no>`, `escalate <1-5> confirm`.";
 
 fn parse_clan_request(args: &str) -> Option<ClanRequest> {
     let words: Vec<&str> = args.split_ascii_whitespace().collect();
@@ -6489,12 +6528,21 @@ fn render_fish_summary(summary: &ManualFishingCastSummaryV1) -> String {
                 .join(", ");
             write!(content, "caught {rows}.").expect("writing to a String cannot fail");
         }
-        ManualFishingCastSummaryOutcomeV1::NonFish { payload_count } => {
-            write!(content, "hauled up {payload_count} item payload(s).")
-                .expect("writing to a String cannot fail");
+        ManualFishingCastSummaryOutcomeV1::Items(items) => {
+            let rows = items
+                .iter()
+                .map(|(key, quantity)| format!("{key} x{quantity}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            write!(content, "hauled up {rows}.").expect("writing to a String cannot fail");
         }
-        ManualFishingCastSummaryOutcomeV1::Books { count } => {
-            write!(content, "found {count} Enchant Book(s).")
+        ManualFishingCastSummaryOutcomeV1::Books(books) => {
+            let rows = books
+                .iter()
+                .map(|(enchant, level)| format!("{enchant} {level}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            write!(content, "found Enchant Books: {rows}.")
                 .expect("writing to a String cannot fail");
         }
         ManualFishingCastSummaryOutcomeV1::LineBroken => content.push_str("the line broke."),
@@ -7286,6 +7334,7 @@ impl EventHandler for Handler {
                 self.werewolf.clone(),
                 ctx.http.clone(),
             ));
+            tokio::spawn(errands(self.app.clone(), ctx.http.clone()));
             tokio::spawn(self.werewolf.clone().run(ctx.http.clone()));
         }
         if let Err(error) = register_commands(&ctx, self.dev_guild_id).await {
@@ -7379,6 +7428,34 @@ async fn bomb_party_sweeper(
     }
 }
 
+/// Work that talks to Discord for long, kept away from the clocks of the games.
+async fn errands(app: Arc<App>, http: Arc<serenity::http::Http>) {
+    let mut ticker = tokio::time::interval(Duration::from_secs(5));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut ticks: u64 = 0;
+    loop {
+        ticker.tick().await;
+        ticks = ticks.wrapping_add(1);
+        if ticks % 2 == 1 {
+            overload::limited("closing room threads", close_room_threads(&app, &http)).await;
+        }
+        let mut taken = Ok(Vec::new());
+        overload::limited("the notifications", async {
+            taken = graphite_services::take_notification_deliveries_v1(app.store.pool()).await;
+        })
+        .await;
+        match taken {
+            Ok(deliveries) => {
+                for delivery in deliveries {
+                    let sent = deliver_notification(&app, &http, &delivery);
+                    overload::limited("a notification", sent).await;
+                }
+            }
+            Err(error) => warn!(%error, "notification delivery failed"),
+        }
+    }
+}
+
 async fn sweep(
     app: &Arc<App>,
     werewolf: &Arc<werewolf_host::Host>,
@@ -7412,19 +7489,6 @@ async fn sweep(
             graphite_services::collect_ready_notifications_v1(app.store.pool()).await
     {
         warn!(%error, "finished-job notifications failed");
-    }
-    if ticks % 10 == 4 {
-        close_room_threads(app, http).await;
-    }
-    if ticks % 5 == 2 {
-        match graphite_services::take_notification_deliveries_v1(app.store.pool()).await {
-            Ok(deliveries) => {
-                for delivery in deliveries {
-                    deliver_notification(app, http, &delivery).await;
-                }
-            }
-            Err(error) => warn!(%error, "notification delivery failed"),
-        }
     }
     if ticks % 3_600 == 1 {
         if let Err(error) = graphite_services::purge_notifications_v1(app.store.pool()).await {
@@ -10281,20 +10345,14 @@ impl Handler {
         drop(turn);
         match award {
             Ok(Some(receipt)) if receipt.level_after > receipt.level_before => {
-                let announce = match message.guild_id {
-                    Some(guild) => self
-                        .guild_settings(guild.get())
-                        .await
-                        .is_none_or(|settings| settings.level_messages),
-                    None => true,
-                };
-                if !announce {
+                let key = format!("chat-xp:{}", message.id.get());
+                let Some(text) = self
+                    .app
+                    .level_up_line(author, &key, Some(guild.get()))
+                    .await
+                else {
                     return;
-                }
-                let text = format!(
-                    "Level {}! +{} Money.",
-                    receipt.level_after, receipt.level_money_reward
-                );
+                };
                 self.reply(&ctx.http, message, CommandId::Minigame, Reply::public(text))
                     .await;
             }
@@ -10343,9 +10401,11 @@ impl Handler {
             language,
         )
         .await;
-        self.chains.remember(channel, language);
-        if language.is_some() {
-            self.ambient.remember(channel, None);
+        if result.is_ok() {
+            self.chains.remember(channel, language);
+            if language.is_some() {
+                self.ambient.remember(channel, None);
+            }
         }
         Some(match result {
             Ok(Some(word)) => Reply::public(format!(
@@ -11087,6 +11147,15 @@ async fn register_commands(ctx: &Context, dev_guild_id: Option<u64>) -> Result<(
                 )
                 .add_string_choice("On", "on")
                 .add_string_choice("Off", "off"),
+            )
+            .add_option(
+                CreateCommandOption::new(
+                    CommandOptionType::String,
+                    "level_messages",
+                    "Where to tell you about a new level",
+                )
+                .add_string_choice("In the channel", "public")
+                .add_string_choice("Only in my notifications", "private"),
             )
             .add_option(
                 CreateCommandOption::new(
@@ -12045,6 +12114,14 @@ mod fish_tests {
         line_broken.account_xp_granted = 0;
         line_broken.activity_xp_granted = 0;
         line_broken.mending_restored_durability = None;
+        let items =
+            ManualFishingCastSummaryOutcomeV1::Items(vec![("resource.stone".to_owned(), 3)]);
+        let text = render_fish_summary(&summary(items));
+        assert!(text.contains("hauled up resource.stone x3."), "{text}");
+        let books = ManualFishingCastSummaryOutcomeV1::Books(vec![("Lure".to_owned(), 2)]);
+        let text = render_fish_summary(&summary(books));
+        assert!(text.contains("found Enchant Books: Lure 2."), "{text}");
+
         let text = render_fish_summary(&line_broken);
         assert!(text.contains("the line broke."));
         assert!(!text.contains("XP"));

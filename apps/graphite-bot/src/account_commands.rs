@@ -689,6 +689,11 @@ pub(crate) fn render_notification(row: &Notification) -> String {
             item()
         ),
         "TRADE_OPENED" => format!("{} opened a trade with you. See `/trade`.", user()),
+        "LEVEL_UP" => format!(
+            "Level {}! +{} Money.",
+            number("level").unwrap_or_default(),
+            row.amount
+        ),
         "MONEY_RECEIVED" => format!("{} sent you {} Money.", user(), row.amount),
         "BANK_AUTO_PULL" => format!(
             "Auto-pull took {} Money from your Bank to pay a cost. Withdrawal fee: {} Money.",
