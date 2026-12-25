@@ -1624,3 +1624,8 @@ Upgrade: +{} | Stat roll: {}% | SoulBound: {}	Nâng cấp: +{} | Chỉ số roll
 Enchant slots: {}/{} normal, {}/{} special	Ô enchant: {}/{} thường, {}/{} đặc biệt
 Enchants: {}	Enchant: {}
 Enchants: none	Enchant: chưa có
+Verification needed before Automation can start. Send `g verify` and I will send you a private link to a short check in your browser.	Cần xác minh trước khi Automation có thể bắt đầu. Gửi `g verify`, tôi sẽ nhắn riêng cho bạn link tới một bước kiểm tra ngắn trên trình duyệt.
+Open this page to verify: {}	Mở trang này để xác minh: {}
+The link is only for you, works once and expires in 5 minutes.	Link chỉ dành cho bạn, dùng được một lần và hết hạn sau 5 phút.
+I sent you a private message with the link.	Tôi đã nhắn riêng link cho bạn.
+I could not send you a private message. Allow direct messages from this server, then send `g verify` again.	Tôi không nhắn riêng được cho bạn. Hãy cho phép tin nhắn trực tiếp từ server này, rồi gửi lại `g verify`.

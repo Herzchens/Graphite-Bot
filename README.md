@@ -54,6 +54,26 @@ The bot automatically runs checked-in SQL migrations on startup.
 
 For faster slash-command propagation during development, set `GRAPHITE_DEV_GUILD_ID`. Omit it for global command registration.
 
+## Verification page (optional)
+
+An account with an open case verifies with a text question. If it becomes a repeated case, `g verify` sends a private link to a web page with a Cloudflare Turnstile check instead. The page is a separate program, so that the part facing the Internet has neither the Discord token nor access to anyone's Money. Without it, the text question is used for everybody.
+
+1. In the Cloudflare dashboard, add a Turnstile widget for the page's host name.
+2. Run the bot once, so that the tables exist, then create a database role for the page:
+
+   ```sql
+   create role graphite_verify login password 'choose-one';
+   grant usage on schema public to graphite_verify;
+   grant select, update (state, attempts) on verification_challenges to graphite_verify;
+   grant select, insert, update on account_verifications to graphite_verify;
+   ```
+
+3. In a folder with its own `.env`, set `GRAPHITE_VERIFY_URL` (such as `https://verify.example.com`), `GRAPHITE_VERIFY_DATABASE_URL`, `GRAPHITE_TURNSTILE_SITE_KEY` and `GRAPHITE_TURNSTILE_SECRET_KEY`, and start `graphite-verify`. Cloudflare's public test keys are refused.
+4. The page speaks plain HTTP on `127.0.0.1:8787` (`GRAPHITE_VERIFY_LISTEN`). Put a reverse proxy or tunnel with HTTPS in front of it; that proxy also limits slow and excessive connections.
+5. Set the same `GRAPHITE_VERIFY_URL` for the bot and restart it.
+
+`GET /healthz` answers `ok` while the page runs.
+
 ## Verification
 
 ```bash

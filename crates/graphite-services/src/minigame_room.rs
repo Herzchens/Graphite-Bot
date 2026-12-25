@@ -699,12 +699,18 @@ pub async fn room_again_v1(
             return Err(BombError::AlreadyPlaying);
         }
     }
-    // After the seats: taking one waits for the queue places of the same person.
-    sqlx::query("UPDATE minigame_match_queue SET match_id = $2 WHERE match_id = $1")
-        .bind(last)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+    // A place somebody else holds is one its owner is giving up for a seat elsewhere. Waiting for it
+    // while the seats here are locked would deadlock with a room that waits for one of them.
+    sqlx::query(
+        "UPDATE minigame_match_queue q SET match_id = $2 FROM ( \
+             SELECT discord_user_id FROM minigame_match_queue WHERE match_id = $1 \
+                FOR UPDATE SKIP LOCKED) free \
+          WHERE q.match_id = $1 AND q.discord_user_id = free.discord_user_id",
+    )
+    .bind(last)
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
     let view = load(&mut tx, id).await?;
     tx.commit().await?;
     Ok((word_of(&game)?, view))

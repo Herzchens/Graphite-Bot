@@ -89,6 +89,46 @@ async fn operators_get_case_details_in_private_and_nobody_else_can_open_cases() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_repeated_case_gets_a_private_link_that_opens_automation_again() {
+    let Some(world) = World::start("verify").await else {
+        return;
+    };
+    let user = player(1);
+    register(&world, &[user]).await;
+    // One case: the text question, as before.
+    let case = format!("g op case open {user} automation regular timing");
+    world.dm(OPERATOR, &case).await;
+    assert!(world.say(user, "g verify").await.contains("what is"));
+    let gate = world.say(user, "g autominer start").await;
+    assert!(gate.contains("short text question"), "{gate}");
+
+    // A second one: a link, and only in private.
+    world.dm(OPERATOR, &case).await;
+    let gate = world.say(user, "g autominer start").await;
+    assert!(gate.contains("private link"), "{gate}");
+    let mark = world.mark();
+    let public = world.say(user, "g verify").await;
+    assert!(public.contains("sent you a private message"), "{public}");
+    let posts = world.posts_since(mark);
+    let (private, open): (Vec<_>, Vec<_>) = posts
+        .iter()
+        .filter(|post| post.content.contains("verify.example.com"))
+        .partition(|post| post.channel == support::dm_channel(user));
+    assert!(open.is_empty(), "the link reached a channel");
+    let link = &private[0].content;
+    let token = link
+        .split_once("https://verify.example.com/#")
+        .and_then(|(_, rest)| rest.split_once(".en-US>"))
+        .map(|(token, _)| token.parse().unwrap())
+        .unwrap_or_else(|| panic!("no usable link: {link}"));
+    graphite_services::verification_complete_web_v1(&world.pool, &token)
+        .await
+        .unwrap();
+    let after = world.say(user, "g autominer start").await;
+    assert!(!after.contains("Verification needed"), "{after}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn waiting_deliveries_reach_the_bag_and_books_show_their_id() {
     let Some(world) = World::start("bags").await else {
         return;

@@ -4411,3 +4411,23 @@ Evidence: spec §49 wants a compact public message by default, a private choice 
 ## Sending notifications
 
 Evidence: one round took the 25 oldest due rows every five seconds, inbox-only rows included, so more than five new rows a second made every direct message later and later. Inbox-only rows are now closed in bulk, and only messages count towards the 25. Direct messages and closing room threads run apart from the clock of the games, which they could hold up.
+
+## Owner approval of the PROPOSED values
+
+Owner decision (2026-12-25): the values marked PROPOSED above are approved as the starting values and will be tuned with real play data. They are no longer waiting for review. The label stays in the text to show which numbers did not come from the specification. Detectors stay at DRAFT until an operator promotes them.
+
+## The verification web page
+
+Evidence: spec §73 asks for a strong web check for higher-risk, repeated or suspicious cases, with tokens bound to user, challenge, scope, time and nonce. The token API existed, but nothing issued a link and no page existed. Owner decision (2026-12-25): build the page with Cloudflare Turnstile as a service apart from the bot. Migration 0116.
+
+- **Who gets it** (PROPOSED): an open VERIFY_REQUIRED case with another Automation or Account case in the last 30 days that did not end NOT_GUILTY, or with a second enforcing detector finding since it was opened. A first case keeps the text question. A failed challenge never counts. A text answer cannot stand in for the web check, and without a configured page nobody is sent to one.
+- **Link**: `g verify` sends it by DM only. The secret is 256 random bits behind the `#`, so it reaches neither access logs nor referrers; the database keeps its hash. It lives five minutes, passes once, allows ten checks and is withdrawn by the next link. Opening the page changes nothing, so link previews are harmless.
+- **Provider**: an answer counts only with the page's own host name, action and challenge id, because Turnstile's own single use is only eventually consistent. An outage, a wrong key or an unreadable answer verifies nobody. The player's IP address is not sent by the page's server.
+- **Isolation**: the page has no Discord token, and its database role reaches two tables. If it were taken over, the attacker could mark verifications as passed, but not read or change Money, items or cases.
+- **Limit**: a check shows that some person solved it, not that it was the account's owner. The page tells people to continue only if they asked for the link. Binding it to the Discord login would need OAuth.
+
+The page, script and headers were opened in a browser with Cloudflare's public test keys. The server side was tested against a stand-in for siteverify, not with real keys.
+
+## Play again and people who wait in two rooms
+
+Evidence: the room storm test ended in `deadlock detected` in about one run of ten. Two rooms playing again each held the seats they had given out and waited for the other to release a place in its waiting list. "Play again" now moves only the places nobody holds: a held place belongs to somebody who is being seated elsewhere or is leaving the list. If that other change fails, the person has to join the list again.
