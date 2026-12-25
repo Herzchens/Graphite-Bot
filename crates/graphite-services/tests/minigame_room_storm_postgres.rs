@@ -223,6 +223,10 @@ async fn rooms_stay_consistent_when_everybody_presses_everything() {
     };
     let store = PgStore::connect(&database_url).await.unwrap();
     store.migrate().await.unwrap();
+    // As the bot does at startup; otherwise the first game loads its words inside a transaction.
+    tokio::task::spawn_blocking(prepare_game_content)
+        .await
+        .unwrap();
     let base = u64::try_from(Uuid::now_v7().as_u128() >> 70).unwrap() * 1_000;
     let mut tasks = Vec::new();
     for task in 0..12_u64 {

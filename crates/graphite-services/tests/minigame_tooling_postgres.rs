@@ -86,6 +86,55 @@ async fn a_locked_room_plays_again_with_the_same_people() {
     ));
 }
 
+#[tokio::test]
+async fn play_again_never_waits_for_somebody_who_is_seated_elsewhere() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let pool = store.pool();
+    let base = unique() + 800;
+    let (guild, channel) = (base + 1, base + 2);
+    let (a, b, waiting, leaving) = (base + 11, base + 12, base + 13, base + 14);
+    bomb_party_create_v1(pool, guild, channel, a, ChainLanguage::English)
+        .await
+        .unwrap();
+    bomb_party_join_v1(pool, channel, b).await.unwrap();
+    room_action(pool, channel, b).await;
+    bomb_party_start_v1(pool, channel, a).await.unwrap();
+    for user in [waiting, leaving] {
+        room_wait_v1(pool, channel, user).await.unwrap();
+    }
+    bomb_party_leave_v1(pool, channel, b).await.unwrap();
+
+    // Another room is giving `leaving` a seat, which ends their waiting here. If this room waited
+    // for that, two rooms doing it to each other would block for good.
+    let mut elsewhere = PgStore::connect_with(&std::env::var("DATABASE_URL").unwrap(), 1)
+        .await
+        .unwrap()
+        .pool()
+        .begin()
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM minigame_match_queue WHERE discord_user_id = $1")
+        .bind(i64::try_from(leaving).unwrap())
+        .execute(&mut *elsewhere)
+        .await
+        .unwrap();
+    let again = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        room_again_v1(pool, channel, a),
+    )
+    .await
+    .expect("the room does not wait");
+    assert_eq!(again.unwrap().1.queued, [waiting]);
+    elsewhere.commit().await.unwrap();
+    let view = room_view_v1(pool, channel).await.unwrap();
+    assert_eq!(view.queued, [waiting]);
+    graphite_services::room_action_v1(pool, channel, a, RoomAction::Close)
+        .await
+        .unwrap();
+}
+
 /// Plays one game in a locked room twice, with a restart of the bot in the middle.
 macro_rules! play_twice {
     ($pool:ident, $base:ident, $created:expr, $join:ident, $start:ident, $load:ident) => {{

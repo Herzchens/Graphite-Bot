@@ -4411,3 +4411,7 @@ Evidence: spec §49 wants a compact public message by default, a private choice 
 ## Sending notifications
 
 Evidence: one round took the 25 oldest due rows every five seconds, inbox-only rows included, so more than five new rows a second made every direct message later and later. Inbox-only rows are now closed in bulk, and only messages count towards the 25. Direct messages and closing room threads run apart from the clock of the games, which they could hold up.
+
+## Play again and people who wait in two rooms
+
+Evidence: the room storm test ended in `deadlock detected` in about one run of ten. Two rooms playing again each held the seats they had given out and waited for the other to release a place in its waiting list. "Play again" now moves only the places nobody holds: a held place belongs to somebody who is being seated elsewhere or is leaving the list. If that other change fails, the person has to join the list again.
