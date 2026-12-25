@@ -4393,6 +4393,7 @@ Each of these was fine for a new player and slower every month:
 - An English WordChain never runs out of words, so the list of used words, written back whole after every move, only grew: 540 KB of write-ahead log and 115 ms per move at 50,000 words. Migration 0111 keeps one row per word.
 - The account lookup behind most commands read every item the player had ever owned, sold fish included, to count seven starter items: 8.8 ms with 30,000 items, 0.1 ms now.
 - `/transactions` of a player who was away read everybody's newer ledger lines first: 8.7 s with two million of them, 0.2 ms now that the player's own lines are picked first.
+- A clan's weekly contribution read everything its members had ever earned: 0.5 to 1.2 s for seven members with a year of play, 0.1 s with migration 0115, which starts from the week's operations.
 - The clan sweep opened a transaction for every clan every few minutes. It now asks only for clans with a finished week.
 
 ## What a public answer shows
