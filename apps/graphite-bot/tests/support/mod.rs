@@ -609,6 +609,10 @@ fn spawn_bot(base: &str, url: &str, connections: u32) -> Child {
             ("GRAPHITE_TOS_SHA256_HEX", "cd".repeat(32)),
             ("GRAPHITE_OPERATOR_IDS", OPERATOR.to_string()),
             (
+                "GRAPHITE_VERIFY_URL",
+                "https://verify.example.com/".to_owned(),
+            ),
+            (
                 "GRAPHITE_TTS_CACHE",
                 std::env::temp_dir()
                     .join("graphite-e2e-tts")

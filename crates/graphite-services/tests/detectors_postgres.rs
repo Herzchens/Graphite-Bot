@@ -1,8 +1,9 @@
 use graphite_services::{
     AnswerOutcome, DetectorError, DetectorStage, EnforcementGate, VerificationError,
-    detector_findings_v1, detector_set_stage_v1, detectors_run_v1, enforcement_blocking_case_v1,
-    verification_answer_v1, verification_complete_web_v1, verification_issue_web_v1,
-    verification_needed_v1, verification_start_v1,
+    VerificationNeed, WebToken, detector_findings_v1, detector_set_stage_v1, detectors_run_v1,
+    enforcement_blocking_case_v1, verification_answer_v1, verification_complete_web_v1,
+    verification_issue_web_v1, verification_needed_v1, verification_open_web_v1,
+    verification_start_v1,
 };
 use graphite_store::PgStore;
 use uuid::Uuid;
@@ -253,7 +254,7 @@ async fn detector_stages_gate_effects_and_verification_is_never_evidence() {
             .unwrap()
             .is_none()
     );
-    assert!(verification_needed_v1(pool, second).await.unwrap());
+    assert_eq!(need(pool, second).await, VerificationNeed::Text);
 
     // Failing the Discord challenge is recorded but is never a finding, case or rung.
     verification_start_v1(pool, second).await.unwrap();
@@ -275,7 +276,7 @@ async fn detector_stages_gate_effects_and_verification_is_never_evidence() {
         verification_answer_v1(pool, second, "5").await,
         Err(VerificationError::NoChallenge)
     ));
-    assert!(verification_needed_v1(pool, second).await.unwrap());
+    assert_eq!(need(pool, second).await, VerificationNeed::Text);
     assert_eq!(cases(&store, second).await.len(), 1);
     assert_eq!(detector_findings_v1(pool, second).await.unwrap().len(), 1);
     sqlx::query("UPDATE verification_challenges SET created_at = created_at - interval '1 minute' WHERE discord_user_id = $1")
@@ -297,7 +298,7 @@ async fn detector_stages_gate_effects_and_verification_is_never_evidence() {
             .unwrap(),
         AnswerOutcome::Passed
     );
-    assert!(!verification_needed_v1(pool, second).await.unwrap());
+    assert_eq!(need(pool, second).await, VerificationNeed::Nothing);
 
     // ACTIVE answers repeated findings with 15 min / 1 h / 24 h throttles, never beyond.
     detector_set_stage_v1(pool, CODE, DetectorStage::Active)
@@ -456,54 +457,211 @@ async fn circular_transfers_and_balance_drift_only_request_review() {
     }
 }
 
+async fn need(pool: &sqlx::PgPool, user: u64) -> VerificationNeed {
+    verification_needed_v1(pool, user, true).await.unwrap()
+}
+
+/// Moves the user's challenges into the past.
+async fn age(pool: &sqlx::PgPool, user: u64, seconds: i32) {
+    sqlx::query(
+        "UPDATE verification_challenges SET created_at = created_at - make_interval(secs => $2) \
+          WHERE discord_user_id = $1",
+    )
+    .bind(i64::try_from(user).unwrap())
+    .bind(f64::from(seconds))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn open_case(pool: &sqlx::PgPool, user: u64) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO enforcement_cases (discord_user_id, scope, reason, opened_by) \
+         VALUES ($1, 'AUTOMATION', 'test', 0) RETURNING case_no",
+    )
+    .bind(i64::try_from(user).unwrap())
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
-async fn web_tier_tokens_are_bound_single_use_and_short_lived() {
+async fn web_links_are_bound_single_use_and_short_lived() {
     let Some(store) = test_store().await else {
         return;
     };
     let pool = store.pool();
-    let (user, other) = (unique() + 1, unique() + 2);
-    let issued = verification_issue_web_v1(pool, user, "AUTOMATION")
-        .await
-        .unwrap();
-    let mut forged = issued.clone();
-    forged.nonce = "guess".to_owned();
+    let user = unique() + 1;
+    let link = verification_issue_web_v1(pool, user).await.unwrap();
+    assert_eq!(link.to_string().parse::<WebToken>().unwrap(), link);
+    let secret = link.to_string().split_once('.').unwrap().1.to_owned();
+    assert!(!format!("{link:?}").contains(&secret), "never in a log");
+    let stored: String =
+        sqlx::query_scalar("SELECT nonce FROM verification_challenges WHERE id = $1")
+            .bind(link.challenge_id())
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert!(
+        !stored.contains(&secret),
+        "the database keeps only the hash"
+    );
+    // Neither a guess nor what the database holds opens the link.
+    for nonce in ["0".repeat(64), stored] {
+        let forged: WebToken = format!("{}.{nonce}", link.challenge_id()).parse().unwrap();
+        assert!(matches!(
+            verification_complete_web_v1(pool, &forged).await,
+            Err(VerificationError::Binding)
+        ));
+    }
+    for broken in ["", ".", "x.y", &link.challenge_id().to_string()] {
+        assert!(broken.parse::<WebToken>().is_err(), "{broken}");
+    }
     assert!(matches!(
-        verification_complete_web_v1(pool, user, "AUTOMATION", &forged).await,
-        Err(VerificationError::Binding)
+        verification_issue_web_v1(pool, user).await,
+        Err(VerificationError::TooSoon)
     ));
+
+    // A new link withdraws the old one.
+    age(pool, user, 20).await;
+    let second = verification_issue_web_v1(pool, user).await.unwrap();
     assert!(matches!(
-        verification_complete_web_v1(pool, other, "AUTOMATION", &issued).await,
-        Err(VerificationError::Binding)
+        verification_complete_web_v1(pool, &link).await,
+        Err(VerificationError::Expired)
     ));
+    for _ in 0..10 {
+        verification_open_web_v1(pool, &second).await.unwrap();
+    }
     assert!(matches!(
-        verification_complete_web_v1(pool, user, "CHAT", &issued).await,
-        Err(VerificationError::Binding)
+        verification_open_web_v1(pool, &second).await,
+        Err(VerificationError::TooManyAttempts)
     ));
-    verification_complete_web_v1(pool, user, "AUTOMATION", &issued)
-        .await
-        .unwrap();
+    verification_complete_web_v1(pool, &second).await.unwrap();
     assert!(matches!(
-        verification_complete_web_v1(pool, user, "AUTOMATION", &issued).await,
+        verification_complete_web_v1(pool, &second).await,
         Err(VerificationError::Used)
     ));
-    let old = verification_issue_web_v1(pool, user, "AUTOMATION")
-        .await
-        .unwrap();
-    sqlx::query("UPDATE verification_challenges SET created_at = created_at - interval '10 minutes' WHERE id = $1")
-        .bind(old.challenge_id)
+
+    age(pool, user, 20).await;
+    let old = verification_issue_web_v1(pool, user).await.unwrap();
+    age(pool, user, 600).await;
+    assert!(matches!(
+        verification_open_web_v1(pool, &old).await,
+        Err(VerificationError::Expired)
+    ));
+    assert!(matches!(
+        verification_complete_web_v1(pool, &old).await,
+        Err(VerificationError::Expired)
+    ));
+}
+
+#[tokio::test]
+async fn repeated_cases_need_the_web_page_and_text_never_replaces_it() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let pool = store.pool();
+    let user = unique() + 1;
+    let id = i64::try_from(user).unwrap();
+    assert_eq!(need(pool, user).await, VerificationNeed::Nothing);
+    let first = open_case(pool, user).await;
+    assert_eq!(need(pool, user).await, VerificationNeed::Text);
+
+    // A first case that ended is a history, unless it ended in the player's favour.
+    sqlx::query(
+        "UPDATE enforcement_cases SET released_at = now(), released_by = 0 WHERE case_no = $1",
+    )
+    .bind(first)
+    .execute(pool)
+    .await
+    .unwrap();
+    open_case(pool, user).await;
+    assert_eq!(need(pool, user).await, VerificationNeed::Web);
+    assert_eq!(
+        verification_needed_v1(pool, user, false).await.unwrap(),
+        VerificationNeed::Text,
+        "without a page, nobody is sent to one"
+    );
+    for (verdict, expected) in [
+        ("NOT_GUILTY", VerificationNeed::Text),
+        ("UNDER_REVIEW", VerificationNeed::Web),
+    ] {
+        sqlx::query("UPDATE enforcement_cases SET verdict = $2 WHERE case_no = $1")
+            .bind(first)
+            .bind(verdict)
+            .execute(pool)
+            .await
+            .unwrap();
+        assert_eq!(need(pool, user).await, expected, "{verdict}");
+    }
+
+    // The text question does not satisfy it.
+    verification_start_v1(pool, user).await.unwrap();
+    let answer: String = sqlx::query_scalar(
+        "SELECT expected FROM verification_challenges WHERE discord_user_id = $1 AND tier = 'DISCORD'",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        verification_answer_v1(pool, user, &answer).await.unwrap(),
+        AnswerOutcome::Passed
+    );
+    assert_eq!(need(pool, user).await, VerificationNeed::Web);
+    let link = verification_issue_web_v1(pool, user).await.unwrap();
+    verification_complete_web_v1(pool, &link).await.unwrap();
+    assert_eq!(need(pool, user).await, VerificationNeed::Nothing);
+
+    // Another text pass keeps the web pass, and a web pass ends after its day.
+    age(pool, user, 20).await;
+    verification_start_v1(pool, user).await.unwrap();
+    let answer: String = sqlx::query_scalar(
+        "SELECT expected FROM verification_challenges WHERE discord_user_id = $1 \
+            AND tier = 'DISCORD' AND state = 'PENDING'",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    verification_answer_v1(pool, user, &answer).await.unwrap();
+    assert_eq!(need(pool, user).await, VerificationNeed::Nothing);
+    sqlx::query(
+        "UPDATE account_verifications SET web_verified_until = now() WHERE discord_user_id = $1",
+    )
+    .bind(id)
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(need(pool, user).await, VerificationNeed::Web);
+}
+
+#[tokio::test]
+async fn only_enforcing_findings_make_a_case_a_repeated_one() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let pool = store.pool();
+    let user = unique() + 1;
+    open_case(pool, user).await;
+    for (stage, expected) in [
+        ("SHADOW", VerificationNeed::Text),
+        ("SHADOW", VerificationNeed::Text),
+        ("LIMITED_ENFORCEMENT", VerificationNeed::Text),
+        ("LIMITED_ENFORCEMENT", VerificationNeed::Web),
+    ] {
+        sqlx::query(
+            "INSERT INTO detector_findings (code, rule_version, stage, discord_user_id, signal, \
+                 explanation, observed) VALUES ($1, 1, $2, $3, 'TEST', 'test', '{}')",
+        )
+        .bind(CODE)
+        .bind(stage)
+        .bind(i64::try_from(user).unwrap())
         .execute(pool)
         .await
         .unwrap();
-    let aged = graphite_services::WebChallenge {
-        issued_at_unix_secs: old.issued_at_unix_secs - 600,
-        ..old
-    };
-    assert!(
-        verification_complete_web_v1(pool, user, "AUTOMATION", &aged)
-            .await
-            .is_err()
-    );
+        assert_eq!(need(pool, user).await, expected, "{stage}");
+    }
 }
 
 async fn test_store() -> Option<PgStore> {

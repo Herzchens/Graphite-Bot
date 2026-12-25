@@ -73,6 +73,8 @@ struct App {
     soulbind_unbind: SoulBindUnbindService,
     identity_hmac_key: Arc<Vec<u8>>,
     langs: Arc<LangCache>,
+    /// Where the verification page runs; without one, everybody gets the text question.
+    verify_url: Option<String>,
     offers: Arc<Offers>,
 }
 
@@ -465,9 +467,13 @@ impl App {
     ) -> Option<Reply> {
         match graphite_services::enforcement_blocking_case_v1(self.store.pool(), user, gate).await {
             Ok(None) if gate == graphite_services::EnforcementGate::Automation => {
-                match graphite_services::verification_needed_v1(self.store.pool(), user).await {
-                    Ok(false) => None,
-                    Ok(true) => Some(Reply::private(
+                use graphite_services::VerificationNeed;
+                match self.verification_need(user).await {
+                    Ok(VerificationNeed::Nothing) => None,
+                    Ok(VerificationNeed::Web) => Some(Reply::private(
+                        "Verification needed before Automation can start. Send `g verify` and I will send you a private link to a short check in your browser.",
+                    )),
+                    Ok(VerificationNeed::Text) => Some(Reply::private(
                         "Verification needed before Automation can start. Send `g verify` for a short text question (no image, no time pressure beyond 5 minutes).",
                     )),
                     Err(_) => Some(Reply::private(
@@ -485,6 +491,43 @@ impl App {
                 "Account checks are unavailable right now. Try again shortly.",
             )),
         }
+    }
+
+    async fn verification_need(
+        &self,
+        user: u64,
+    ) -> Result<graphite_services::VerificationNeed, graphite_services::VerificationError> {
+        let page = self.verify_url.is_some();
+        graphite_services::verification_needed_v1(self.store.pool(), user, page).await
+    }
+
+    /// The private message with the caller's link, or `None` when the text question is enough.
+    async fn verify_link(&self, user: u64, lang: Lang) -> Option<Result<String, String>> {
+        use graphite_services::{VerificationError, VerificationNeed};
+        let failed = |error: VerificationError| match error {
+            VerificationError::Database(error) => {
+                error!(%error, "verification failed inside");
+                "Verification is unavailable right now.".to_owned()
+            }
+            error => format!("Verification: {error}"),
+        };
+        let page = self.verify_url.as_ref()?;
+        match self.verification_need(user).await {
+            Ok(VerificationNeed::Web) => {}
+            Ok(_) => return None,
+            Err(error) => return Some(Err(failed(error))),
+        }
+        Some(
+            graphite_services::verification_issue_web_v1(self.store.pool(), user)
+                .await
+                .map(|token| {
+                    format!(
+                        "Open this page to verify: <{page}/#{token}.{}>\nThe link is only for you, works once and expires in 5 minutes.",
+                        lang.code()
+                    )
+                })
+                .map_err(failed),
+        )
     }
 
     /// `g verify` starts a challenge; `g verify <answer>` answers it. Never an accusation.
@@ -7293,7 +7336,7 @@ impl Handler {
             return;
         }
         if let Some(args) = prefixed_args(&message.content, "verify") {
-            let text = self.app.verify_command(message.author.id.get(), args).await;
+            let text = self.verify_message(&ctx.http, &message, args).await;
             self.reply(
                 &ctx.http,
                 &message,
@@ -9302,6 +9345,41 @@ impl Handler {
         }
         if let Err(error) = sent {
             warn!(%error, "failed to answer a message");
+        }
+    }
+
+    /// Answers `g verify`. A link is a credential, so it only ever goes into a DM.
+    async fn verify_message(
+        &self,
+        http: &serenity::http::Http,
+        message: &Message,
+        args: &str,
+    ) -> String {
+        let user = message.author.id.get();
+        let guild = message.guild_id.map(|guild| guild.get());
+        let lang = self.app.lang(user, guild, None).await;
+        let link = if args.trim().is_empty() {
+            self.app.verify_link(user, lang).await
+        } else {
+            None
+        };
+        let link = match link {
+            None => return self.app.verify_command(user, args).await,
+            Some(Err(problem)) => return problem,
+            Some(Ok(link)) if guild.is_none() => return link,
+            Some(Ok(link)) => link,
+        };
+        let private = serenity::builder::CreateMessage::new().content(i18n::translate(lang, &link));
+        let sent = match message.author.create_dm_channel(http).await {
+            Ok(dm) => dm.id.send_message(http, private).await.map(|_| ()),
+            Err(error) => Err(error),
+        };
+        match sent {
+            Ok(()) => "I sent you a private message with the link.".to_owned(),
+            Err(error) => {
+                warn!(%error, "a verification link could not be delivered");
+                "I could not send you a private message. Allow direct messages from this server, then send `g verify` again.".to_owned()
+            }
         }
     }
 
@@ -11586,6 +11664,7 @@ struct Settings {
     tos_document: Option<TosDocument>,
     dev_guild_id: Option<u64>,
     db_connections: u32,
+    verify_url: Option<String>,
 }
 
 impl Settings {
@@ -11640,7 +11719,14 @@ impl Settings {
                     .context("GRAPHITE_DB_MAX_CONNECTIONS must be a number from 1 to 1000")
             })?;
 
+        let verify_url = env::var("GRAPHITE_VERIFY_URL")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .map(|value| verify_origin(value.trim()))
+            .transpose()?;
+
         Ok(Self {
+            verify_url,
             db_connections,
             discord_token,
             database_url,
@@ -11649,6 +11735,20 @@ impl Settings {
             dev_guild_id,
         })
     }
+}
+
+/// The address of the verification page, without a trailing slash. Links carry a secret, so only
+/// this computer may do without HTTPS.
+fn verify_origin(value: &str) -> Result<String> {
+    let url = reqwest::Url::parse(value).context("GRAPHITE_VERIFY_URL must be a URL")?;
+    let origin = url.origin().ascii_serialization();
+    if url.scheme() != "https" && !(url.scheme() == "http" && url.host_str() == Some("localhost")) {
+        bail!("GRAPHITE_VERIFY_URL must use https");
+    }
+    if value.trim_end_matches('/') != origin {
+        bail!("GRAPHITE_VERIFY_URL must be only an address, such as https://verify.example.com");
+    }
+    Ok(origin)
 }
 
 fn decode_hex(name: &str, value: &str) -> Result<Vec<u8>> {
@@ -11807,6 +11907,7 @@ async fn main() -> Result<()> {
         store,
         identity_hmac_key: Arc::new(settings.identity_hmac_key),
         langs: Arc::default(),
+        verify_url: settings.verify_url,
         offers: Arc::default(),
     });
     let werewolf = Arc::new(werewolf_host::Host::new(app.store.clone()));
@@ -11886,6 +11987,26 @@ async fn stop_requested() {
 #[cfg(test)]
 mod ingress_tests {
     use super::{Duration, Ingress};
+
+    #[test]
+    fn verification_links_only_go_to_a_bare_https_address() {
+        for good in ["https://verify.example.com", "https://verify.example.com/"] {
+            assert_eq!(
+                super::verify_origin(good).unwrap(),
+                "https://verify.example.com"
+            );
+        }
+        assert!(super::verify_origin("http://localhost:8787").is_ok());
+        for bad in [
+            "http://verify.example.com",
+            "https://verify.example.com/page",
+            "https://verify.example.com?x=1",
+            "https://user@verify.example.com",
+            "verify.example.com",
+        ] {
+            assert!(super::verify_origin(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn answers_never_show_database_errors() {

@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "apps/graphite-bot",
+    "apps/graphite-verify",
     "crates/graphite-content",
     "crates/graphite-core",
     "crates/graphite-economy",

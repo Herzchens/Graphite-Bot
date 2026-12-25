@@ -1061,9 +1061,9 @@ pub use upgrade_state_writer::{
     write_resolved_upgrade_level_transition_to_owned_ordinary_equipment,
 };
 pub use verification::{
-    AnswerOutcome, VerificationError, WebChallenge, verification_answer_v1,
+    AnswerOutcome, VerificationError, VerificationNeed, WebToken, verification_answer_v1,
     verification_complete_web_v1, verification_issue_web_v1, verification_needed_v1,
-    verification_start_v1,
+    verification_open_web_v1, verification_start_v1,
 };
 pub use werewolf::{Faction as WerewolfFaction, Role as WerewolfRole};
 pub use werewolf_room::{
