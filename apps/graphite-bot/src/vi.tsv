@@ -1129,12 +1129,12 @@ two teams need at least four players	hai đội cần ít nhất bốn người 
 finish your other game first	hãy chơi xong trò kia trước
 fish delivery failed: {}	giao cá thất bại: {}
 forge that	rèn món đó
-found {} Enchant Book(s).	đã tìm thấy {} Enchant Book.
+found Enchant Books: {}.	tìm thấy sách phù phép: {}.
 fuel kind {} appears more than once in the fuel priority list	loại nhiên liệu {} xuất hiện nhiều lần trong danh sách ưu tiên nhiên liệu
 g, graphite, {}	g, graphite, {}
 give a country name	hãy nhập tên quốc gia
 give a reason of at most 300 characters	hãy ghi lý do tối đa 300 ký tự
-hauled up {} item payload(s).	đã kéo lên {} gói item.
+hauled up {}.	đã kéo lên {}.
 hourly limit of 30 successful pays reached	đã đạt giới hạn 30 lần pay thành công mỗi giờ
 idempotency key was reused with different bank input	idempotency key bị dùng lại với dữ liệu bank khác
 idempotency key was reused with different item input	idempotency key bị dùng lại với dữ liệu item khác

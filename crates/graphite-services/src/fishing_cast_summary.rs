@@ -7,7 +7,8 @@
 use uuid::Uuid;
 
 use crate::{
-    FishingArea, FishingFishInstanceDeliveryReceiptV1, ManualFishingModifierTerminalOutcomeV1,
+    FishingArea, FishingDirectBookDeliveryReceiptV1, FishingFishInstanceDeliveryReceiptV1,
+    FishingNonFishOutcomeDeliveryReceiptV1, ManualFishingModifierTerminalOutcomeV1,
     ManualFishingProgressionSettlementReceiptV1, ManualFishingStarterBaseTerminalOutcomeV1,
     ManualFishingSupportedTerminalReceiptV1, ManualFishingUnmodifiedOrdinaryTerminalOutcomeV1,
     manual_fishing_rod_cooldown_v3,
@@ -23,8 +24,10 @@ pub struct ManualFishingCastSummaryFishV1 {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ManualFishingCastSummaryOutcomeV1 {
     Fish(Vec<ManualFishingCastSummaryFishV1>),
-    NonFish { payload_count: usize },
-    Books { count: usize },
+    /// Content keys and quantities.
+    Items(Vec<(String, i64)>),
+    /// Enchants and their levels.
+    Books(Vec<(String, u8)>),
     LineBroken,
     OverCapEscaped,
 }
@@ -57,6 +60,32 @@ fn fish_rows(
     )
 }
 
+fn item_rows(
+    delivery: &FishingNonFishOutcomeDeliveryReceiptV1,
+) -> ManualFishingCastSummaryOutcomeV1 {
+    ManualFishingCastSummaryOutcomeV1::Items(
+        delivery
+            .deliveries
+            .iter()
+            .map(|item| (item.delivery.definition_key.clone(), item.delivery.quantity))
+            .collect(),
+    )
+}
+
+fn book_rows(books: &[FishingDirectBookDeliveryReceiptV1]) -> ManualFishingCastSummaryOutcomeV1 {
+    ManualFishingCastSummaryOutcomeV1::Books(
+        books
+            .iter()
+            .map(|book| {
+                (
+                    format!("{:?}", book.candidate.enchant),
+                    book.candidate.level,
+                )
+            })
+            .collect(),
+    )
+}
+
 fn xp(progression: &ManualFishingProgressionSettlementReceiptV1) -> (i64, i64) {
     (
         progression.account_xp.granted_xp,
@@ -83,21 +112,11 @@ impl ManualFishingSupportedTerminalReceiptV1 {
                     ManualFishingStarterBaseTerminalOutcomeV1::NonFish {
                         delivery,
                         progression,
-                    } => (
-                        ManualFishingCastSummaryOutcomeV1::NonFish {
-                            payload_count: delivery.deliveries.len(),
-                        },
-                        xp(progression),
-                    ),
+                    } => (item_rows(delivery), xp(progression)),
                     ManualFishingStarterBaseTerminalOutcomeV1::Book {
                         deliveries,
                         progression,
-                    } => (
-                        ManualFishingCastSummaryOutcomeV1::Books {
-                            count: deliveries.len(),
-                        },
-                        xp(progression),
-                    ),
+                    } => (book_rows(deliveries), xp(progression)),
                 };
                 (
                     receipt.operation_id,
@@ -119,22 +138,12 @@ impl ManualFishingSupportedTerminalReceiptV1 {
                         delivery,
                         progression,
                         ..
-                    } => (
-                        ManualFishingCastSummaryOutcomeV1::NonFish {
-                            payload_count: delivery.deliveries.len(),
-                        },
-                        xp(progression),
-                    ),
+                    } => (item_rows(delivery), xp(progression)),
                     ManualFishingUnmodifiedOrdinaryTerminalOutcomeV1::Book {
                         deliveries,
                         progression,
                         ..
-                    } => (
-                        ManualFishingCastSummaryOutcomeV1::Books {
-                            count: deliveries.len(),
-                        },
-                        xp(progression),
-                    ),
+                    } => (book_rows(deliveries), xp(progression)),
                     ManualFishingUnmodifiedOrdinaryTerminalOutcomeV1::LineBroken { .. } => {
                         (ManualFishingCastSummaryOutcomeV1::LineBroken, (0, 0))
                     }
@@ -162,22 +171,12 @@ impl ManualFishingSupportedTerminalReceiptV1 {
                         delivery,
                         progression,
                         ..
-                    } => (
-                        ManualFishingCastSummaryOutcomeV1::NonFish {
-                            payload_count: delivery.deliveries.len(),
-                        },
-                        xp(progression),
-                    ),
+                    } => (item_rows(delivery), xp(progression)),
                     ManualFishingModifierTerminalOutcomeV1::Book {
                         deliveries,
                         progression,
                         ..
-                    } => (
-                        ManualFishingCastSummaryOutcomeV1::Books {
-                            count: deliveries.len(),
-                        },
-                        xp(progression),
-                    ),
+                    } => (book_rows(deliveries), xp(progression)),
                     ManualFishingModifierTerminalOutcomeV1::LineBroken { .. } => {
                         (ManualFishingCastSummaryOutcomeV1::LineBroken, (0, 0))
                     }

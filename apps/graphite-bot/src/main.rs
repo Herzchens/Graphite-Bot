@@ -6489,12 +6489,21 @@ fn render_fish_summary(summary: &ManualFishingCastSummaryV1) -> String {
                 .join(", ");
             write!(content, "caught {rows}.").expect("writing to a String cannot fail");
         }
-        ManualFishingCastSummaryOutcomeV1::NonFish { payload_count } => {
-            write!(content, "hauled up {payload_count} item payload(s).")
-                .expect("writing to a String cannot fail");
+        ManualFishingCastSummaryOutcomeV1::Items(items) => {
+            let rows = items
+                .iter()
+                .map(|(key, quantity)| format!("{key} x{quantity}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            write!(content, "hauled up {rows}.").expect("writing to a String cannot fail");
         }
-        ManualFishingCastSummaryOutcomeV1::Books { count } => {
-            write!(content, "found {count} Enchant Book(s).")
+        ManualFishingCastSummaryOutcomeV1::Books(books) => {
+            let rows = books
+                .iter()
+                .map(|(enchant, level)| format!("{enchant} {level}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            write!(content, "found Enchant Books: {rows}.")
                 .expect("writing to a String cannot fail");
         }
         ManualFishingCastSummaryOutcomeV1::LineBroken => content.push_str("the line broke."),
@@ -12063,6 +12072,14 @@ mod fish_tests {
         line_broken.account_xp_granted = 0;
         line_broken.activity_xp_granted = 0;
         line_broken.mending_restored_durability = None;
+        let items =
+            ManualFishingCastSummaryOutcomeV1::Items(vec![("resource.stone".to_owned(), 3)]);
+        let text = render_fish_summary(&summary(items));
+        assert!(text.contains("hauled up resource.stone x3."), "{text}");
+        let books = ManualFishingCastSummaryOutcomeV1::Books(vec![("Lure".to_owned(), 2)]);
+        let text = render_fish_summary(&summary(books));
+        assert!(text.contains("found Enchant Books: Lure 2."), "{text}");
+
         let text = render_fish_summary(&line_broken);
         assert!(text.contains("the line broke."));
         assert!(!text.contains("XP"));
