@@ -660,6 +660,12 @@ pub async fn room_again_v1(
          SELECT $2, mode, lang, difficulty, rounds FROM minigame_guessr_room WHERE match_id = $1",
         "INSERT INTO minigame_match_guests (match_id, discord_user_id, access) \
          SELECT $2, discord_user_id, access FROM minigame_match_guests WHERE match_id = $1",
+        // Those who were inside a locked room may stay inside.
+        "INSERT INTO minigame_match_guests (match_id, discord_user_id, access) \
+         SELECT m.id, who.player, 'INVITED' FROM minigame_matches m, LATERAL ( \
+             SELECT discord_user_id AS player FROM minigame_match_players WHERE match_id = $1 \
+             UNION SELECT m.owner_discord) who \
+          WHERE m.id = $2 AND m.locked ON CONFLICT DO NOTHING",
         "INSERT INTO minigame_match_spectators (match_id, discord_user_id) \
          SELECT $2, discord_user_id FROM minigame_match_spectators WHERE match_id = $1",
         "UPDATE minigame_match_queue SET match_id = $2 WHERE match_id = $1",

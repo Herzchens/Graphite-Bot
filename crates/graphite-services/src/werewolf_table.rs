@@ -110,9 +110,9 @@ pub async fn werewolf_tables_v1(pool: &PgPool) -> Result<Vec<WerewolfTable>, Bom
                 w.room, w.paused_at IS NOT NULL AS paused, \
                 COALESCE(EXTRACT(EPOCH FROM w.phase_deadline)::BIGINT, 0) AS deadline, \
                 ARRAY(SELECT p.discord_user_id FROM minigame_match_players p \
-                       WHERE p.match_id = m.id ORDER BY p.seat) AS players, \
+                       WHERE p.match_id = m.id ORDER BY p.seat, p.discord_user_id) AS players, \
                 ARRAY(SELECT p.ready FROM minigame_match_players p \
-                       WHERE p.match_id = m.id ORDER BY p.seat) AS ready \
+                       WHERE p.match_id = m.id ORDER BY p.seat, p.discord_user_id) AS ready \
            FROM werewolf_tables t JOIN minigame_matches m ON m.id = t.match_id \
            LEFT JOIN minigame_werewolf w ON w.match_id = t.match_id",
     )
