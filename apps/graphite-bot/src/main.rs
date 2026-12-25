@@ -7286,6 +7286,7 @@ impl EventHandler for Handler {
                 self.werewolf.clone(),
                 ctx.http.clone(),
             ));
+            tokio::spawn(errands(self.app.clone(), ctx.http.clone()));
             tokio::spawn(self.werewolf.clone().run(ctx.http.clone()));
         }
         if let Err(error) = register_commands(&ctx, self.dev_guild_id).await {
@@ -7379,6 +7380,34 @@ async fn bomb_party_sweeper(
     }
 }
 
+/// Work that talks to Discord for long, kept away from the clocks of the games.
+async fn errands(app: Arc<App>, http: Arc<serenity::http::Http>) {
+    let mut ticker = tokio::time::interval(Duration::from_secs(5));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut ticks: u64 = 0;
+    loop {
+        ticker.tick().await;
+        ticks = ticks.wrapping_add(1);
+        if ticks % 2 == 1 {
+            overload::limited("closing room threads", close_room_threads(&app, &http)).await;
+        }
+        let mut taken = Ok(Vec::new());
+        overload::limited("the notifications", async {
+            taken = graphite_services::take_notification_deliveries_v1(app.store.pool()).await;
+        })
+        .await;
+        match taken {
+            Ok(deliveries) => {
+                for delivery in deliveries {
+                    let sent = deliver_notification(&app, &http, &delivery);
+                    overload::limited("a notification", sent).await;
+                }
+            }
+            Err(error) => warn!(%error, "notification delivery failed"),
+        }
+    }
+}
+
 async fn sweep(
     app: &Arc<App>,
     werewolf: &Arc<werewolf_host::Host>,
@@ -7412,19 +7441,6 @@ async fn sweep(
             graphite_services::collect_ready_notifications_v1(app.store.pool()).await
     {
         warn!(%error, "finished-job notifications failed");
-    }
-    if ticks % 10 == 4 {
-        close_room_threads(app, http).await;
-    }
-    if ticks % 5 == 2 {
-        match graphite_services::take_notification_deliveries_v1(app.store.pool()).await {
-            Ok(deliveries) => {
-                for delivery in deliveries {
-                    deliver_notification(app, http, &delivery).await;
-                }
-            }
-            Err(error) => warn!(%error, "notification delivery failed"),
-        }
     }
     if ticks % 3_600 == 1 {
         if let Err(error) = graphite_services::purge_notifications_v1(app.store.pool()).await {

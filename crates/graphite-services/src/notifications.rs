@@ -232,6 +232,22 @@ pub async fn take_notification_deliveries_v1(
         i64,
         i64,
     );
+    // Rows that nobody wants sent are closed in bulk, or a busy hour of them would keep the
+    // messages waiting.
+    sqlx::query(
+        "UPDATE notifications n SET delivered_at = clock_timestamp() \
+           FROM (SELECT w.id FROM notifications w \
+                   LEFT JOIN notification_preferences f \
+                     ON f.player_id = w.player_id AND f.category = w.category \
+                  WHERE w.delivered_at IS NULL \
+                    AND w.created_at <= clock_timestamp() - INTERVAL '30 seconds' \
+                    AND COALESCE(f.mode, CASE WHEN w.category IN ('SECURITY', 'SYSTEM') \
+                                              THEN 'DM' ELSE 'INBOX' END) IN ('INBOX', 'OFF') \
+                  ORDER BY w.created_at LIMIT 5000 FOR UPDATE OF w SKIP LOCKED) quiet \
+          WHERE n.id = quiet.id",
+    )
+    .execute(pool)
+    .await?;
     let rows: Vec<Row> = sqlx::query_as(
         "UPDATE notifications n SET delivered_at = clock_timestamp() \
            FROM (SELECT w.id, p.discord_user_id, f.channel_id, \
@@ -242,6 +258,8 @@ pub async fn take_notification_deliveries_v1(
                      ON f.player_id = w.player_id AND f.category = w.category \
                   WHERE w.delivered_at IS NULL \
                     AND w.created_at <= clock_timestamp() - INTERVAL '30 seconds' \
+                    AND COALESCE(f.mode, CASE WHEN w.category IN ('SECURITY', 'SYSTEM') \
+                                              THEN 'DM' ELSE 'INBOX' END) NOT IN ('INBOX', 'OFF') \
                   ORDER BY w.created_at LIMIT 25 FOR UPDATE OF w SKIP LOCKED) due \
           WHERE n.id = due.id \
       RETURNING due.discord_user_id, due.mode, due.channel_id, n.category, n.kind, n.params, \
