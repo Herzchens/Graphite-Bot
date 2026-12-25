@@ -44,6 +44,7 @@ const CODE: &str = "AUTOMATION_INTERVAL";
 const FUNNEL_CODE: &str = "ECONOMY_FUNNEL";
 const FUNNEL_SENDERS: i64 = 5;
 const MIN_INTERVALS: usize = 30;
+const MAX_INTERVALS: usize = 61;
 const DETERMINISTIC_STDDEV_MS: f64 = 50.0;
 const EDGE_WINDOW_MS: f64 = 150.0;
 const EDGE_FRACTION: f64 = 0.9;
@@ -380,6 +381,37 @@ async fn run_evasion(pool: &PgPool) -> Result<usize, DetectorError> {
     pass.finish("ACCOUNT", findings).await
 }
 
+/// The milliseconds between consecutive operations of these kinds within the last `hours`, for every
+/// account with at least `least` of them; only the `newest` count. One statement for everybody, so
+/// no account is left out however many people play.
+async fn recent_gaps(
+    tx: &mut Transaction<'_, Postgres>,
+    kinds: &[&str],
+    hours: i32,
+    newest: usize,
+    least: usize,
+) -> Result<Vec<(i64, Vec<f64>)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT actor_discord_user_id, array_agg(gap) FROM ( \
+             SELECT actor_discord_user_id, \
+                    (EXTRACT(EPOCH FROM (created_at - lag(created_at) OVER w)) * 1000)::float8 AS gap, \
+                    row_number() OVER (PARTITION BY actor_discord_user_id \
+                                       ORDER BY created_at DESC) AS nth \
+               FROM operations \
+              WHERE kind = ANY($1) AND state = 'COMMITTED' \
+                AND created_at > now() - make_interval(hours => $2) \
+             WINDOW w AS (PARTITION BY actor_discord_user_id ORDER BY created_at) \
+         ) gaps WHERE gap IS NOT NULL AND nth <= $3 \
+          GROUP BY actor_discord_user_id HAVING count(*) >= $4",
+    )
+    .bind(kinds)
+    .bind(hours)
+    .bind(i64::try_from(newest).unwrap_or(i64::MAX))
+    .bind(i64::try_from(least).unwrap_or(i64::MAX))
+    .fetch_all(&mut **tx)
+    .await
+}
+
 /// How regular chat-XP awards are: the share of intervals close to the median, breaks left out.
 /// `None` unless there is enough of it and it is machine-like.
 #[must_use]
@@ -408,30 +440,16 @@ async fn run_chat(pool: &PgPool) -> Result<usize, DetectorError> {
     let Some(mut pass) = Pass::begin(pool, CHAT_CODE).await? else {
         return Ok(0);
     };
-    let users: Vec<i64> = sqlx::query_scalar(
-        "SELECT actor_discord_user_id FROM operations \
-          WHERE kind = 'CHAT_XP' AND state = 'COMMITTED' \
-            AND created_at > clock_timestamp() - interval '12 hours' \
-          GROUP BY actor_discord_user_id HAVING count(*) > $1 LIMIT 200",
-    )
-    .bind(i64::try_from(CHAT_MIN_INTERVALS).unwrap_or(i64::MAX))
-    .fetch_all(&mut *pass.tx)
-    .await?;
     let mut findings = Vec::new();
-    for user in users {
-        let intervals: Vec<f64> = sqlx::query_scalar::<_, Option<f64>>(
-            "SELECT (EXTRACT(EPOCH FROM (created_at - lag(created_at) OVER \
-                    (ORDER BY created_at))) * 1000)::float8 \
-               FROM operations \
-              WHERE actor_discord_user_id = $1 AND kind = 'CHAT_XP' AND state = 'COMMITTED' \
-                AND created_at > clock_timestamp() - interval '12 hours'",
-        )
-        .bind(user)
-        .fetch_all(&mut *pass.tx)
-        .await?
-        .into_iter()
-        .flatten()
-        .collect();
+    for (user, intervals) in recent_gaps(
+        &mut pass.tx,
+        &["CHAT_XP"],
+        12,
+        usize::MAX,
+        CHAT_MIN_INTERVALS,
+    )
+    .await?
+    {
         if let Some((count, median, near)) = analyze_chat_intervals(&intervals) {
             findings.push(Finding {
                 user,
@@ -663,32 +681,16 @@ async fn run_automation(pool: &PgPool) -> Result<usize, DetectorError> {
     let Some(mut pass) = Pass::begin(pool, CODE).await? else {
         return Ok(0);
     };
-    let users: Vec<i64> = sqlx::query_scalar(
-        "SELECT actor_discord_user_id FROM operations \
-          WHERE kind IN ('MANUAL_MINING', 'MANUAL_FISHING_CAST') AND state = 'COMMITTED' \
-            AND created_at > clock_timestamp() - interval '2 hours' \
-          GROUP BY actor_discord_user_id HAVING count(*) > $1 LIMIT 200",
-    )
-    .bind(i64::try_from(MIN_INTERVALS).unwrap_or(30))
-    .fetch_all(&mut *pass.tx)
-    .await?;
     let mut recorded = 0;
-    for user in users {
-        // The oldest row in the window has no predecessor, so its interval is NULL.
-        let intervals: Vec<f64> = sqlx::query_scalar::<_, Option<f64>>(
-            "SELECT (EXTRACT(EPOCH FROM (created_at - lag(created_at) OVER w)) * 1000)::float8 \
-               FROM operations \
-              WHERE actor_discord_user_id = $1 AND state = 'COMMITTED' \
-                AND kind IN ('MANUAL_MINING', 'MANUAL_FISHING_CAST') \
-                AND created_at > clock_timestamp() - interval '2 hours' \
-             WINDOW w AS (ORDER BY created_at) ORDER BY created_at DESC LIMIT 61",
-        )
-        .bind(user)
-        .fetch_all(&mut *pass.tx)
-        .await?
-        .into_iter()
-        .flatten()
-        .collect();
+    for (user, intervals) in recent_gaps(
+        &mut pass.tx,
+        &["MANUAL_MINING", "MANUAL_FISHING_CAST"],
+        2,
+        MAX_INTERVALS,
+        MIN_INTERVALS,
+    )
+    .await?
+    {
         let Some(signal) = analyze_intervals(&intervals) else {
             continue;
         };

@@ -207,6 +207,33 @@ async fn detector_stages_gate_effects_and_verification_is_never_evidence() {
     assert!(detector_findings_v1(pool, human).await.unwrap().is_empty());
     assert!(cases(&store, machine).await.is_empty());
 
+    // However many people play, every one of them is looked at.
+    let crowd = i64::try_from(base + 100).unwrap();
+    sqlx::query(
+        "INSERT INTO operations (id, external_request_key, actor_discord_user_id, kind, state, \
+                policy_version, request_hash, rng_root, created_at) \
+         SELECT gen_random_uuid(), 'test:crowd:' || ($1 + who) || ':' || nth, $1 + who, \
+                'MANUAL_MINING', 'COMMITTED', 1, decode(repeat('01', 32), 'hex'), \
+                decode(repeat('02', 32), 'hex'), clock_timestamp() - make_interval(secs => \
+                    60 + 10 * nth + CASE WHEN who < 20 THEN 0 ELSE nth * nth * 7919 % 1000 / 200.0 END) \
+           FROM generate_series(0, 399) who, generate_series(1, 35) nth",
+    )
+    .bind(crowd)
+    .execute(pool)
+    .await
+    .unwrap();
+    detectors_run_v1(pool).await.unwrap();
+    let mut seen: Vec<i64> = sqlx::query_scalar(
+        "SELECT discord_user_id - $1 FROM detector_findings \
+          WHERE discord_user_id BETWEEN $1 AND $1 + 399 ORDER BY 1",
+    )
+    .bind(crowd)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    seen.dedup();
+    assert_eq!(seen, (0..20).collect::<Vec<i64>>());
+
     // LIMITED_ENFORCEMENT asks for verification, which is not a punishment or a block.
     detector_set_stage_v1(pool, CODE, DetectorStage::Measure)
         .await
@@ -355,13 +382,13 @@ async fn a_fresh_account_paid_by_a_sanctioned_one_is_asked_to_verify() {
             .await
             .unwrap();
     }
-    for stage in [
-        DetectorStage::Shadow,
-        DetectorStage::Measure,
-        DetectorStage::LimitedEnforcement,
-    ] {
-        detector_set_stage_v1(pool, code, stage).await.unwrap();
-    }
+    // In one step: the other tests run every rule too, and one that saw the account in SHADOW would
+    // leave nothing new for this pass.
+    sqlx::query("UPDATE detector_rules SET stage = 'LIMITED_ENFORCEMENT' WHERE code = $1")
+        .bind(code)
+        .execute(pool)
+        .await
+        .unwrap();
     detectors_run_v1(pool).await.unwrap();
     detector_set_stage_v1(pool, code, DetectorStage::Draft)
         .await
